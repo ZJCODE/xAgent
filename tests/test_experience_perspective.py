@@ -105,7 +105,10 @@ class ExperiencePerspectiveTests(unittest.IsolatedAsyncioTestCase):
         from scripts.subconscious_review import SCENARIOS, review_scenario
         class Client:
             async def model_turn_events(self, **kwargs):
-                yield ModelStreamEvent(type='text', delta='{"note": null, "message": null}')
+                yield ModelStreamEvent(
+                    type='text',
+                    delta='{"action": "quiet", "recipient": null, "text": null, "source_id": null}',
+                )
         def make_agent(client, provider, workspace):
             agent = Agent(client=object(), workspace=workspace)
             agent.model_client = Client()

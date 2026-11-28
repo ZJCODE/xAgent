@@ -246,7 +246,6 @@ def _process_until_idle(adapter, message):
                         target={"user_id": "owner@im.wechat"},
                         last_seen="2026-06-25 09:00:00",
                     ),
-                    internal_content="inner",
                     created_at=datetime(2026, 6, 25, 9, 0, 0),
                 )
 

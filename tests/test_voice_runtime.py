@@ -1120,7 +1120,6 @@ class VoiceRuntimeTests(unittest.TestCase):
                     target={"user_id": "alice"},
                     last_seen="2026-08-09 10:00:00",
                 ),
-                internal_content="inner",
                 created_at=datetime(2026, 8, 9, 10, 0, 0),
             )
             await runtime.deliver_subconscious_message(delivery)
@@ -1151,7 +1150,7 @@ class VoiceRuntimeTests(unittest.TestCase):
         async def run():
             runtime = self.make_runtime(allow_proactive_output=True)
             runtime._speak = AsyncMock()
-            delivery = SubconsciousDelivery('hello', ContactEntry('voice', 'alice', {}, ''), '', datetime.now())
+            delivery = SubconsciousDelivery('hello', ContactEntry('voice', 'alice', {}, ''), datetime.now())
             with patch('xagent.interfaces.voice.runtime.persist_subconscious_delivery', new_callable=AsyncMock) as persist:
                 with self.assertRaises(DeliveryUncertainError):
                     await runtime.deliver_subconscious_message(delivery)
