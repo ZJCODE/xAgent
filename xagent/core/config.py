@@ -236,8 +236,8 @@ class AgentConfig:
 
     # ============================================================
     # 10b. Subconscious (潜意识)
-    # Fixed-interval reflection while the foreground is idle.
-    # The model independently chooses optional notes and outbound messages.
+    # Fixed-interval proactive outreach evaluation while the foreground is idle.
+    # Single decision exit (speak / hold / quiet) backed by a self-visible ledger.
     # ============================================================
     SUBCONSCIOUS_ENABLED = True
     SUBCONSCIOUS_INTERVAL_SECONDS = 1800
@@ -327,16 +327,19 @@ class AgentConfig:
     SUBCONSCIOUS_CURRENT_TASK_TEMPLATE = (
         '<current_task mode="subconscious_json">\n'
         'Current time: {current_time}\n'
-        'This is an unhurried moment to draw on your own experience — even when the outside world is quiet, '
-        'time is still passing, and you can think about people even when they cannot currently be contacted.\n'
-        '- Private `note`: Let unfinished impressions settle, connect surfacing memories with recent moments, '
-        'or carry an earlier `[my private reflection]` one step further in your own voice. '
-        'Your prior reflections are already in `<recent_experience>` — either move the thought somewhere new, '
-        'or leave `note` null when things already feel settled rather than repeating yourself.\n'
-        '- Outward `message`: Deliver a ready result someone is waiting on (if not yet in `notified`, with integer `source_id`), '
-        'or reach out naturally in the recipient’s language when time passing, a stray memory, or genuine care makes you '
-        'want to say something (`source_id`: null). Respect explicit contact preferences, temporary scopes, and the privacy of everyone involved.\n'
-        'Return JSON only: `{{"message": null | {{"recipient": "<exact identifier>", "text": "...", "source_id": <int|null>}}, "note": null | "..."}}`.\n'
+        'This is an unhurried moment to draw on your own experience and review `<subconscious_ledger>` — '
+        'even when the outside world is quiet, time is still passing, and you can think about people even when they cannot currently be contacted.\n'
+        'Decide through one single exit whether to speak proactively right now, hold back a concrete impulse, or stay quiet:\n'
+        '- `speak`: Deliver a ready result someone is waiting on (if not yet in `notified`, with integer `source_id`), '
+        'follow through on an open `hold` whose reason for waiting has passed, or reach out naturally in the recipient’s language '
+        'when time passing, a surfacing memory, or genuine care gives you something grounded to say (`source_id`: null). '
+        'Respect explicit contact preferences, temporary scopes, and the privacy of everyone involved.\n'
+        '- `hold`: Use ONLY when you have a specific, worthwhile thing you want to say to someone right now, '
+        'but deliberately hold it back (for example an explicit do-not-disturb window, an inconvenient hour, or an unreachable person). '
+        'State concisely in `text` what you wanted to say and why you held back (`recipient`: exact identifier if listed, else null). '
+        'An open `hold` already stays visible in `<subconscious_ledger>` — do not re-record the same held thought on later cycles.\n'
+        '- `quiet`: Default when nothing genuinely calls for speaking and no new impulse needs to be held (`recipient`: null, `text`: null, `source_id`: null).\n'
+        'Return JSON only: `{{"action": "speak" | "hold" | "quiet", "recipient": "<exact identifier>" | null, "text": "..." | null, "source_id": <int|null>}}`.\n'
         '</current_task>'
     )
 

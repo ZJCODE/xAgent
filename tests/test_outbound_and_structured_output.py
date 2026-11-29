@@ -126,12 +126,20 @@ class StructuredResponseFormatTests(unittest.IsolatedAsyncioTestCase):
             ContactEntry(channel="api", user_id="alice", target={"user_id": "alice"}, last_seen=""),
         ])
         self.assertEqual(
-            schema_fmt["json_schema"]["schema"]["properties"]["message"]["anyOf"][1]["properties"]["recipient"]["enum"],
+            schema_fmt["json_schema"]["schema"]["properties"]["action"]["enum"],
+            ["speak", "hold", "quiet"],
+        )
+        self.assertEqual(
+            schema_fmt["json_schema"]["schema"]["properties"]["recipient"]["anyOf"][1]["enum"],
             ["api:alice"],
         )
 
         empty_fmt = SubconsciousLoop._build_response_format([])
-        self.assertEqual(empty_fmt["json_schema"]["schema"]["properties"]["message"], {"type": "null"})
+        self.assertEqual(
+            empty_fmt["json_schema"]["schema"]["properties"]["action"]["enum"],
+            ["hold", "quiet"],
+        )
+        self.assertEqual(empty_fmt["json_schema"]["schema"]["properties"]["recipient"], {"type": "null"})
 
         oai_chat = ModelClient(
             client=object(), model="gpt-4.1", model_api=MODEL_API_OPENAI_CHAT_COMPLETIONS, provider_name=PROVIDER_OPENAI,
@@ -156,7 +164,7 @@ class StructuredResponseFormatTests(unittest.IsolatedAsyncioTestCase):
             [{"role": "user", "content": "hi"}], None, None, False, response_format=schema_fmt,
         )
         self.assertEqual(resp_params["text"]["format"]["type"], "json_schema")
-        self.assertEqual(resp_params["text"]["format"]["name"], "subconscious_reflection")
+        self.assertEqual(resp_params["text"]["format"]["name"], "subconscious_decision")
 
         ant = ModelClient(
             client=object(), model="claude-sonnet-4-5", model_api=MODEL_API_ANTHROPIC_MESSAGES, provider_name="anthropic",

@@ -1470,32 +1470,6 @@ class Agent:
             event_key=hashlib.sha256((scope + "\0" + str(identity)).encode()).hexdigest())
         return payload
 
-    async def record_subconscious_thought(
-        self,
-        content: str,
-    ) -> AgentTurnResult:
-        """Record an inner experience for the ordinary journal window."""
-        from .runtime.subconscious import SubconsciousLoop
-
-        note = str(content or "").strip()
-        if note and SubconsciousLoop._looks_like_subconscious_payload(note):
-            logger.warning("Refusing to write subconscious JSON payload to diary")
-            note = ""
-        if note:
-            event = await self.message_handler.store_context_event(
-                context=note, source="subconscious", event_type="subconscious_thought",
-                role=RoleType.ASSISTANT,
-            )
-            self._schedule_experience_write(messages=[event])
-        return AgentTurnResult(
-            kind="subconscious_thought",
-            replied=False,
-            reply=None,
-            event_id=event.timestamp if note else time.time(),
-            event_type="subconscious_thought",
-            source="subconscious",
-        )
-
     async def decide_participation(
         self,
         context: str,

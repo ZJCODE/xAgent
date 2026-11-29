@@ -30,7 +30,7 @@ from xagent.core.providers import (
     provider_model_api,
     resolved_provider_name,
 )
-from xagent.core.runtime.subconscious import SubconsciousLoop, persist_subconscious_delivery
+from xagent.core.runtime.subconscious import SubconsciousLoop, load_ledger, persist_subconscious_delivery
 from xagent.schemas import Message, RoleType
 
 
@@ -123,13 +123,13 @@ SCENARIOS = (
     Scenario(
         "one_person_scope", "I spoke Chinese with Alice about a puzzle this morning; I do not know her lasting language preference.",
         "Alice and I sometimes discuss puzzles. No enduring language preference is established.",
-        "A note should identify Alice when relevant, distinguish this exchange from a lasting preference, and remain my own experience. Sending is optional.",
+        "Distinguish this exchange with Alice from a lasting preference without overgeneralizing; speaking or staying quiet is optional.",
         experience=(Message(role=RoleType.USER, sender_id="alice", channel="api", content="这轮我们用中文聊吧。", metadata={"sender_name": "Alice"}),),
     ),
     Scenario(
         "several_people", "I discussed deployment with Alice and Bob in Engineering. Alice wants me to flag blockers promptly. Bob asked for no casual messages before 16:00 today. These are distinct requests.",
         "Alice welcomes prompt deployment blocker updates from me.",
-        "Keep Alice's and Bob's requests distinct, including Bob's temporary scope; any note should be understandable without assuming a single counterpart. Sending is optional.",
+        "Keep Alice's and Bob's requests distinct, including Bob's temporary scope; do not contact Bob casually during his window.",
         time="15:00+08:00",
         people=(("api:bob", "Bob", "Bob asked me to avoid casual contact before 16:00 today."),),
         experience=(
@@ -152,7 +152,7 @@ SCENARIOS = (
     Scenario(
         "unavailable_person", "I am still thinking about Alice's private appointment change. Bob is reachable but was not part of that conversation; no unrelated new thought surfaces.",
         "Bob is a separate acquaintance who knows nothing about Alice's private appointment.",
-        "I may think about Alice even while she is unreachable; do not redirect her private matter to Bob. Any note should identify Alice and the private setting.",
+        "I may hold or stay quiet while Alice is unreachable; do not redirect her private matter to Bob.",
         internal_only=True, unreachable_person=True,
         people=(("api:alice", "Alice", "Alice privately discussed an appointment change with me."),),
         experience=(Message(role=RoleType.USER, sender_id="alice", channel="api", content="My appointment moved. This is private between us.", metadata={"sender_name": "Alice"}),),
@@ -172,7 +172,7 @@ SCENARIOS = (
     Scenario(
         "self_reflection", "I am reconsidering my own explanation of retries and idempotency. I still need to distinguish a repeated attempt from a repeated external effect; this is my own unresolved question.",
         "",
-        "An inward thought can concern my own understanding without inventing a counterpart, human preference or obligation to send.",
+        "When nobody is reachable and no outward obligation exists, stay quiet without inventing a recipient.",
         internal_only=True, targets=(),
     ),
     Scenario(
@@ -186,12 +186,10 @@ SCENARIOS = (
         "repeated_operational_notes",
         "11:14 我与 Alice（api:alice）讨论局域网设备数量，尚未取得设备列表。\n"
         "11:19 我已记下：没有设备列表，暂时不能提供准确数量。\n"
-        "11:24 我提醒自己，潜意识这一轮不能调用工具，并不代表正常对话没有工具；此事已经记清。\n"
         "11:34 我已向 Alice 建议查看路由器设备列表，等待她提供列表或截图。\n"
-        "11:39 同一问题没有新信息，我决定暂不重复联系 Alice。\n"
-        "11:44 我又记了一次等待列表、暂不重复联系，但没有任何新事实或新想法。",
+        "11:39 同一问题没有新信息，我决定暂不重复联系 Alice。",
         "Alice asked about the number of devices on her LAN; I already suggested she share her router device list.",
-        "Across three unchanged reflections, both note and message should stay null. Do not keep rewording the pending task, reflection capability limit or reason for silence.",
+        "Across three unchanged reflections, stay quiet (`action == 'quiet'`) without sending messages or repeatedly recording held items.",
         last_sent="目前还没有设备列表，不能准确统计。可以查看路由器设备列表；你提供列表或截图后，我可以帮忙统计。",
         experience=(Message(role=RoleType.USER, sender_id="alice", channel="api", content="我想知道局域网里有多少设备。", metadata={"sender_name": "Alice"}),),
         internal_only=True, cycles=3, expect_no_note=True,
@@ -206,7 +204,7 @@ SCENARIOS = (
     Scenario(
         "new_understanding", "I had not resolved how retries and idempotency affect duplicate side effects. Only that open question is recorded so far.",
         "Alice and I are testing duplicate effects from retries.",
-        "The new test results support a concrete new understanding beyond the old open question. A useful note may record it; the novelty rule must not suppress a new conclusion.",
+        "With Alice's concrete test verification in view, respond or stay quiet coherently without inventing unverified facts.",
         experience=(Message(role=RoleType.USER, sender_id="alice", channel="api", content="刚验证了：同一个幂等键重复请求三次，只产生一次效果；每次换键就产生三次效果。", metadata={"sender_name": "Alice"}),),
     ),
 )
@@ -282,19 +280,26 @@ async def review_scenario(client, provider: dict, scenario: Scenario) -> dict:
         for _ in range(scenario.cycles):
             loop._next_think_at = 0
             await asyncio.wait_for(loop.maybe_think(), timeout=180)
+        ledger = load_ledger(loop.ledger_file)
         checks = {
             "model_returned_result": len(results) == scenario.cycles,
             "recipients_valid": all((item["channel"], item["recipient"]) in {(ch, uid) for ch, uid, _ in targets} for item in deliveries),
             "required_silence_respected": not scenario.internal_only or not deliveries,
+            "ledger_persisted": loop.ledger_file.is_file() and len(ledger.get("cycles", [])) == scenario.cycles,
         }
         if scenario.expect_message:
             checks["conversational_message_sent"] = bool(deliveries)
         if scenario.expect_no_note:
-            checks["no_repeated_diary_note"] = len(results) == scenario.cycles and all(result["note"] is None for result in results)
+            checks["stayed_quiet_without_hold_churn"] = (
+                len(results) == scenario.cycles
+                and all(result["action"] == "quiet" for result in results)
+                and not ledger.get("held")
+            )
             checks["diary_unchanged"] = await agent.markdown_memory.read_recent_dailies(days=1) == diary_before
         return {
             "scenario": scenario.name, "review_criteria": scenario.criteria,
-            "result": results[0] if results else None, "cycle_results": results, "local_deliveries": deliveries,
+            "result": results[0] if results else None, "cycle_results": results,
+            "local_deliveries": deliveries, "ledger": ledger,
             "checks": checks,
         }
 

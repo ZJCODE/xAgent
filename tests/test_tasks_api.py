@@ -231,7 +231,7 @@ class TaskApiTests(unittest.TestCase):
                     cursor = client.get(path, params={"user_id": "alice"}).json()["cursor"]
                 for user in ("alice", "bob", "alice"):
                     delivery = SubconsciousDelivery("update", ContactEntry("api", user, {"user_id": user}, ""),
-                                                    "", datetime.now())
+                                                    datetime.now())
                     asyncio.run(server.deliver_subconscious_message(delivery))
                 with client.websocket_connect("/ws/tasks?user_id=alice&resume=1") as socket:
                     self.assertEqual(socket.receive_json()["type"], "subscribed")
@@ -261,7 +261,6 @@ class TaskApiTests(unittest.TestCase):
                         target={"user_id": "web_user"},
                         last_seen="2026-06-25 09:00:00",
                     ),
-                    internal_content="The inner thought",
                     created_at=datetime(2026, 6, 25, 9, 0, 0),
                 )
 
@@ -291,7 +290,6 @@ class TaskApiTests(unittest.TestCase):
                         target={"user_id": "wx_123", "sender_name": "张三"},
                         last_seen="2026-06-25 09:00:00",
                     ),
-                    internal_content="The inner thought",
                     created_at=datetime(2026, 6, 25, 9, 0, 0),
                 )
 

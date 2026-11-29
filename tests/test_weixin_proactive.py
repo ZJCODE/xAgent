@@ -20,7 +20,7 @@ class WeixinProactiveTests(unittest.IsolatedAsyncioTestCase):
             delivery_sink=adapter.deliver_subconscious_message, deliverable_channels={'weixin'})
         loop.record_interaction('weixin', 'owner@im.wechat', {})
         loop._generate_subconscious_thought = AsyncMock(return_value={
-            'note': None, 'message': {'recipient': 'weixin:owner@im.wechat', 'text': text}})
+            'action': 'speak', 'recipient': 'weixin:owner@im.wechat', 'text': text, 'source_id': None})
         loop._delivery_retry_delay_seconds = 0
         loop._next_think_at = 0
         await loop.maybe_think()
