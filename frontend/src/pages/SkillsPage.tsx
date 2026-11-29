@@ -925,8 +925,8 @@ export function SkillsPage() {
       {creating ? (
         <div className="flex-1 overflow-y-auto">{renderCreateForm()}</div>
       ) : !explorerMode && !selected && !searchActive ? (
-        <div className="flex-1 overflow-y-auto">
-          <div className="max-w-[820px] mx-auto w-full py-5 px-4 flex flex-col gap-4">{renderOverview()}</div>
+        <div className="skills-gallery-shell">
+          <div className="skills-gallery-inner">{renderOverview()}</div>
         </div>
       ) : (
         <BrowserLayout

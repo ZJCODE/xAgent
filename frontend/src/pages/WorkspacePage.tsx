@@ -230,8 +230,8 @@ export function WorkspacePage() {
       </div>
 
       <PageToolbar
-        title={t("共享文件", "Files")}
-        subtitle={t("智能体为你生成、保存或上传的文档与图片。", "Documents, code, and images shared with your Agent.")}
+        title={t("文件", "Files")}
+        subtitle={t("与智能体共享或生成的文档与图片", "Documents, code, and images shared with your Agent")}
         actions={
           <>
             <input

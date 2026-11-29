@@ -311,8 +311,8 @@ export function TasksPage() {
   return (
     <PageShell className="tasks-page">
       <PageToolbar
-        title={t("提醒与定时任务", "Reminders & Tasks")}
-        subtitle={t("智能体在线时将准时为你发送提醒，或自主搜集整理信息。", "Executed automatically while your Agent is awake.")}
+        title={t("提醒", "Tasks")}
+        subtitle={t("准时发送提醒，或让智能体定时完成任务。", "Executed automatically while your Agent is awake.")}
         actions={
           <>
             <Button type="button" variant="primary" onClick={() => openEditor("create")}>
@@ -336,8 +336,9 @@ export function TasksPage() {
         }
       />
 
-      <div className="tasks-layout">
-        <div className="task-tab-bar" role="tablist" aria-label="Task lifecycle">
+      <div className="tasks-scroll-viewport">
+        <div className="tasks-layout">
+          <div className="task-tab-bar" role="tablist" aria-label="Task lifecycle">
           {(
             [
               ["scheduled", t("计划中", "Scheduled"), data?.counts.scheduled],
@@ -443,6 +444,7 @@ export function TasksPage() {
             </EmptyState>
           )}
         </section>
+        </div>
       </div>
 
       <TaskEditorModal

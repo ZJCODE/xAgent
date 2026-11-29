@@ -33,7 +33,41 @@ function roleClass(role: string): string {
 
 function messageRoleClass(message: MessageItem): string {
   if (isScheduledWork(message.metadata)) return "role-scheduled";
+  if (message.metadata?.event_type === "tool_call") return "role-tool";
   return roleClass(message.role);
+}
+
+function extractToolDisclosure(message: MessageItem): {
+  toolName: string;
+  payload: unknown;
+  collapseContent: boolean;
+} | null {
+  const direct =
+    message.tool_call ??
+    (message.metadata?.tool_call as Record<string, unknown> | undefined) ??
+    (message.metadata?.tool_calls as unknown);
+  if (direct) {
+    const firstItem = Array.isArray(direct) ? direct[0] : direct;
+    const fnObj = (firstItem as { function?: { name?: unknown } } | undefined)?.function;
+    const nameCandidate =
+      (firstItem as { name?: unknown } | undefined)?.name ??
+      fnObj?.name ??
+      message.metadata?.tool_name;
+    return {
+      toolName: typeof nameCandidate === "string" ? nameCandidate : "",
+      payload: direct,
+      collapseContent: false,
+    };
+  }
+  const r = message.role.toLowerCase();
+  if (r === "tool" || message.metadata?.event_type === "tool_call" || typeof message.metadata?.tool_name === "string") {
+    return {
+      toolName: typeof message.metadata?.tool_name === "string" ? message.metadata.tool_name : "",
+      payload: message.content || message.metadata,
+      collapseContent: true,
+    };
+  }
+  return null;
 }
 
 function isConversationalMessage(message: MessageItem): boolean {
@@ -229,10 +263,12 @@ export function MessagePage() {
 
   const roleLabel = (message: MessageItem) => {
     if (isScheduledWork(message.metadata)) return t("定时提醒", "Reminder");
+    if (message.metadata?.event_type === "tool_call") return t("工具调用", "Tool");
     const r = message.role.toLowerCase();
     if (r === "user") return t("我", "You");
     if (r === "assistant") return t("智能体", "Agent");
     if (r === "tool") return t("工具调用", "Tool");
+    if (r === "environment") return t("环境感知", "Context");
     if (r === "system") return t("系统", "System");
     return message.role;
   };
@@ -240,8 +276,8 @@ export function MessagePage() {
   return (
     <PageShell>
       <PageToolbar
-        title={t("对话足迹与活动记录", "Conversation History")}
-        subtitle={t("汇总网页、微信、实时语音与定时任务的完整历史。", "Persistent history across Web, Weixin, Voice, and Reminders.")}
+        title={t("历史足迹", "History")}
+        subtitle={t("网页、微信、语音与提醒的完整记录。", "Persistent history across Web, Weixin, Voice, and Reminders.")}
         backLabel={t("返回对话", "Chat")}
         onBack={() => navigate("/")}
         actions={
@@ -281,8 +317,8 @@ export function MessagePage() {
       />
       {error ? <div className="error-strip">{error}</div> : null}
 
-      <div className="message-stream">
-        <div className="max-w-[820px] mx-auto w-full flex flex-col gap-3">
+      <div className="message-stream-viewport">
+        <div className="message-stream">
           {activeMessages.length ? (
             activeMessages.map((message, index) => {
               const imageUrls = messageImageUrls(message);
@@ -290,12 +326,8 @@ export function MessagePage() {
               const displayContent = messageDisplayContent(message);
               const chips = messageMetaChips(message);
               const roleChipClass = messageRoleClass(message);
-              const rawToolCall =
-                message.tool_call ?? (message.metadata?.tool_call as Record<string, unknown> | undefined);
-              const toolName =
-                typeof (rawToolCall as { name?: unknown } | undefined)?.name === "string"
-                  ? String((rawToolCall as { name?: string }).name)
-                  : "";
+              const toolDisclosure = extractToolDisclosure(message);
+              const showBodyMarkdown = Boolean(displayContent) && !toolDisclosure?.collapseContent;
 
               return (
                 <article key={`${message.timestamp}-${index}`} className={classNames("message-row", roleChipClass)}>
@@ -315,7 +347,7 @@ export function MessagePage() {
                       : null}
                   </div>
 
-                  {displayContent ? <Markdown content={displayContent} renderImages={false} /> : null}
+                  {showBodyMarkdown ? <Markdown content={displayContent} renderImages={false} /> : null}
 
                   {imageUrls.length ? (
                     <div className="message-archive-media">
@@ -343,18 +375,22 @@ export function MessagePage() {
                     </div>
                   ) : null}
 
-                  {rawToolCall ? (
+                  {toolDisclosure ? (
                     <details className="tool-call-disclosure">
                       <summary>
                         <Wrench size={13} />
                         <span>
-                          {toolName
-                            ? t(`查看工具调用参数 · ${toolName}`, `Tool call details · ${toolName}`)
-                            : t("查看工具调用参数", "Tool call details")}
+                          {toolDisclosure.toolName
+                            ? t(`查看工具调用详情 · ${toolDisclosure.toolName}`, `Tool call details · ${toolDisclosure.toolName}`)
+                            : t("查看工具调用详情", "Tool call details")}
                         </span>
                         <ChevronRight size={13} className="ml-auto" />
                       </summary>
-                      <pre>{JSON.stringify(rawToolCall, null, 2)}</pre>
+                      <pre>
+                        {typeof toolDisclosure.payload === "string"
+                          ? toolDisclosure.payload
+                          : JSON.stringify(toolDisclosure.payload, null, 2)}
+                      </pre>
                     </details>
                   ) : null}
                 </article>

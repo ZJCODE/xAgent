@@ -128,7 +128,9 @@ export function AgentRuntimeOverview({
           <p>
             {ready
               ? t("可随时进行对话、实时语音与自动执行提醒任务。", "Ready for chat, live voice, and scheduled tasks.")
-              : t("当前处于休息状态，唤醒后即可响应消息与提醒。", "Currently resting. Wake to respond to messages and tasks.")}
+              : running
+                ? t("正在启动并建立连接，请稍候…", "Starting up and preparing connections…")
+                : t("当前处于休息状态，唤醒后即可响应消息与提醒。", "Currently resting. Wake to respond to messages and tasks.")}
           </p>
         </div>
         <StatusBadge tone={state === "degraded" ? "info" : ready ? "good" : "muted"} role="status">

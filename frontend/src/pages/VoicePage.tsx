@@ -158,8 +158,8 @@ function VoiceSession({
   return (
     <PageShell className="channels-page voice-page">
       <PageToolbar
-        title={t("实时语音", "Voice")}
-        subtitle={t(`与 ${agentLabel} 自然交谈，随时调节音色与语速。`, `Talk naturally with ${agentLabel}.`)}
+        title={t("语音", "Voice")}
+        subtitle={t(`与 ${agentLabel} 自然交谈`, `Talk naturally with ${agentLabel}`)}
         actions={
           <div className="toolbar-actions">
             <StatusBadge tone={live ? "good" : connecting ? "info" : phase === "failed" ? "danger" : "muted"}>
@@ -305,31 +305,28 @@ function VoiceSession({
 
             <p className="voice-caption">
               {continuous
-                ? t("开启后可自然来回交谈；外放扩音较大时建议佩戴耳机防回声。", "Speak naturally back and forth. Headphones help avoid speaker echo.")
-                : t("按住中心圆球说话，松开后智能体即刻回应（支持空格键按住）。", "Press and hold the orb to speak; release to hear a reply.")}
+                ? t("开启后可自然来回交谈，外放较大时建议佩戴耳机", "Speak naturally back and forth. Headphones help avoid speaker echo.")
+                : t("按住圆球说话，松开即回应（支持空格键）", "Hold the orb or Spacebar to speak; release to hear a reply.")}
             </p>
           </div>
 
-          <ul
-            className="voice-transcript"
-            ref={transcriptRef}
-            onScroll={(event) => {
-              const element = event.currentTarget;
-              followTranscript.current = element.scrollHeight - element.scrollTop - element.clientHeight <= 48;
-            }}
-          >
-            {lines.length === 0 ? (
-              <li className="voice-transcript-empty">
-                {t("开始说话后，实时对话字幕会显示在这里。", "Live conversation transcripts appear here as you speak.")}
-              </li>
-            ) : null}
-            {lines.map((line) => (
-              <li key={line.id} className={classNames(line.role === "user" && "from-user")}>
-                <span className="role">{line.role === "user" ? t("你", "You") : agentLabel}</span>
-                {line.text}
-              </li>
-            ))}
-          </ul>
+          {lines.length > 0 ? (
+            <ul
+              className="voice-transcript"
+              ref={transcriptRef}
+              onScroll={(event) => {
+                const element = event.currentTarget;
+                followTranscript.current = element.scrollHeight - element.scrollTop - element.clientHeight <= 48;
+              }}
+            >
+              {lines.map((line) => (
+                <li key={line.id} className={classNames(line.role === "user" && "from-user")}>
+                  <span className="role">{line.role === "user" ? t("你", "You") : agentLabel}</span>
+                  {line.text}
+                </li>
+              ))}
+            </ul>
+          ) : null}
         </Panel>
       </div>
 

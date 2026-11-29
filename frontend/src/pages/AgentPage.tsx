@@ -414,8 +414,8 @@ export function AgentPage() {
   return (
     <PageShell className="agent-page">
       <PageToolbar
-        title={t("智能体设置", "Settings")}
-        subtitle={t(`定制 ${displayName} 的性格、大脑模型、微信连接与扩展能力。`, `Customize ${displayName}'s personality, brain, and connections.`)}
+        title={t("设置", "Settings")}
+        subtitle={t(`管理 ${displayName} 的模型、性格与外部连接。`, `Manage ${displayName}'s model, personality, and connections.`)}
       />
       {error ? <div className="error-strip">{error}</div> : null}
 
@@ -516,15 +516,15 @@ export function AgentPage() {
 
           {/* Section 3: Connections & Extensions (Weixin, Devices, Skills with Live Status!) */}
           <section className="settings-card">
-            <h3 className="settings-section-title">{t("连接世界与能力扩展", "Connections & Extensions")}</h3>
+            <h3 className="settings-section-title">{t("连接与扩展", "Connections & Extensions")}</h3>
             <p className="settings-section-subtitle">
-              {t("把同一个智能体接入微信聊天、房间智能硬件，或为它开启新技能。", "Connect Weixin, pair smart devices, or enable skills.")}
+              {t("接入微信聊天、配对智能硬件，或启用扩展技能。", "Connect Weixin, pair smart devices, or enable skills.")}
             </p>
             <div className="agent-setting-list">
               <button type="button" className="settings-hub-link" onClick={() => navigate("/channels")}>
                 <span className="agent-setting-label">
-                  <MessageCircle size={16} className="text-emerald-600" />
-                  {t("微信与外部通道", "Weixin & Channels")}
+                  <MessageCircle size={16} className="text-[var(--text-muted)]" />
+                  {t("微信与通道", "Weixin & Channels")}
                 </span>
                 <span className="agent-setting-copy">
                   <span className="agent-setting-value">{weixinSummary}</span>
@@ -534,8 +534,8 @@ export function AgentPage() {
 
               <button type="button" className="settings-hub-link" onClick={() => navigate("/devices")}>
                 <span className="agent-setting-label">
-                  <Cpu size={16} className="text-sky-600" />
-                  {t("智能硬件设备", "Smart Devices")}
+                  <Cpu size={16} className="text-[var(--text-muted)]" />
+                  {t("智能设备", "Smart Devices")}
                 </span>
                 <span className="agent-setting-copy">
                   <span className="agent-setting-value">{devicesSummary}</span>
@@ -545,8 +545,8 @@ export function AgentPage() {
 
               <button type="button" className="settings-hub-link" onClick={() => navigate("/skills")}>
                 <span className="agent-setting-label">
-                  <Puzzle size={16} className="text-amber-600" />
-                  {t("技能扩展包", "Skills")}
+                  <Puzzle size={16} className="text-[var(--text-muted)]" />
+                  {t("技能扩展", "Skills")}
                 </span>
                 <span className="agent-setting-copy">
                   <span className="agent-setting-value">{skillsSummary}</span>
@@ -567,8 +567,8 @@ export function AgentPage() {
                 <h3 className="settings-section-title m-0">{t("高级与开发者选项", "Advanced & Developer")}</h3>
                 <p className="settings-section-subtitle m-0">
                   {t(
-                    "跨端原始流水、对话调试开关、API 与硬件协议文档、底层 config.yaml、运行日志及数据清理",
-                    "Activity logs, debug controls, API docs, raw config.yaml, runtime logs, and data reset",
+                    "消息流水、调试开关、接口文档、运行日志、底层配置与数据管理",
+                    "Activity logs, debug controls, API docs, runtime logs, raw config, and data reset",
                   )}
                 </p>
               </div>

@@ -109,8 +109,8 @@ export function MemoryPage() {
       </div>
 
       <PageToolbar
-        title={t("长期记忆", "Memory")}
-        subtitle={t("智能体随时间沉淀的日记、人物印象与长期笔记。", "Journals, relationships, and notes remembered over time.")}
+        title={t("记忆", "Memory")}
+        subtitle={t("随时间沉淀的日记、人物印象与长期笔记", "Journals, relationships, and notes remembered over time")}
         actions={
           <>
             <SearchField
