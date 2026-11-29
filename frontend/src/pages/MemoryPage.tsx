@@ -1,17 +1,28 @@
-import { RefreshCw, Search, X } from "lucide-react";
+import { RefreshCw } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { FileTree } from "../components/FileTree";
 import { Markdown } from "../components/Markdown";
-import { BrowserLayout, Button, EmptyState, IconButton, PageShell, PageToolbar, SearchField } from "../components/ui";
-import { getAgentInfo, getMemoryTree, readMemoryFile, searchMemory } from "../lib/api";
+import {
+  BrowserLayout,
+  EmptyState,
+  IconButton,
+  PageShell,
+  PageToolbar,
+  SearchField,
+  SegmentedControl,
+} from "../components/ui";
+import { useLocale } from "../context/LocaleContext";
+import { useNavigation } from "../context/NavigationContext";
+import { getMemoryTree, readMemoryFile, searchMemory } from "../lib/api";
 import { formatTimestamp } from "../lib/format";
-import type { AgentInfo, FileNode, FileReadResult, SearchResult } from "../types";
+import type { FileNode, FileReadResult, SearchResult } from "../types";
 
 const TIME_SCOPES = new Set(["daily", "weekly", "monthly", "yearly"]);
 const NOTE_SCOPE = "notes";
 
 export function MemoryPage() {
-  const [info, setInfo] = useState<AgentInfo | null>(null);
+  const { t } = useLocale();
+  const { navigate } = useNavigation();
   const [tree, setTree] = useState<FileNode[]>([]);
   const [selected, setSelected] = useState<FileReadResult | null>(null);
   const [query, setQuery] = useState("");
@@ -24,8 +35,7 @@ export function MemoryPage() {
     setLoading(true);
     setError("");
     try {
-      const [agentInfo, memoryTree] = await Promise.all([getAgentInfo(), getMemoryTree()]);
-      setInfo(agentInfo);
+      const memoryTree = await getMemoryTree();
       setTree(memoryTree.tree || []);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -60,6 +70,12 @@ export function MemoryPage() {
     }
   };
 
+  const clearSearch = () => {
+    setQuery("");
+    setResults([]);
+    setSearchActive(false);
+  };
+
   const { timeNodes, relNodes, noteNodes } = useMemo(() => {
     const time: FileNode[] = [];
     const rel: FileNode[] = [];
@@ -78,41 +94,45 @@ export function MemoryPage() {
 
   return (
     <PageShell>
+      <div className="mobile-space-switcher">
+        <SegmentedControl<"memory" | "workspace">
+          ariaLabel={t("切换空间视图", "Switch space view")}
+          value="memory"
+          onChange={(next) => {
+            if (next === "workspace") navigate("/workspace");
+          }}
+          options={[
+            { value: "memory", label: t("记忆", "Memory") },
+            { value: "workspace", label: t("文件", "Files") },
+          ]}
+        />
+      </div>
+
       <PageToolbar
-        title="Memory"
-        subtitle={info?.memory_dir || "Time-scoped markdown memory"}
+        title={t("长期记忆", "Memory")}
+        subtitle={t("智能体随时间沉淀的日记、人物印象与长期笔记。", "Journals, relationships, and notes remembered over time.")}
         actions={
           <>
             <SearchField
-              placeholder="Search memory"
+              placeholder={t("搜索记忆内容…", "Search memory…")}
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               onSubmit={() => void runSearch()}
+              onClear={clearSearch}
             />
-            <Button type="button" onClick={runSearch}>
-              <Search size={15} />
-              Search
-            </Button>
-            <IconButton
-              type="button"
-              onClick={() => {
-                setQuery("");
-                setResults([]);
-                setSearchActive(false);
-              }}
-              title="Clear search"
-            >
-              <X size={16} />
-            </IconButton>
-            <IconButton type="button" onClick={load} title="Refresh">
-              <RefreshCw size={16} />
+            <IconButton type="button" onClick={() => void load()} title={t("刷新记忆", "Refresh")}>
+              <RefreshCw size={15} />
             </IconButton>
           </>
         }
       />
 
       {error ? <div className="error-strip">{error}</div> : null}
+
       <BrowserLayout
+        hasSelection={Boolean(selected)}
+        onBack={() => setSelected(null)}
+        backLabel={t("返回记忆目录", "Memory")}
         sidebar={
           searchActive ? (
             results.length ? (
@@ -125,27 +145,37 @@ export function MemoryPage() {
                 ))}
               </div>
             ) : (
-              <EmptyState title="No matching files" />
+              <EmptyState title={t("没有找到匹配的记忆", "No matching memories")} />
             )
           ) : loading ? (
-            <EmptyState title="Loading..." />
+            <EmptyState title={t("正在读取记忆…", "Loading...")} />
+          ) : !tree.length ? (
+            <EmptyState title={t("还没有沉淀的记忆", "No memories yet")}>
+              {t("多和智能体聊聊你的日常与偏好，它会自动整理并记住重要内容。", "Chat with your Agent and it will organize key memories automatically.")}
+            </EmptyState>
           ) : (
-            <div className="space-y-3">
+            <div className="space-y-4">
               {timeNodes.length > 0 && (
                 <div>
-                  <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400 mb-1 px-1">Time</div>
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--muted-foreground)] mb-1.5 px-2">
+                    {t("时间线记录", "Timeline")}
+                  </div>
                   <FileTree nodes={timeNodes} selectedPath={selected?.path} onSelect={selectFile} />
                 </div>
               )}
               {relNodes.length > 0 && (
                 <div>
-                  <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400 mb-1 px-1">Relationships</div>
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--muted-foreground)] mb-1.5 px-2">
+                    {t("人物与关系", "Relationships")}
+                  </div>
                   <FileTree nodes={relNodes} selectedPath={selected?.path} onSelect={selectFile} />
                 </div>
               )}
               {noteNodes.length > 0 && (
                 <div>
-                  <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400 mb-1 px-1">Notes</div>
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--muted-foreground)] mb-1.5 px-2">
+                    {t("长期笔记", "Notes")}
+                  </div>
                   <FileTree nodes={noteNodes} selectedPath={selected?.path} onSelect={selectFile} />
                 </div>
               )}
@@ -153,17 +183,19 @@ export function MemoryPage() {
           )
         }
       >
-          {selected ? (
-            <>
-              <div className="content-heading">
-                <h3>{selected.name || selected.path}</h3>
-                <span>{formatTimestamp(selected.modified)}</span>
-              </div>
-              <Markdown content={selected.content} />
-            </>
-          ) : (
-            <EmptyState title="Select a memory file" className="h-full" />
-          )}
+        {selected ? (
+          <div className="max-w-[760px] mx-auto w-full">
+            <div className="content-heading">
+              <h3>{selected.name || selected.path}</h3>
+              <span>{formatTimestamp(selected.modified)}</span>
+            </div>
+            <Markdown content={selected.content} />
+          </div>
+        ) : (
+          <EmptyState title={t("选择左侧条目阅读记忆", "Select a memory to read")} className="h-full">
+            {t("你可以在这里查阅智能体对每日对话、重要偏好和长期事项的记录。", "Browse daily reflections, relationship notes, and long-term context.")}
+          </EmptyState>
+        )}
       </BrowserLayout>
     </PageShell>
   );

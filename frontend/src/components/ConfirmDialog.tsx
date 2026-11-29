@@ -6,6 +6,7 @@ interface ConfirmDialogProps {
   title: string;
   description: ReactNode;
   confirmLabel?: string;
+  cancelLabel?: string;
   confirmVariant?: "primary" | "secondary" | "ghost" | "danger";
   confirmDisabled?: boolean;
   onConfirm: () => void;
@@ -18,6 +19,7 @@ export function ConfirmDialog({
   title,
   description,
   confirmLabel = "Confirm",
+  cancelLabel = "Cancel",
   confirmVariant = "danger",
   confirmDisabled = false,
   onConfirm,
@@ -53,7 +55,7 @@ export function ConfirmDialog({
         </div>
         <div className="modal-footer">
           <Button type="button" variant="secondary" onClick={onCancel}>
-            Cancel
+            {cancelLabel}
           </Button>
           <Button type="button" variant={confirmVariant} disabled={confirmDisabled} onClick={onConfirm}>
             {confirmLabel}
