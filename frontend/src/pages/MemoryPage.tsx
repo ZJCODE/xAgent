@@ -59,7 +59,10 @@ export function MemoryPage() {
 
   const runSearch = async () => {
     const text = query.trim();
-    if (!text) return;
+    if (!text) {
+      clearSearch();
+      return;
+    }
     setError("");
     setSearchActive(true);
     try {
@@ -116,7 +119,14 @@ export function MemoryPage() {
             <SearchField
               placeholder={t("搜索记忆内容…", "Search memory…")}
               value={query}
-              onChange={(event) => setQuery(event.target.value)}
+              onChange={(event) => {
+                const next = event.target.value;
+                setQuery(next);
+                if (!next.trim() && searchActive) {
+                  setResults([]);
+                  setSearchActive(false);
+                }
+              }}
               onSubmit={() => void runSearch()}
               onClear={clearSearch}
             />

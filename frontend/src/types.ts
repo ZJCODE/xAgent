@@ -573,11 +573,6 @@ export interface MessageItem {
   attachment_count?: number;
   channel?: string;
   room_name?: string;
-  tool_call?: {
-    name: string;
-    arguments: unknown;
-    output: unknown;
-  };
 }
 
 export interface MessageSearchResult extends MessageItem {

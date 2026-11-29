@@ -411,12 +411,6 @@ function ChatPanel({
     }
   };
 
-  const starterPrompts = [
-    t("今晚八点提醒我整理今日笔记", "Remind me at 8pm to review today's notes"),
-    t("你还记得我最近在忙什么吗？", "What do you remember I've been working on lately?"),
-    t("帮我把想法梳理成一份清晰的清单", "Help me turn rough thoughts into a clear plan"),
-  ];
-
   const canSend = statusReady && chatEnabled && (Boolean(messageText.trim()) || panel.pendingAttachments.length > 0);
 
   return (
@@ -483,27 +477,6 @@ function ChatPanel({
                 {agentInitial(agentLabel)}
               </div>
               <h2>{t(`你好，我是 ${agentLabel}`, `Hi, I'm ${agentLabel}`)}</h2>
-              <p>
-                {t(
-                  "随时和我聊聊想法、直接粘贴截图提问，或者让我帮你记下提醒。",
-                  "Ask anything, paste a screenshot, or set a reminder.",
-                )}
-              </p>
-              <div className="chat-starter-chips">
-                {starterPrompts.map((prompt) => (
-                  <button
-                    key={prompt}
-                    type="button"
-                    className="chat-starter-chip"
-                    onClick={() => {
-                      setMessageText(prompt);
-                      textareaRef.current?.focus();
-                    }}
-                  >
-                    {prompt}
-                  </button>
-                ))}
-              </div>
             </div>
           ) : (
             channelBlock
@@ -615,7 +588,7 @@ function ChatPanel({
                   ? t("正在连接…", "Connecting…")
                   : !chatEnabled
                     ? t(`唤醒 ${agentLabel} 后即可发送消息…`, `Wake ${agentLabel} to send a message…`)
-                    : t(`给 ${agentLabel} 发消息…（支持直接粘贴截图）`, `Message ${agentLabel}…`)
+                    : t(`给 ${agentLabel} 发消息…`, `Message ${agentLabel}…`)
               }
               value={messageText}
               disabled={!statusReady || !chatEnabled}

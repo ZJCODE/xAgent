@@ -102,7 +102,10 @@ export function WorkspacePage() {
 
   const runSearch = async () => {
     const text = query.trim();
-    if (!text) return;
+    if (!text) {
+      clearSearch();
+      return;
+    }
     setError("");
     setSearchActive(true);
     try {
@@ -247,7 +250,14 @@ export function WorkspacePage() {
             <SearchField
               placeholder={t("搜索文件…", "Search files…")}
               value={query}
-              onChange={(event) => setQuery(event.target.value)}
+              onChange={(event) => {
+                const next = event.target.value;
+                setQuery(next);
+                if (!next.trim() && searchActive) {
+                  setResults([]);
+                  setSearchActive(false);
+                }
+              }}
               onSubmit={() => void runSearch()}
               onClear={clearSearch}
             />
