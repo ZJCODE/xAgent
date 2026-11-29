@@ -178,7 +178,7 @@ function persistSettings(panel: ChatPanelState) {
   );
 }
 
-export function ChatProvider({ children }: { children: ReactNode }) {
+export function ChatProvider({ children, activeAgent = "default" }: { children: ReactNode; activeAgent?: string }) {
   const [panel, setPanel] = useState<ChatPanelState>(createPanel);
   const [capabilities, setCapabilities] = useState<AgentCapabilities>(DEFAULT_CAPABILITIES);
   const [currentTurnId, setCurrentTurnId] = useState<string | null>(null);
@@ -203,6 +203,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
+    if (!activeAgent) return;
     let cancelled = false;
     getAgentInfo()
       .then((info) => {
@@ -216,9 +217,10 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [activeAgent]);
 
   useEffect(() => {
+    if (!activeAgent) return;
     const userId = panel.settings.userId || DEFAULT_WEB_USER_ID;
     let disposed = false;
     let socket: WebSocket | null = null;

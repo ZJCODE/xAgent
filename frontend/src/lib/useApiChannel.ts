@@ -11,6 +11,12 @@ export function useApiChannel() {
   const [error, setError] = useState("");
 
   const load = useCallback(async () => {
+    if (!selectedAgent) {
+      setRuntime(null);
+      setError("");
+      setLoading(false);
+      return null;
+    }
     try {
       const data = await getRuntime();
       setRuntime(data);
@@ -23,17 +29,18 @@ export function useApiChannel() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [selectedAgent]);
 
   useEffect(() => {
-    setLoading(true);
+    setLoading(Boolean(selectedAgent));
     void load();
   }, [load, selectedAgent]);
 
   useEffect(() => {
+    if (!selectedAgent) return;
     const interval = window.setInterval(() => void load(), starting ? 1000 : 5000);
     return () => window.clearInterval(interval);
-  }, [load, starting]);
+  }, [load, selectedAgent, starting]);
 
   const start = useCallback(async () => {
     setStarting(true);

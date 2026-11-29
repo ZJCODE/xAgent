@@ -56,15 +56,15 @@ export function WelcomePage() {
         <div className="welcome-icon" aria-hidden="true">
           <Sparkles size={28} />
         </div>
-        <h1>{t("遇见你的专属智能体", "Meet your first Agent")}</h1>
+        <h1>{t("创建你的专属智能体", "Create your first Agent")}</h1>
         <p className="welcome-copy">
           {t(
-            "每个智能体都拥有独立的性格、连续的记忆与专属文件空间。只需两步即可完成创建，随时通过网页、语音或微信交流。",
-            "Give your Agent a name, a model, and a personality. It keeps its own ongoing memory, workspace, and voice across devices.",
+            "拥有独立记忆与专属文件空间，随时通过网页、语音或微信自然交流。",
+            "Ongoing memory and a dedicated workspace across Web, Voice, and Weixin.",
           )}
         </p>
         <Button type="button" variant="primary" onClick={() => setWizardOpen(true)}>
-          {t("开始创建智能体", "Create agent")}
+          {t("新建智能体", "New Agent")}
         </Button>
       </div>
       <CreateAgentWizard open={wizardOpen} onClose={() => setWizardOpen(false)} />

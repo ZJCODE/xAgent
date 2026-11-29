@@ -157,7 +157,7 @@ function RoutedApp() {
 
   return (
     <NavigationContext.Provider value={navContext}>
-      <ChatProvider key={selectedAgent || "none"}>
+      <ChatProvider key={selectedAgent || "none"} activeAgent={selectedAgent}>
         <AppLayout route={route} onNavigate={navigate} agentKey={selectedAgent || "none"}>
           {page}
         </AppLayout>

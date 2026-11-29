@@ -1190,28 +1190,6 @@ input::placeholder {
   cursor: pointer;
 }
 
-.wizard-review {
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  padding: 14px 16px;
-  background: var(--bg-surface-subtle);
-}
-
-.wizard-review h4 {
-  margin: 0 0 8px;
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.wizard-review ul {
-  margin: 0;
-  padding-left: 18px;
-  font-size: 13px;
-  color: var(--text-muted);
-  display: grid;
-  gap: 4px;
-}
-
 .wizard-warning {
   margin-top: 12px;
 }
@@ -1221,45 +1199,6 @@ input::placeholder {
   color: var(--text-muted);
   font-size: 12.5px;
   line-height: 1.55;
-}
-
-/* Persona Preset Cards in CreateAgentWizard */
-.persona-preset-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-}
-
-.persona-preset-card {
-  display: grid;
-  gap: 4px;
-  padding: 12px 14px;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: var(--bg-surface-subtle);
-  text-align: left;
-  transition: border-color 150ms ease, background 150ms ease;
-}
-
-.persona-preset-card:hover {
-  border-color: var(--border-strong);
-  background: var(--bg-surface);
-}
-
-.persona-preset-card.selected {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-}
-
-.persona-preset-card strong {
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.persona-preset-card span {
-  font-size: 12px;
-  color: var(--text-muted);
-  line-height: 1.45;
 }
 
 /* Confirm Dialog */
@@ -4335,7 +4274,6 @@ input::placeholder {
 
   /* Responsive Grids on Mobile */
   .wizard-grid-two,
-  .persona-preset-grid,
   .task-editor-grid,
   .device-details-fields,
   .device-reusable-credentials,
@@ -4404,8 +4342,8 @@ input::placeholder {
   }
 
   .toast-viewport {
-    top: auto;
-    bottom: calc(70px + env(safe-area-inset-bottom));
+    top: calc(58px + env(safe-area-inset-top));
+    bottom: auto;
     left: 12px;
     right: 12px;
     width: auto;

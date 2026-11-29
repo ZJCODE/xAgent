@@ -7,7 +7,7 @@ const source = readFileSync(new URL("../src/lib/agentNaming.ts", import.meta.url
 const { outputText } = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
 });
-const { AGENT_ID_PATTERN, deriveAgentSlug, resolveAgentDisplayName } = await import(
+const { AGENT_ID_PATTERN, deriveAgentSlug, resolveAgentDisplayName, resolveUniqueAgentSlug } = await import(
   `data:text/javascript;base64,${Buffer.from(outputText).toString("base64")}`
 );
 
@@ -24,6 +24,15 @@ test("deriveAgentSlug supports Chinese, uppercase, spaces, and collision suffixe
   const collided = deriveAgentSlug("Nova", existing);
   assert.equal(collided, "nova-2");
   assert.match(collided, AGENT_ID_PATTERN);
+});
+
+test("resolveUniqueAgentSlug skips leftover unregistered directories automatically", async () => {
+  const existing = new Set(["nova"]);
+  const leftoverDirs = new Set(["nova-2", "nova-3"]);
+
+  const slug = await resolveUniqueAgentSlug("Nova", existing, async (candidate) => !leftoverDirs.has(candidate));
+  assert.equal(slug, "nova-4");
+  assert.match(slug, AGENT_ID_PATTERN);
 });
 
 test("resolveAgentDisplayName prefers natural title over internal slug", () => {

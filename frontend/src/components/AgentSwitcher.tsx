@@ -24,6 +24,19 @@ export function AgentSwitcher({ compact = false }: { compact?: boolean }) {
     [agents, selectedAgent],
   );
 
+  const duplicateLabels = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const agent of agents) {
+      const label = agentDisplayName(agent);
+      counts.set(label, (counts.get(label) || 0) + 1);
+    }
+    const duplicates = new Set<string>();
+    for (const [label, count] of counts) {
+      if (count > 1) duplicates.add(label);
+    }
+    return duplicates;
+  }, [agents]);
+
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (event: MouseEvent) => {
@@ -94,11 +107,11 @@ export function AgentSwitcher({ compact = false }: { compact?: boolean }) {
           </div>
           <p className="agent-switcher-empty-title">{t("创建你的第一个智能体", "Create your first agent")}</p>
           <p className="agent-switcher-empty-copy">
-            {t("只需两步，开启对话、语音与专属记忆空间。", "Set up an agent in two quick steps.")}
+            {t("输入名字即可创建，随时开启对话、语音与专属记忆空间。", "Enter a name to create your agent right away.")}
           </p>
           <Button type="button" variant="primary" className="agent-switcher-empty-button" onClick={openWizard}>
             <Plus size={14} />
-            {t("创建智能体", "Create agent")}
+            {t("新建智能体", "New Agent")}
           </Button>
         </div>
         <CreateAgentWizard open={wizardOpen} onClose={() => setWizardOpen(false)} />
@@ -150,9 +163,7 @@ export function AgentSwitcher({ compact = false }: { compact?: boolean }) {
               >
                 <div className="agent-switcher-option-copy">
                   <strong>{label}</strong>
-                  {agent.title && agent.title.toLowerCase() !== agent.name && !/^agent(-\d+)?$/.test(agent.name) ? (
-                    <span>{agent.name}</span>
-                  ) : null}
+                  {duplicateLabels.has(label) ? <span>{agent.name}</span> : null}
                 </div>
                 <div className="agent-switcher-option-meta">
                   <StatusBadge tone={awake ? "good" : "muted"} className="agent-switcher-badge">
