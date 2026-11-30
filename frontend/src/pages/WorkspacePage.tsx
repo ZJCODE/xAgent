@@ -1,5 +1,5 @@
 import { Download, Edit3, Eye, RefreshCw, RotateCcw, Save, Trash2, Upload } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { FileTree } from "../components/FileTree";
 import { Markdown } from "../components/Markdown";
@@ -29,6 +29,8 @@ import {
   writeWorkspaceFile,
 } from "../lib/api";
 import { formatBytes, formatTimestamp } from "../lib/format";
+import { ancestorDirectoryPaths } from "../lib/lazyTree";
+import { useLazyFileTree } from "../lib/useLazyFileTree";
 import type { FileNode, FileReadResult, SearchResult } from "../types";
 
 export function WorkspacePage() {
@@ -38,18 +40,32 @@ export function WorkspacePage() {
   const { setDirty, confirmDiscard } = useUnsavedChanges();
   const uploadInputRef = useRef<HTMLInputElement>(null);
 
-  const [tree, setTree] = useState<FileNode[]>([]);
+  const fetchWorkspaceDirectory = useCallback(async (dirPath: string) => {
+    const response = await getWorkspaceTree({ path: dirPath, depth: 1 });
+    return response.tree || [];
+  }, []);
+
+  const {
+    tree,
+    loading,
+    error,
+    setError,
+    expandedPaths,
+    loadingPaths,
+    reload,
+    toggleDirectory,
+    revealPath,
+  } = useLazyFileTree(fetchWorkspaceDirectory);
+
   const [selected, setSelected] = useState<FileReadResult | null>(null);
   const [editorValue, setEditorValue] = useState("");
   const [viewMode, setViewMode] = useState<"preview" | "edit">("preview");
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<SearchResult[]>([]);
   const [searchActive, setSearchActive] = useState(false);
-  const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [deleting, setDeleting] = useState(false);
-  const [error, setError] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<FileNode | null>(null);
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
 
@@ -60,23 +76,6 @@ export function WorkspacePage() {
     return () => setDirty(false);
   }, [dirty, setDirty]);
 
-  const load = async () => {
-    setLoading(true);
-    setError("");
-    try {
-      const workspaceTree = await getWorkspaceTree();
-      setTree(workspaceTree.tree || []);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    void load();
-  }, []);
-
   const guardLocalDiscard = async () => {
     if (!dirty) return true;
     if (!(await confirmDiscard())) return false;
@@ -86,7 +85,7 @@ export function WorkspacePage() {
     return true;
   };
 
-  const selectFile = async (node: FileNode) => {
+  const selectFile = async (node: FileNode, options?: { revealInTree?: boolean }) => {
     if (node.type === "dir") return;
     if (!(await guardLocalDiscard())) return;
     setError("");
@@ -95,6 +94,9 @@ export function WorkspacePage() {
       setSelected(file);
       setEditorValue(file.content || "");
       setViewMode("preview");
+      if (options?.revealInTree) {
+        void revealPath(node.path);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -132,7 +134,7 @@ export function WorkspacePage() {
       setSelected(file);
       setEditorValue(file.content || "");
       toast.success(t(`已保存 ${file.path}`, `Saved ${file.path}`));
-      await load();
+      await reload({ silent: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -163,7 +165,10 @@ export function WorkspacePage() {
     try {
       const uploaded = await uploadWorkspaceFile(file, uploadTargetDir || undefined);
       toast.success(t(`已上传 ${uploaded.path}`, `Uploaded ${uploaded.path}`));
-      await load();
+      await reload({
+        ensureExpanded: ancestorDirectoryPaths(uploaded.path),
+        silent: true,
+      });
       if (uploaded.type === "file") {
         await selectFile(uploaded);
       }
@@ -180,16 +185,17 @@ export function WorkspacePage() {
     setDeleting(true);
     setError("");
     try {
+      const targetPath = deleteTarget.path;
       const recursive = deleteTarget.type === "dir";
-      await deleteWorkspaceFile(deleteTarget.path, recursive);
-      if (selected && (selected.path === deleteTarget.path || selected.path.startsWith(`${deleteTarget.path}/`))) {
+      await deleteWorkspaceFile(targetPath, recursive);
+      if (selected && (selected.path === targetPath || selected.path.startsWith(`${targetPath}/`))) {
         setSelected(null);
         setEditorValue("");
         setDirty(false);
       }
-      toast.success(t(`已删除 ${deleteTarget.path}`, `Deleted ${deleteTarget.path}`));
+      toast.success(t(`已删除 ${targetPath}`, `Deleted ${targetPath}`));
       setDeleteTarget(null);
-      await load();
+      await reload({ pruneDeleted: targetPath, silent: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -261,7 +267,7 @@ export function WorkspacePage() {
               onSubmit={() => void runSearch()}
               onClear={clearSearch}
             />
-            <IconButton type="button" onClick={() => void load()} title={t("刷新", "Refresh")}>
+            <IconButton type="button" onClick={() => void reload()} title={t("刷新", "Refresh")}>
               <RefreshCw size={15} />
             </IconButton>
           </>
@@ -283,7 +289,12 @@ export function WorkspacePage() {
             results.length ? (
               <div className="space-y-2">
                 {results.map((item) => (
-                  <button key={item.path} type="button" className="search-result" onClick={() => void selectFile(item)}>
+                  <button
+                    key={item.path}
+                    type="button"
+                    className="search-result"
+                    onClick={() => void selectFile(item, { revealInTree: true })}
+                  >
                     <strong>{item.path}</strong>
                     {item.snippet ? <span>{item.snippet}</span> : null}
                   </button>
@@ -302,7 +313,12 @@ export function WorkspacePage() {
             <FileTree
               nodes={tree}
               selectedPath={selected?.path}
-              onSelect={selectFile}
+              expandedPaths={expandedPaths}
+              loadingPaths={loadingPaths}
+              emptyDirectoryLabel={t("空文件夹", "Empty folder")}
+              loadingDirectoryLabel={t("加载中…", "Loading…")}
+              onSelect={(node) => void selectFile(node)}
+              onToggleDirectory={(node) => void toggleDirectory(node)}
               renderActions={renderTreeActions}
             />
           )

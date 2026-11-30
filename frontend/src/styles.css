@@ -3022,6 +3022,12 @@ input::placeholder {
   padding-left: 14px;
 }
 
+.tree-status-note {
+  padding: 5px 10px 5px 24px;
+  font-size: 12px;
+  color: var(--text-soft);
+}
+
 .search-result {
   display: block;
   width: 100%;

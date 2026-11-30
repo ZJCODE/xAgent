@@ -217,6 +217,87 @@ class WorkspaceApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(payload["messages"][0]["image_count"], 1)
             self.assertEqual(payload["messages"][0]["images"][0]["workspace_path"], "assets/inbound/web/images/input.png")
 
+    async def test_workspace_tree_supports_shallow_progressive_directory_loading(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            server = self._server(root)
+            (server.workspace_dir / "empty_dir").mkdir()
+            (server.workspace_dir / "assets" / "images").mkdir(parents=True)
+            (server.workspace_dir / "assets" / "images" / "photo.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+            (server.workspace_dir / "readme.md").write_text("# Hello\n", encoding="utf-8")
+
+            async with await self._client(server) as client:
+                root_resp = await client.get("/api/workspace/tree", params={"depth": 1})
+                assets_resp = await client.get("/api/workspace/tree", params={"path": "assets", "depth": 1})
+                images_resp = await client.get("/api/workspace/tree", params={"path": "assets/images", "depth": 1})
+                traversal_resp = await client.get("/api/workspace/tree", params={"path": "../memory", "depth": 1})
+                missing_resp = await client.get("/api/workspace/tree", params={"path": "nope", "depth": 1})
+
+            self.assertEqual(root_resp.status_code, 200)
+            root_entries = {item["name"]: item for item in root_resp.json()["tree"]}
+            self.assertEqual(set(root_entries.keys()), {"assets", "empty_dir", "readme.md"})
+            self.assertTrue(root_entries["assets"]["has_children"])
+            self.assertNotIn("children", root_entries["assets"])
+            self.assertFalse(root_entries["empty_dir"]["has_children"])
+            self.assertEqual(root_entries["empty_dir"]["children"], [])
+            self.assertNotIn("binary", root_entries["readme.md"])
+
+            self.assertEqual(assets_resp.status_code, 200)
+            assets_entries = assets_resp.json()["tree"]
+            self.assertEqual(len(assets_entries), 1)
+            self.assertEqual(assets_entries[0]["path"], "assets/images")
+            self.assertTrue(assets_entries[0]["has_children"])
+            self.assertNotIn("children", assets_entries[0])
+
+            self.assertEqual(images_resp.status_code, 200)
+            images_entries = images_resp.json()["tree"]
+            self.assertEqual(len(images_entries), 1)
+            self.assertEqual(images_entries[0]["path"], "assets/images/photo.png")
+
+            self.assertEqual(traversal_resp.status_code, 403)
+            self.assertEqual(missing_resp.status_code, 404)
+
+    async def test_memory_tree_supports_shallow_progressive_scope_loading(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            server = self._server(root)
+            memory_root = root / "memory"
+            (memory_root / "daily" / "2026").mkdir(parents=True)
+            (memory_root / "daily" / "2026" / "2026-11-30.md").write_text("# Daily\n", encoding="utf-8")
+            (memory_root / "notes").mkdir()
+            (memory_root / "unscoped_secret").mkdir()
+            (memory_root / "unscoped_secret" / "secret.md").write_text("hidden", encoding="utf-8")
+
+            async with await self._client(server) as client:
+                scopes_resp = await client.get("/api/memory/tree", params={"depth": 1})
+                daily_resp = await client.get("/api/memory/tree", params={"path": "daily", "depth": 1})
+                year_resp = await client.get("/api/memory/tree", params={"path": "daily/2026", "depth": 1})
+                unscoped_resp = await client.get("/api/memory/tree", params={"path": "unscoped_secret", "depth": 1})
+                traversal_resp = await client.get("/api/memory/tree", params={"path": "../workspace", "depth": 1})
+
+            self.assertEqual(scopes_resp.status_code, 200)
+            scopes = {item["name"]: item for item in scopes_resp.json()["tree"]}
+            self.assertEqual(set(scopes.keys()), {"daily", "notes"})
+            self.assertTrue(scopes["daily"]["has_children"])
+            self.assertNotIn("children", scopes["daily"])
+            self.assertFalse(scopes["notes"]["has_children"])
+            self.assertEqual(scopes["notes"]["children"], [])
+
+            self.assertEqual(daily_resp.status_code, 200)
+            daily_entries = daily_resp.json()["tree"]
+            self.assertEqual(len(daily_entries), 1)
+            self.assertEqual(daily_entries[0]["path"], "daily/2026")
+            self.assertTrue(daily_entries[0]["has_children"])
+            self.assertNotIn("children", daily_entries[0])
+
+            self.assertEqual(year_resp.status_code, 200)
+            year_entries = year_resp.json()["tree"]
+            self.assertEqual(len(year_entries), 1)
+            self.assertEqual(year_entries[0]["path"], "daily/2026/2026-11-30.md")
+
+            self.assertEqual(unscoped_resp.status_code, 403)
+            self.assertEqual(traversal_resp.status_code, 403)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -534,6 +534,7 @@ export interface FileNode {
   name: string;
   path: string;
   type: "dir" | "file";
+  has_children?: boolean;
   children?: FileNode[];
   size?: number;
   modified?: number;

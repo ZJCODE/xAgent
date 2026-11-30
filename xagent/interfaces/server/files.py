@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -39,29 +40,69 @@ class WorkspaceFileService:
             raise HTTPException(status_code=403, detail="Access denied")
         return requested
 
-    def metadata(self, path: Path) -> Dict[str, Any]:
-        return file_metadata(path, root=self.root)
+    def metadata(self, path: Path, *, probe_binary: bool = True) -> Dict[str, Any]:
+        return file_metadata(path, root=self.root, probe_binary=probe_binary)
 
-    def scan_tree(self, directory: Optional[Path] = None) -> List[Dict[str, Any]]:
+    def list_tree(self, relative_path: str = "", *, max_depth: Optional[int] = None) -> List[Dict[str, Any]]:
+        normalized = (relative_path or "").strip("/")
+        target = self.resolve_path(normalized)
+        if not target.exists():
+            raise HTTPException(status_code=404, detail="Directory not found")
+        if not target.is_dir():
+            raise HTTPException(status_code=400, detail="Path is not a directory")
+        return self.scan_tree(target, max_depth=max_depth)
+
+    def scan_tree(
+        self,
+        directory: Optional[Path] = None,
+        *,
+        max_depth: Optional[int] = None,
+    ) -> List[Dict[str, Any]]:
         current = directory or self.root
         entries: List[Dict[str, Any]] = []
         try:
-            children = sorted(current.iterdir(), key=lambda path: (not path.is_dir(), path.name.lower()))
+            with os.scandir(current) as it:
+                raw_entries = list(it)
         except (OSError, PermissionError):
             return entries
 
-        for child in children:
+        for dir_entry in raw_entries:
+            child = Path(dir_entry.path)
             resolved = self._safe_child(child)
             if resolved is None:
                 continue
             try:
-                item = self.metadata(resolved)
+                item = self.metadata(resolved, probe_binary=False)
             except OSError:
                 continue
-            if item["type"] == "dir" and not child.is_symlink():
-                item["children"] = self.scan_tree(resolved)
+            if item["type"] == "dir":
+                if child.is_symlink():
+                    item["has_children"] = False
+                    item["children"] = []
+                elif max_depth is None or max_depth > 1:
+                    next_depth = None if max_depth is None else max_depth - 1
+                    children = self.scan_tree(resolved, max_depth=next_depth)
+                    item["children"] = children
+                    item["has_children"] = bool(children)
+                else:
+                    has_children = self._dir_has_entries(resolved)
+                    item["has_children"] = has_children
+                    if not has_children:
+                        item["children"] = []
             entries.append(item)
+
+        entries.sort(key=lambda item: (item["type"] != "dir", item["name"].lower()))
         return entries
+
+    def _dir_has_entries(self, directory: Path) -> bool:
+        try:
+            with os.scandir(directory) as it:
+                for entry in it:
+                    if self._safe_child(Path(entry.path)) is not None:
+                        return True
+        except (OSError, PermissionError):
+            return False
+        return False
 
     def read(self, relative_path: str, *, text_limit: int) -> Dict[str, Any]:
         requested = self.resolve_path(relative_path)

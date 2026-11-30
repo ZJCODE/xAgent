@@ -27,7 +27,8 @@ def is_binary_bytes(chunk: bytes) -> bool:
 def is_binary_file(path: Path | str, *, sample_size: int = _BINARY_SAMPLE_SIZE) -> bool:
     """Return True when *path* looks like a binary file."""
     try:
-        chunk = Path(path).read_bytes()[:sample_size]
+        with Path(path).open("rb") as handle:
+            chunk = handle.read(sample_size)
     except OSError:
         return True
     return is_binary_bytes(chunk)

@@ -246,8 +246,16 @@ export async function clearWorkspace(): Promise<{ status: string; message: strin
   return requestJson("/api/workspace/clear", { method: "POST" });
 }
 
-export async function getMemoryTree(): Promise<{ tree: FileNode[] }> {
-  return requestJson("/api/memory/tree");
+function buildTreeQueryUrl(basePath: string, options?: { path?: string; depth?: number }): string {
+  const params = new URLSearchParams();
+  if (options?.path) params.set("path", options.path);
+  if (options?.depth != null) params.set("depth", String(options.depth));
+  const query = params.toString();
+  return query ? `${basePath}?${query}` : basePath;
+}
+
+export async function getMemoryTree(options?: { path?: string; depth?: number }): Promise<{ path?: string; tree: FileNode[] }> {
+  return requestJson(buildTreeQueryUrl("/api/memory/tree", options));
 }
 
 export async function readMemoryFile(path: string): Promise<FileReadResult> {
@@ -258,8 +266,8 @@ export async function searchMemory(query: string): Promise<{ query: string; resu
   return requestJson(`/api/memory/search?query=${encodeURIComponent(query)}`);
 }
 
-export async function getWorkspaceTree(): Promise<{ root: string; tree: FileNode[] }> {
-  return requestJson("/api/workspace/tree");
+export async function getWorkspaceTree(options?: { path?: string; depth?: number }): Promise<{ root: string; path?: string; tree: FileNode[] }> {
+  return requestJson(buildTreeQueryUrl("/api/workspace/tree", options));
 }
 
 export async function readWorkspaceFile(path: string): Promise<FileReadResult> {
