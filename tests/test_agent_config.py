@@ -760,30 +760,6 @@ provider:
             self.assertEqual(workspace_marker.read_text(encoding="utf-8"), "workspace")
             self.assertEqual(skills_marker.read_text(encoding="utf-8"), "skills")
 
-    def test_init_force_can_clear_runtime_data(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            result = init_agent_directory(tmpdir)
-            memory_marker = result.memory_dir / "daily.md"
-            messages_marker = result.messages_dir / "messages.sqlite3"
-            workspace_marker = result.workspace_dir / "notes.md"
-            skills_marker = result.skills_dir / "code-review" / "SKILL.md"
-            memory_marker.write_text("memory", encoding="utf-8")
-            messages_marker.write_text("messages", encoding="utf-8")
-            workspace_marker.write_text("workspace", encoding="utf-8")
-            skills_marker.parent.mkdir()
-            skills_marker.write_text("skills", encoding="utf-8")
-
-            cleared = init_agent_directory(tmpdir, force=True, clear_runtime_data=True)
-
-            self.assertTrue(cleared.memory_dir.is_dir())
-            self.assertTrue(cleared.messages_dir.is_dir())
-            self.assertTrue(cleared.workspace_dir.is_dir())
-            self.assertTrue(cleared.skills_dir.is_dir())
-            self.assertFalse(memory_marker.exists())
-            self.assertFalse(messages_marker.exists())
-            self.assertFalse(workspace_marker.exists())
-            self.assertFalse(skills_marker.exists())
-
     def test_init_uses_selected_provider_model_key_and_identity(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             selection = InitSelection(

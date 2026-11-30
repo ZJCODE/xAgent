@@ -1992,6 +1992,13 @@ class CLICommandTests(unittest.TestCase):
             workspace_marker.write_text("keep-workspace", encoding="utf-8")
             tasks_marker.write_text("keep-task", encoding="utf-8")
             skills_marker.write_text("keep-skill", encoding="utf-8")
+            protected = ("contacts.json", ".subconscious_ledger.json", ".devices.json",
+                         ".device_profiles.json", "voice_speaker_bindings.json",
+                         "weixin/account.json", ".runtime/receipt.json")
+            for name in protected:
+                marker = root / name
+                marker.parent.mkdir(parents=True, exist_ok=True)
+                marker.write_text(name, encoding="utf-8")
             args = argparse.Namespace(config_dir=tmpdir, force=True, schema=False)
 
             with patch("xagent.interfaces.cli.setup._terminal_prompt_yes_no", return_value=False) as prompt:
@@ -1999,59 +2006,14 @@ class CLICommandTests(unittest.TestCase):
                     exit_code = handle_init(args)
 
             self.assertEqual(exit_code, 0)
-            prompt.assert_called_once_with(
-                unittest.mock.ANY,
-                "Clear existing memory/, messages/, workspace/, tasks/, and skills/ data as part of init --force?",
-                default=False,
-            )
+            prompt.assert_not_called()
             self.assertEqual(memory_marker.read_text(encoding="utf-8"), "keep-memory")
             self.assertEqual(messages_marker.read_text(encoding="utf-8"), "keep-messages")
             self.assertEqual(workspace_marker.read_text(encoding="utf-8"), "keep-workspace")
             self.assertEqual(tasks_marker.read_text(encoding="utf-8"), "keep-task")
             self.assertEqual(skills_marker.read_text(encoding="utf-8"), "keep-skill")
-
-    def test_init_force_can_clear_runtime_dirs(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            root = Path(tmpdir)
-            (root / "config.yaml").write_text("provider:\n  model: old\n", encoding="utf-8")
-            (root / "identity.md").write_text("old", encoding="utf-8")
-            memory_marker = root / "memory" / "entry.md"
-            messages_marker = root / "messages" / "messages.sqlite3"
-            workspace_marker = root / "workspace" / "notes.md"
-            tasks_marker = root / "tasks" / "task.json"
-            skills_marker = root / "skills" / "demo" / "SKILL.md"
-            memory_marker.parent.mkdir()
-            messages_marker.parent.mkdir()
-            workspace_marker.parent.mkdir()
-            tasks_marker.parent.mkdir()
-            skills_marker.parent.mkdir(parents=True)
-            memory_marker.write_text("clear-memory", encoding="utf-8")
-            messages_marker.write_text("clear-messages", encoding="utf-8")
-            workspace_marker.write_text("clear-workspace", encoding="utf-8")
-            tasks_marker.write_text("clear-task", encoding="utf-8")
-            skills_marker.write_text("clear-skill", encoding="utf-8")
-            args = argparse.Namespace(config_dir=tmpdir, force=True, schema=False)
-
-            with patch("xagent.interfaces.cli.setup._terminal_prompt_yes_no", return_value=True) as prompt:
-                with patch("xagent.interfaces.cli.setup.collect_init_selection_terminal_ui", return_value=_selection()):
-                    exit_code = handle_init(args)
-
-            self.assertEqual(exit_code, 0)
-            prompt.assert_called_once_with(
-                unittest.mock.ANY,
-                "Clear existing memory/, messages/, workspace/, tasks/, and skills/ data as part of init --force?",
-                default=False,
-            )
-            self.assertTrue((root / "memory").is_dir())
-            self.assertTrue((root / "messages").is_dir())
-            self.assertTrue((root / "workspace").is_dir())
-            self.assertTrue((root / "tasks").is_dir())
-            self.assertTrue((root / "skills").is_dir())
-            self.assertFalse(memory_marker.exists())
-            self.assertFalse(messages_marker.exists())
-            self.assertFalse(workspace_marker.exists())
-            self.assertFalse(tasks_marker.exists())
-            self.assertFalse(skills_marker.exists())
+            for name in protected:
+                self.assertEqual((root / name).read_text(encoding="utf-8"), name)
 
     def test_init_prints_post_setup_guide_with_agent_commands(self):
         with tempfile.TemporaryDirectory() as tmpdir:

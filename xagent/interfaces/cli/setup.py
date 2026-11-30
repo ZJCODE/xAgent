@@ -6,7 +6,6 @@ import argparse
 import asyncio
 import getpass
 import shlex
-import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence, Tuple
@@ -1087,7 +1086,7 @@ def collect_init_selection(
 
 def init_agent_directory(
     config_dir: Optional[str] = None, *, force: bool = False,
-    selection: Optional[InitSelection] = None, clear_runtime_data: bool = False,
+    selection: Optional[InitSelection] = None,
     quiet: bool = False, registry_root: Optional[Path] = None,
 ) -> InitResult:
     from ...core.runtime.ownership import RuntimeOwnership, runtime_owned_here
@@ -1096,7 +1095,7 @@ def init_agent_directory(
         raise ValueError("Stop the Agent before replacing its setup or data.")
     with RuntimeOwnership(root):
         return _init_agent_directory(str(root), force=force, selection=selection,
-            clear_runtime_data=clear_runtime_data, quiet=quiet, registry_root=registry_root)
+            quiet=quiet, registry_root=registry_root)
 
 
 def _init_agent_directory(
@@ -1104,7 +1103,6 @@ def _init_agent_directory(
     *,
     force: bool = False,
     selection: Optional[InitSelection] = None,
-    clear_runtime_data: bool = False,
     quiet: bool = False,
     registry_root: Optional[Path] = None,
 ) -> InitResult:
@@ -1122,14 +1120,13 @@ def _init_agent_directory(
     skills_dir = resolved_dir / BaseAgentConfig.SKILLS_DIRNAME
     tasks_dir = resolved_dir / BaseAgentConfig.TASKS_DIRNAME
     managed_paths = (config_file, identity_file)
-    runtime_dirs = (memory_dir, messages_dir, workspace_dir, skills_dir, tasks_dir)
     conflicts = tuple(path for path in managed_paths if path.exists())
 
     if conflicts and not force:
         if not quiet:
             TerminalUI().print_panel(
                 "\n".join([
-                    "xAgent init found existing managed files.",
+                    "xAgent setup found existing managed files.",
                     *(f"Existing: {path}" for path in conflicts),
                     "Re-run with --force to overwrite config.yaml and identity.md.",
                 ]),
@@ -1147,9 +1144,6 @@ def _init_agent_directory(
             conflicts=conflicts,
         )
 
-    if clear_runtime_data:
-        for runtime_dir in runtime_dirs:
-            _clear_runtime_directory(runtime_dir)
     memory_dir.mkdir(parents=True, exist_ok=True)
     messages_dir.mkdir(parents=True, exist_ok=True)
     workspace_dir.mkdir(parents=True, exist_ok=True)
@@ -1187,13 +1181,6 @@ def _init_agent_directory(
         wrote_files=True,
         conflicts=(),
     )
-
-
-def _clear_runtime_directory(path: Path) -> None:
-    if path.is_dir() and not path.is_symlink():
-        shutil.rmtree(path)
-    elif path.exists():
-        path.unlink()
 
 
 def _format_init_command(command: str, *, config_dir: Path | None = None, agent_name: str | None = None) -> str:
@@ -1274,16 +1261,8 @@ def handle_init(args: argparse.Namespace) -> int:
         )
         return 0 if result.wrote_files else 1
 
-    clear_runtime_data = False
     ui = TerminalUI()
     try:
-        if args.force:
-            clear_runtime_data = _terminal_prompt_yes_no(
-                ui,
-                "Clear existing memory/, messages/, workspace/, tasks/, and skills/ data as part of init --force?",
-                default=False,
-            )
-
         selection = collect_init_selection_terminal_ui(ui=ui)
     except KeyboardInterrupt:
         ui.print_panel("Init cancelled before writing files.", title="Init Cancelled")
@@ -1293,7 +1272,6 @@ def handle_init(args: argparse.Namespace) -> int:
         str(resolved_dir),
         force=args.force,
         selection=selection,
-        clear_runtime_data=clear_runtime_data,
     )
     if result.wrote_files:
         _print_init_next_steps(
