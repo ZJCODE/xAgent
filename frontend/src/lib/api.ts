@@ -402,10 +402,6 @@ export async function disconnectChannel(channel: ChannelId): Promise<ChannelActi
   return requestJson(`/api/channels/${channel}/disconnect`, { method: "POST" });
 }
 
-export async function getRuntime(): Promise<AgentRuntimeStatus> {
-  return requestJson("/api/runtime");
-}
-
 export async function startRuntime(): Promise<AgentRuntimeStatus> {
   return requestJson("/api/runtime/start", { method: "POST" });
 }

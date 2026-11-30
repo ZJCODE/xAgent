@@ -80,7 +80,7 @@ export function AgentRuntimeProvider({ children }: { children: ReactNode }) {
       await refresh();
       if (!mounted.current || revision !== version.current) return;
       await refreshAgents();
-      return result;
+      if (mounted.current && revision === version.current) return result;
     } catch (err) {
       if (mounted.current && revision === version.current) setError(err instanceof Error ? err.message : String(err));
     } finally {

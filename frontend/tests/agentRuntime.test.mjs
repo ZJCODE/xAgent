@@ -11,7 +11,7 @@ function harness(t, overrides = {}) {
     startRuntime: async () => ({ status: 'running', runtime_ready: true }),
     stopRuntime: async () => ({ status: 'stopped' }), restartRuntime: async () => ({ status: 'running' }), ...overrides };
   const h = componentHarness('context/AgentRuntimeContext.tsx', 'AgentRuntimeProvider', {
-    './AgentSessionContext': { useAgentSession: () => ({ selectedAgent: 'a', refresh: async () => refreshes.push(true) }) },
+    './AgentSessionContext': { useAgentSession: () => ({ selectedAgent: 'a', refresh: async () => { refreshes.push(true); await overrides.refreshAgents?.(); } }) },
     '../lib/api': api,
   });
   h.render();
@@ -55,4 +55,12 @@ test('failed start exposes an error without inventing a stopped snapshot', async
   const x = harness(t, { startRuntime: async () => { throw new Error('start failed'); } });
   await x.value().runAction('start');
   assert.equal(x.value().runtime, null); assert.equal(x.value().error, 'start failed'); assert.equal(x.value().pending, null);
+});
+
+test('switching during the final Agent refresh cannot report success to the old page', async t => {
+  const refreshing = deferred(); const x = harness(t, { refreshAgents: () => refreshing.promise });
+  const action = x.value().runAction('start'); await flush();
+  x.calls[1].resolve(snapshot('running')); await flush();
+  x.h.dispose(); refreshing.resolve();
+  assert.equal(await action, undefined);
 });

@@ -319,7 +319,7 @@ function ChatPanel({
     useChat();
   const { t } = useLocale();
   const { navigate, debugControlsEnabled } = useNavigation();
-  const { runtime: agentRuntime } = useAgentRuntime();
+  const { runtime: agentRuntime, error: runtimeError } = useAgentRuntime();
   const [messageText, setMessageText] = useState("");
   const [observeText, setObserveText] = useState("");
   const [observeOpen, setObserveOpen] = useState(false);
@@ -430,8 +430,8 @@ function ChatPanel({
               <UserRound size={13} />
               <span>{panel.settings.userId}</span>
             </StatusBadge>
-          ) : agentRuntime?.status === "degraded" ? (
-            <StatusBadge tone="info">{t("智能体状态需关注", "Needs attention")}</StatusBadge>
+          ) : runtimeError || agentRuntime?.status === "degraded" ? (
+            <StatusBadge tone="info" title={runtimeError || undefined}>{runtimeError ? t("状态更新失败", "Status update failed") : t("智能体状态需关注", "Needs attention")}</StatusBadge>
           ) : null}
         </div>
         <div className="chat-topbar-right">

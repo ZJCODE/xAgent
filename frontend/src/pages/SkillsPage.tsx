@@ -86,26 +86,7 @@ function skillForPath(skills: SkillMetadata[], path?: string): SkillMetadata | u
 }
 
 function isSkillMarkdown(path?: string): boolean {
-  return path === "SKILL.md" || path?.endsWith("/SKILL.md") === true;
-}
-
-function stripYamlQuotes(value: string): string {
-  const text = value.trim();
-  if ((text.startsWith('"') && text.startsWith('"')) || (text.startsWith("'") && text.endsWith("'"))) {
-    return text.slice(1, -1);
-  }
-  return text;
-}
-
-function parseSkillDocument(content: string): { body: string; fields: Record<string, string> } {
-  const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/);
-  if (!match) return { body: content, fields: {} };
-  const fields: Record<string, string> = {};
-  for (const line of match[1].split(/\r?\n/)) {
-    const field = line.match(/^([A-Za-z0-9_-]+):\s*(.*)$/);
-    if (field) fields[field[1]] = stripYamlQuotes(field[2]);
-  }
-  return { body: content.slice(match[0].length), fields };
+  return path?.split("/").length === 2 && path.endsWith("/SKILL.md");
 }
 
 export function SkillsPage() {
@@ -307,7 +288,7 @@ export function SkillsPage() {
   };
 
   const saveEditor = async () => {
-    if (!selected?.text || !isSkillMarkdown(selected.path) || selected.path.split("/").length !== 2 || !dirty || saving || conflict) return;
+    if (!selected?.text || !isSkillMarkdown(selected.path) || !dirty || saving || conflict) return;
     setSaving(true);
     setError("");
     setValidationIssues([]);
@@ -525,11 +506,9 @@ export function SkillsPage() {
   );
 
   const renderSkillDocument = (file: FileReadResult) => {
-    const document = parseSkillDocument(file.content);
-    const description = document.fields.description || selectedSkill?.description || "";
-    const title = document.fields.name || selectedSkill?.name || file.name || file.path;
-    const body = document.body.trim();
-    const allowedTools = selectedSkill?.allowed_tools || document.fields["allowed-tools"];
+    const description = selectedSkill?.valid ? selectedSkill.description : "";
+    const title = selectedSkill?.valid ? selectedSkill.name : file.name || file.path;
+    const allowedTools = selectedSkill?.valid ? selectedSkill.allowed_tools : "";
     return (
       <article className="skill-document">
         <header className="skill-hero">
@@ -576,13 +555,9 @@ export function SkillsPage() {
             ))}
           </div>
         ) : null}
-        {body ? (
-          <section className="skill-body-panel">
-            <Markdown content={body} className="skill-markdown" />
-          </section>
-        ) : (
-          <EmptyState title={t("此技能暂无正文说明", "No instructions in this skill")} />
-        )}
+        <section className="skill-body-panel">
+          <Markdown content={file.content} className="skill-markdown" />
+        </section>
       </article>
     );
   };
