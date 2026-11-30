@@ -53,7 +53,7 @@ class XAgentArgumentParser(argparse.ArgumentParser):
             "",
             "Inspect:",
             "  config      Show, validate, or locate config.yaml",
-            "  memory      List, search, stats, or clear long-term memory",
+            "  memory      List, search, or view long-term memory stats",
             "  inspect     Inspect identity, messages, skills, or tasks",
             "  doctor      Check local xAgent readiness",
             "",
@@ -304,15 +304,13 @@ def build_parser() -> argparse.ArgumentParser:
         config_cmd.set_defaults(handler=runtime.handle_config)
     _show_help_on_missing_action(config_parser)
 
-    memory_parser = subparsers.add_parser("memory", help="Browse, search, or clear long-term memory")
+    memory_parser = subparsers.add_parser("memory", help="Browse or search long-term memory")
     memory_sub = memory_parser.add_subparsers(dest="memory_command", metavar="<action>")
     memory_sub.required = True
-    for command_name in ("stats", "clear"):
-        memory_cmd = memory_sub.add_parser(command_name, help=f"{command_name} memory")
-        _add_agent_argument(memory_cmd)
-        memory_cmd.add_argument("--scope", default="all", choices=("daily", "weekly", "monthly", "yearly", "all"))
-        memory_cmd.add_argument("--yes", action="store_true", help="Confirm destructive operations")
-        memory_cmd.set_defaults(handler=runtime.handle_memory)
+    memory_stats = memory_sub.add_parser("stats", help="Show memory statistics")
+    _add_agent_argument(memory_stats)
+    memory_stats.add_argument("--scope", default="all", choices=("daily", "weekly", "monthly", "yearly", "all"))
+    memory_stats.set_defaults(handler=runtime.handle_memory)
     memory_list = memory_sub.add_parser("list", help="Show recent daily journals")
     _add_agent_argument(memory_list)
     memory_list.add_argument("--days", type=int, default=setup.DEFAULT_MEMORY_LIST_DAYS, help="Recent natural days to scan")
@@ -337,7 +335,7 @@ def build_parser() -> argparse.ArgumentParser:
         identity_cmd.set_defaults(handler=runtime.handle_identity)
     _show_help_on_missing_action(identity_parser)
 
-    messages_parser = inspect_sub.add_parser("messages", help="Inspect or clear the message stream")
+    messages_parser = inspect_sub.add_parser("messages", help="Inspect the message stream")
     messages_sub = messages_parser.add_subparsers(dest="messages_command", metavar="<action>")
     messages_sub.required = True
     messages_stats = messages_sub.add_parser("stats", help="Show message stream statistics")
@@ -348,10 +346,6 @@ def build_parser() -> argparse.ArgumentParser:
     messages_list.add_argument("--count", type=int, default=20, help="Number of recent messages")
     messages_list.add_argument("--offset", type=int, default=0, help="Number of recent messages to skip")
     messages_list.set_defaults(handler=runtime.handle_messages)
-    messages_clear = messages_sub.add_parser("clear", help="Clear all stored messages")
-    _add_agent_argument(messages_clear)
-    messages_clear.add_argument("--yes", action="store_true", help="Confirm clearing the message stream")
-    messages_clear.set_defaults(handler=runtime.handle_messages)
     _show_help_on_missing_action(messages_parser)
     _show_help_on_missing_action(inspect_parser)
 

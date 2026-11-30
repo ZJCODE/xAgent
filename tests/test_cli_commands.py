@@ -606,6 +606,49 @@ class CLICommandTests(unittest.TestCase):
         self.assertIn("Thank you for using xAgent CLI", output)
         self.assertNotIn("正在写入退出前记忆", output)
 
+    def test_removed_clear_command_does_not_delete_or_send_in_either_terminal_mode(self):
+        for is_tty in (False, True):
+            with self.subTest(is_tty=is_tty), tempfile.TemporaryDirectory() as tmpdir:
+                cli = AgentCLI(config_dir=tmpdir)
+                clear_messages = AsyncMock()
+                cli.message_storage = SimpleNamespace(clear_messages=clear_messages)
+                fake_ui = MagicMock()
+                fake_ui.input.side_effect = ["clear", "bye"]
+
+                async def run():
+                    if is_tty:
+                        lines = asyncio.Queue()
+                        for line in ("clear", "bye"):
+                            lines.put_nowait(line)
+                        await cli._chat_interactive_tty(
+                            fake_ui, user_id="alice", stream=False, verbose_mode=False, lines=lines,
+                        )
+                    else:
+                        await cli._chat_interactive_terminal_ui(
+                            user_id="alice", stream=False, verbose_mode=False,
+                        )
+
+                with patch("xagent.interfaces.cli.TerminalUI", return_value=fake_ui), patch(
+                    "xagent.interfaces.cli.chat.sys.stdin.isatty", return_value=is_tty,
+                ), patch.object(cli.agent, "_client", new_callable=AsyncMock) as client, patch.object(
+                    cli.agent, "chat_events",
+                ) as chat_events:
+                    asyncio.run(run())
+                clear_messages.assert_not_awaited()
+                chat_events.assert_not_called()
+                self.assertEqual(client.await_count, int(not is_tty))
+                notices = [call.args[0] for call in fake_ui.print_panel.call_args_list
+                           if call.kwargs.get("title") == "Command Removed"]
+                self.assertEqual(len(notices), 1)
+                self.assertIn("removed", notices[0])
+
+    def test_parser_rejects_removed_bulk_clear_commands(self):
+        for command in (["memory", "clear", "--yes"], ["inspect", "messages", "clear", "--yes"]):
+            with self.subTest(command=command), patch("sys.stderr", new_callable=io.StringIO):
+                with self.assertRaises(SystemExit) as raised:
+                    build_parser().parse_args(command)
+                self.assertEqual(raised.exception.code, 2)
+
     def test_interactive_chat_uses_simple_you_prompt(self):
         class FakeAgent:
             model = "gpt-test"

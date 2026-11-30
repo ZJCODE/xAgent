@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import httpx
 
+from xagent.components.message import MessageStorage
 from xagent.interfaces.server import AgentHTTPServer
 from xagent.schemas import Message, MessageType, RoleType
 
@@ -87,25 +88,32 @@ class WorkspaceApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(delete_response.status_code, 200)
             self.assertEqual(missing_response.status_code, 404)
 
-    async def test_workspace_clear_deletes_contents_but_keeps_root_and_external_symlink_target(self):
+    async def test_removed_clear_routes_preserve_data(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             server = self._server(root)
-            (server.workspace_dir / "notes").mkdir()
-            (server.workspace_dir / "notes" / "today.md").write_text("keep?", encoding="utf-8")
-            outside = root / "outside.txt"
-            outside.write_text("outside", encoding="utf-8")
-            (server.workspace_dir / "outside-link.txt").symlink_to(outside)
+            workspace_file = server.workspace_dir / "today.md"
+            workspace_file.write_text("workspace", encoding="utf-8")
+            memory_file = root / "memory" / "daily" / "today.md"
+            memory_file.parent.mkdir()
+            memory_file.write_text("memory", encoding="utf-8")
+            storage = MessageStorage(path=str(root / "messages" / "messages.sqlite3"))
+            await storage.add_messages(Message.create("history", role=RoleType.USER, sender_id="alice"))
+            server.message_storage = storage
+            paths = ("/clear_messages", "/api/memory/clear", "/api/workspace/clear")
+            registered = {route.path for route in server.app.routes}
+            self.assertTrue(registered.isdisjoint(paths))
 
             async with await self._client(server) as client:
-                response = await client.post("/api/workspace/clear")
-                tree_response = await client.get("/api/workspace/tree")
-
-            self.assertEqual(response.status_code, 200)
-            self.assertTrue(server.workspace_dir.is_dir())
-            self.assertEqual(tree_response.json()["tree"], [])
-            self.assertTrue(outside.exists())
-            self.assertEqual(outside.read_text(encoding="utf-8"), "outside")
+                for owner in (False, True):
+                    server.is_runtime_owner = owner
+                    for path in (*paths, "/api/memory/clear?scope=daily"):
+                        with self.subTest(owner=owner, path=path):
+                            response = await client.post(path)
+                            self.assertIn(response.status_code, (404, 405))
+                            self.assertEqual(await storage.get_message_count(), 1)
+                            self.assertEqual(workspace_file.read_text(encoding="utf-8"), "workspace")
+                            self.assertEqual(memory_file.read_text(encoding="utf-8"), "memory")
 
     async def test_workspace_upload_and_blob_serves_binary_file(self):
         with tempfile.TemporaryDirectory() as tmpdir:

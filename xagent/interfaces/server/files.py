@@ -158,24 +158,6 @@ class WorkspaceFileService:
 
         return results
 
-    def clear(self) -> int:
-        deleted_count = 0
-        try:
-            for child in self.root.iterdir():
-                if child.is_symlink() or child.is_file():
-                    child.unlink()
-                elif child.is_dir():
-                    resolved = self._safe_child(child)
-                    if resolved is None:
-                        continue
-                    shutil.rmtree(resolved)
-                else:
-                    child.unlink(missing_ok=True)
-                deleted_count += 1
-        except Exception as exc:
-            raise HTTPException(status_code=500, detail=f"Failed to clear workspace: {str(exc)}") from exc
-        return deleted_count
-
     def write_text(self, relative_path: str, *, content: str, create_parents: bool) -> Dict[str, Any]:
         requested = self.resolve_path(relative_path)
         if requested.exists() and requested.is_dir():

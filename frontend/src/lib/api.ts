@@ -234,18 +234,6 @@ export async function applyAgentEditSetup(
   });
 }
 
-export async function clearMemory(): Promise<{ status: string }> {
-  return requestJson("/api/memory/clear", { method: "POST" });
-}
-
-export async function clearMessages(): Promise<{ status: string; message: string }> {
-  return requestJson("/clear_messages", { method: "POST" });
-}
-
-export async function clearWorkspace(): Promise<{ status: string; message: string; deleted: number }> {
-  return requestJson("/api/workspace/clear", { method: "POST" });
-}
-
 function buildTreeQueryUrl(basePath: string, options?: { path?: string; depth?: number }): string {
   const params = new URLSearchParams();
   if (options?.path) params.set("path", options.path);

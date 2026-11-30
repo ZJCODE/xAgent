@@ -136,13 +136,16 @@ class WebClientMultiAgentTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(response.status_code, 400)
 
-    async def test_clear_messages_is_served_locally_without_a_channel(self):
-        client = TestClient(self._server().app)
-
-        response = client.post("/clear_messages")
-
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json()["status"], "success")
+    async def test_removed_clear_routes_are_unavailable_without_a_channel(self):
+        server = self._server()
+        client = TestClient(server.app)
+        paths = ("/clear_messages", "/api/memory/clear", "/api/workspace/clear")
+        registered = {route.path for route in server.app.routes}
+        self.assertTrue(registered.isdisjoint(paths))
+        for path in paths:
+            with self.subTest(path=path):
+                response = client.post(path)
+                self.assertIn(response.status_code, (404, 405))
 
     async def test_offline_browsing_and_task_subscription_do_not_bootstrap_agent(self):
         with patch("xagent.interfaces.base.BaseAgentRunner.__init__", side_effect=AssertionError("model bootstrap")), patch(

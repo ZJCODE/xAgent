@@ -2541,54 +2541,6 @@ input::placeholder {
   min-height: min(54dvh, 420px);
 }
 
-.data-reset-options {
-  display: grid;
-  gap: 8px;
-}
-
-.data-reset-option {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 11px 12px;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: var(--bg-surface);
-  cursor: pointer;
-  transition: border-color 140ms ease, background 140ms ease;
-}
-
-.data-reset-option:hover {
-  background: var(--bg-surface-subtle);
-}
-
-.data-reset-option.is-selected {
-  border-color: var(--border-strong);
-  background: var(--bg-surface-subtle);
-}
-
-.data-reset-option input[type="checkbox"] {
-  margin-top: 2px;
-  flex-shrink: 0;
-}
-
-.data-reset-option-copy {
-  display: grid;
-  gap: 2px;
-  min-width: 0;
-}
-
-.data-reset-option-copy strong {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text);
-}
-
-.data-reset-option-copy span {
-  font-size: 12px;
-  color: var(--text-muted);
-}
-
 /* Channels & Devices */
 .channel-runtime-notice,
 .device-readiness-banner {

@@ -59,16 +59,6 @@ class LocalRuntimeAgent:
         return content
 
 
-class LocalRuntimeMessages:
-    def __init__(self, agent: LocalRuntimeAgent):
-        self.agent = agent
-
-    async def clear_messages(self):
-        client = await self.agent._client()
-        response = await client.request("POST", "/clear_messages")
-        response.raise_for_status()
-
-
 def _terminal_ui_class():
     from .. import cli as cli_facade
 
@@ -165,7 +155,6 @@ class AgentCLI:
         self.config_path = self.config_dir / BaseAgentConfig.CONFIG_FILENAME
         self.workspace_dir = self.config_dir / BaseAgentConfig.WORKSPACE_DIRNAME
         self.agent = LocalRuntimeAgent(self.config_dir)
-        self.message_storage = LocalRuntimeMessages(self.agent)
         self._live_turn_id: str | None = None
 
     async def _pump_cli_events(self, iterator, events: asyncio.Queue) -> None:
@@ -238,10 +227,9 @@ class AgentCLI:
                     break
 
                 if user_input.lower() == "clear":
-                    await self.message_storage.clear_messages()
                     ui.print_panel(
-                        "Global message stream cleared.",
-                        title="Cleared",
+                        "The clear command has been removed. To start over, delete the Agent and create a new one.",
+                        title="Command Removed",
                     )
                     continue
 
@@ -323,8 +311,10 @@ class AgentCLI:
                         )
                         break
                     if user_input.lower() == "clear":
-                        await self.message_storage.clear_messages()
-                        ui.print_panel("Global message stream cleared.", title="Cleared")
+                        ui.print_panel(
+                            "The clear command has been removed. To start over, delete the Agent and create a new one.",
+                            title="Command Removed",
+                        )
                         continue
                     if user_input.lower().startswith("stream "):
                         stream_cmd = user_input.lower().split()
@@ -691,7 +681,6 @@ class AgentCLI:
             "\n".join([
                 "Chat commands:",
                 "exit, quit, bye    Exit the chat session",
-                "clear              Clear the agent message stream",
                 "stream on/off      Toggle streamed delta printing",
                 "help               Show this help message",
                 "",

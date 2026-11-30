@@ -4,7 +4,6 @@ import {
   ChevronRight,
   Cpu,
   Edit3,
-  Eraser,
   FileCode2,
   FileText,
   MessageCircle,
@@ -28,9 +27,6 @@ import { useNavigation } from "../context/NavigationContext";
 import { useToast } from "../context/ToastContext";
 import { useUnsavedChanges } from "../context/UnsavedChangesContext";
 import {
-  clearMemory,
-  clearMessages,
-  clearWorkspace,
   getAgentConfig,
   getAgentEditSetupSchema,
   getAgentIdentity,
@@ -93,10 +89,6 @@ function FieldLike({ label, children }: { label: string; children: ReactNode }) 
   );
 }
 
-type MaintenanceAction = "messages" | "memory" | "workspace";
-
-const DATA_RESET_ORDER: MaintenanceAction[] = ["messages", "memory", "workspace"];
-
 export function AgentPage() {
   const { agents, selectedAgent, deleteAgent, refresh: refreshAgents } = useAgentSession();
   const { t, trBackend } = useLocale();
@@ -131,12 +123,6 @@ export function AgentPage() {
   const [configData, setConfigData] = useState<AgentConfig | null>(null);
   const [configEditorValue, setConfigEditorValue] = useState("");
   const [configSaving, setConfigSaving] = useState(false);
-
-  // Data management & delete modals
-  const [dataResetOpen, setDataResetOpen] = useState(false);
-  const [selectedClearScopes, setSelectedClearScopes] = useState<Set<MaintenanceAction>>(() => new Set());
-  const [maintenanceAcknowledged, setMaintenanceAcknowledged] = useState(false);
-  const [maintenanceClearing, setMaintenanceClearing] = useState(false);
 
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState("");
@@ -357,46 +343,6 @@ export function AgentPage() {
     if (configData) await loadConfig();
   };
 
-  const openDataResetDialog = () => {
-    setSelectedClearScopes(new Set());
-    setMaintenanceAcknowledged(false);
-    setDataResetOpen(true);
-  };
-
-  const toggleClearScope = (scope: MaintenanceAction) => {
-    setSelectedClearScopes((prev) => {
-      const next = new Set(prev);
-      if (next.has(scope)) next.delete(scope);
-      else next.add(scope);
-      return next;
-    });
-  };
-
-  const runMaintenanceClear = async () => {
-    if (selectedClearScopes.size === 0 || !maintenanceAcknowledged) return;
-    setMaintenanceClearing(true);
-    setError("");
-    try {
-      if (selectedClearScopes.has("messages")) {
-        await clearMessages();
-      }
-      if (selectedClearScopes.has("memory")) {
-        await clearMemory();
-      }
-      if (selectedClearScopes.has("workspace")) {
-        await clearWorkspace();
-      }
-      await load();
-      toast.success(t("已清理所选数据", "Cleared selected data"));
-      setDataResetOpen(false);
-      setMaintenanceAcknowledged(false);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setMaintenanceClearing(false);
-    }
-  };
-
   const runDeleteAgent = async () => {
     if (!selectedAgent || deleteConfirm !== selectedAgent || !deleteAcknowledged) return;
     setDeleting(true);
@@ -431,21 +377,6 @@ export function AgentPage() {
 
   const observabilityFeature = (setupSchema?.features || []).find((f) => f.id === "observability");
   const toolCount = info?.tools?.length || 0;
-
-  const clearScopeOptions: Record<MaintenanceAction, { label: string; desc: string }> = {
-    messages: {
-      label: t("对话与环境记录", "Conversation & Environment History"),
-      desc: t("清空所有渠道的历史聊天与环境事件记录", "Remove stored chat and environment history"),
-    },
-    memory: {
-      label: t("长期记忆库", "Memory"),
-      desc: t("移除日记、人物关系与长期笔记文件", "Remove journals, relationships, and notes"),
-    },
-    workspace: {
-      label: t("工作区文件", "Workspace Files"),
-      desc: t("移除工作区内的全部本地文档与图片", "Remove local documents and images in workspace"),
-    },
-  };
 
   return (
     <PageShell className="agent-page">
@@ -592,26 +523,13 @@ export function AgentPage() {
             </div>
           </section>
 
-          {/* Section 4: Data Management (Clean 2-row user lifecycle card) */}
+          {/* Section 4: Agent lifecycle */}
           <section className="settings-card">
             <h3 className="settings-section-title">{t("数据管理", "Data Management")}</h3>
             <p className="settings-section-subtitle">
-              {t("按需清理历史数据，或移除当前智能体。", "Clear stored history and files, or remove this Agent.")}
+              {t("删除当前智能体及其本地数据。", "Delete this Agent and its local data.")}
             </p>
             <div className="agent-setting-list">
-              <button type="button" className="agent-setting-row" onClick={openDataResetDialog}>
-                <span className="agent-setting-label">
-                  <Eraser size={16} className="text-[var(--text-muted)]" />
-                  {t("清理数据", "Clear Data")}
-                </span>
-                <span className="agent-setting-copy">
-                  <span className="agent-setting-value">
-                    {t("对话记录、记忆库或工作区文件", "Messages, memory, or workspace files")}
-                  </span>
-                </span>
-                <ChevronRight size={16} className="agent-setting-chevron" aria-hidden="true" />
-              </button>
-
               <button
                 type="button"
                 className="agent-setting-row agent-setting-row-danger"
@@ -731,51 +649,6 @@ export function AgentPage() {
           </details>
         </div>
       </div>
-
-      {/* Modal 1: Consolidated Data Reset Dialog */}
-      <ConfirmDialog
-        open={dataResetOpen}
-        title={t("清理数据", "Clear Data")}
-        description={t("选择需要清空的数据范围（智能体的人设、模型与通道配置会保留）：", "Choose which stored data to clear (persona, model, and channel settings are kept):")}
-        confirmLabel={maintenanceClearing ? t("清理中…", "Clearing…") : t("确认清理", "Clear selected")}
-        confirmDisabled={maintenanceClearing || selectedClearScopes.size === 0 || !maintenanceAcknowledged}
-        cancelLabel={t("取消", "Cancel")}
-        onCancel={() => {
-          if (maintenanceClearing) return;
-          setDataResetOpen(false);
-          setMaintenanceAcknowledged(false);
-        }}
-        onConfirm={() => void runMaintenanceClear()}
-      >
-        <div className="data-reset-options">
-          {DATA_RESET_ORDER.map((scope) => {
-            const checked = selectedClearScopes.has(scope);
-            return (
-              <label key={scope} className={classNames("data-reset-option", checked && "is-selected")}>
-                <input
-                  type="checkbox"
-                  checked={checked}
-                  disabled={maintenanceClearing}
-                  onChange={() => toggleClearScope(scope)}
-                />
-                <div className="data-reset-option-copy">
-                  <strong>{clearScopeOptions[scope].label}</strong>
-                  <span>{clearScopeOptions[scope].desc}</span>
-                </div>
-              </label>
-            );
-          })}
-        </div>
-        <label className="wizard-checkbox">
-          <input
-            type="checkbox"
-            checked={maintenanceAcknowledged}
-            disabled={maintenanceClearing}
-            onChange={(event) => setMaintenanceAcknowledged(event.target.checked)}
-          />
-          <span>{t("我了解清理后数据无法恢复", "I understand cleared data cannot be recovered")}</span>
-        </label>
-      </ConfirmDialog>
 
       {/* Modal 2: Runtime Logs Modal */}
       {logsModalOpen ? (

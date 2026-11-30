@@ -28,23 +28,20 @@ def register_admin_access(app: FastAPI, resolve_admin) -> None:
         if request.method == "POST" and path == "/api/agent/voice/preview":
             return await call_next(request)
         mutation = request.method in {"POST", "PUT", "PATCH", "DELETE"}
-        admin_path = path.startswith(ADMIN_PREFIXES) or path == "/clear_messages" or (path.startswith("/api/channels/") and path.endswith("/setup"))
+        admin_path = path.startswith(ADMIN_PREFIXES) or (path.startswith("/api/channels/") and path.endswith("/setup"))
         if not mutation or not admin_path:
             return await call_next(request)
         server = resolve_admin()
         if getattr(server, "is_runtime_owner", False):
-            # Clearing state while an active turn or diary commit uses it is
+            # Editing memory while an active turn or diary commit uses it is
             # rejected, rather than letting two operations corrupt each other.
-            if path.startswith("/api/memory/") or path == "/clear_messages":
+            if path.startswith("/api/memory/"):
                 if getattr(getattr(server.agent, "inbox", None), "busy", False):
-                    return JSONResponse({"detail": "Wait for the current Agent turn before clearing state."}, status_code=409)
+                    return JSONResponse({"detail": "Wait for the current Agent turn before editing memory."}, status_code=409)
                 handler = getattr(server.agent, "memory_handler", None)
                 if handler is not None:
                     async with handler._maintenance_guard(refresh_state=True):
-                        response = await call_next(request)
-                        if response.status_code < 400 and path == "/api/memory/clear" and request.query_params.get("scope", "all") == "all":
-                            handler._last_processed_message_id = 0
-                        return response
+                        return await call_next(request)
             return await call_next(request)
         root = server.config_dir
         if runtime_is_active(root):

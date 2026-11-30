@@ -17,7 +17,6 @@ export default defineConfig({
       "/chat": WEB_CLIENT_ORIGIN,
       "/chat/stop": WEB_CLIENT_ORIGIN,
       "/observe": WEB_CLIENT_ORIGIN,
-      "/clear_messages": WEB_CLIENT_ORIGIN,
       "/health": WEB_CLIENT_ORIGIN,
       "/ws": {
         target: "ws://127.0.0.1:1415",

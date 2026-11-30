@@ -7,7 +7,6 @@ import hashlib
 import json
 import mimetypes
 import os
-import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
@@ -858,16 +857,6 @@ def register_admin_routes(
         )
         return {"query": query, "results": results}
 
-    @app.post("/api/workspace/clear", tags=["Monitoring"])
-    async def workspace_clear():
-        server = resolve_admin()
-        deleted_count = server._workspace_files().clear()
-        return {
-            "status": "ok",
-            "message": "Workspace cleared",
-            "deleted": deleted_count,
-        }
-
     @app.put("/api/workspace/write", tags=["Monitoring"])
     async def workspace_write(input_data: WorkspaceWriteInput):
         server = resolve_admin()
@@ -1126,18 +1115,6 @@ def register_admin_routes(
 
         return {"query": query, "results": results}
 
-    @app.post("/api/memory/clear", tags=["Monitoring"])
-    async def memory_clear(scope: str = "all"):
-        server = resolve_admin()
-        memory_dir = server._get_memory_root()
-        if scope not in {"all", "daily", "weekly", "monthly", "yearly", "relationships", "notes"}:
-            raise HTTPException(400, "Unknown memory scope")
-        target = memory_dir if scope == "all" else memory_dir / scope
-        if target.exists():
-            shutil.rmtree(target)
-        target.mkdir(parents=True, exist_ok=True)
-        return {"status": "ok"}
-
     @app.get("/api/messages/stats", tags=["Monitoring"])
     async def messages_stats():
         server = resolve_admin()
@@ -1153,18 +1130,6 @@ def register_admin_routes(
             if newest:
                 result["latest_timestamp"] = newest[0].timestamp
         return result
-
-    @app.post("/clear_messages", tags=["Monitoring"])
-    async def clear_messages():
-        server = resolve_admin()
-        try:
-            await server.message_storage.clear_messages()
-            return {
-                "status": "success",
-                "message": "Message stream cleared",
-            }
-        except Exception as exc:
-            raise HTTPException(status_code=500, detail=f"Failed to clear messages: {str(exc)}")
 
 
 def _content_addressed_upload_name(filename: str, content: bytes) -> str:

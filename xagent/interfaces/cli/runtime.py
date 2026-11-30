@@ -448,28 +448,6 @@ def handle_memory(args: argparse.Namespace) -> int:
                     print(f"{path.relative_to(root)}:{line_number}:{line}")
         return 0
 
-    if args.memory_command == "clear":
-        import shutil
-        from ...core.runtime.ownership import RuntimeOwnership, runtime_is_active
-        from ...core.runtime.client import RuntimeClient
-
-        if not getattr(args, "yes", False):
-            print("Refusing to clear memory without --yes")
-            return 1
-        if runtime_is_active(runtime_dir(args)):
-            async def clear():
-                await RuntimeClient(runtime_dir(args)).request("POST", "/api/memory/clear",
-                    params={"scope": getattr(args, "scope", "all")})
-            asyncio.run(clear())
-        else:
-            with RuntimeOwnership(runtime_dir(args)):
-                target = scope_root
-                if target.exists():
-                    shutil.rmtree(target)
-                target.mkdir(parents=True, exist_ok=True)
-        print(f"Cleared memory scope: {getattr(args, 'scope', 'all')}")
-        return 0
-
     print(f"Unknown memory command: {args.memory_command}")
     return 1
 
@@ -493,20 +471,6 @@ def handle_messages(args: argparse.Namespace) -> int:
                 item = message.model_dump(mode="json") if hasattr(message, "model_dump") else str(message)
                 payload.append(item)
             print(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True))
-            return 0
-
-        if args.messages_command == "clear":
-            if not getattr(args, "yes", False):
-                print("Refusing to clear messages without --yes")
-                return 1
-            from ...core.runtime.ownership import RuntimeOwnership, runtime_is_active
-            from ...core.runtime.client import RuntimeClient
-            if runtime_is_active(runtime_dir(args)):
-                await RuntimeClient(runtime_dir(args)).request("POST", "/clear_messages")
-            else:
-                with RuntimeOwnership(runtime_dir(args)):
-                    await storage.clear_messages()
-            print("Cleared message stream")
             return 0
 
         print(f"Unknown messages command: {args.messages_command}")

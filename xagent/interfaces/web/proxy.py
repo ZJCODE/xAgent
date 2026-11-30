@@ -36,7 +36,7 @@ def register_api_proxy(
 ) -> None:
     """Forward chat/observe/health traffic to whichever agent is currently selected.
 
-    ``/api/*`` and ``/clear_messages`` are intentionally NOT proxied here — they
+    ``/api/*`` routes are intentionally NOT proxied here — they
     are served locally by the admin routes mounted directly on the web client,
     so those tabs work without any api channel running. Only the routes that
     require a live model/tool-executing agent are forwarded: chat, observe,
