@@ -3,11 +3,8 @@ import {
   Edit3,
   Eye,
   FileCode2,
-  FilePlus2,
-  FolderPlus,
   FolderTree,
   LayoutList,
-  Pencil,
   Plus,
   Power,
   PowerOff,
@@ -21,7 +18,7 @@ import { useEffect, useMemo, useState } from "react";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { FileTree } from "../components/FileTree";
 import { Markdown } from "../components/Markdown";
-import { ConflictEditor, TextEditor } from "../components/TextEditor";
+import { TextEditor } from "../components/TextEditor";
 import {
   BrowserLayout,
   Button,
@@ -39,12 +36,9 @@ import { useUnsavedChanges } from "../context/UnsavedChangesContext";
 import {
   ApiError,
   createSkill,
-  createSkillEntry,
-  deleteSkillEntry,
   deleteSkillPath,
   getSkillsInfo,
   getSkillsTree,
-  moveSkillEntry,
   readSkillFile,
   searchSkills,
   updateSkillState,
@@ -64,13 +58,6 @@ interface NewSkillForm {
   name: string;
   description: string;
   body: string;
-}
-
-interface EntryDialogState {
-  mode: "file" | "directory" | "move";
-  parentPath: string;
-  name: string;
-  node?: FileNode;
 }
 
 const emptyForm: NewSkillForm = { name: "", description: "", body: "" };
@@ -100,16 +87,6 @@ function skillForPath(skills: SkillMetadata[], path?: string): SkillMetadata | u
 
 function isSkillMarkdown(path?: string): boolean {
   return path === "SKILL.md" || path?.endsWith("/SKILL.md") === true;
-}
-
-function isRootSkillMarkdown(node: FileNode): boolean {
-  return node.type === "file" && node.name === "SKILL.md" && node.path.split("/").length === 2;
-}
-
-function parentPath(path: string): string {
-  const parts = path.split("/");
-  parts.pop();
-  return parts.join("/");
 }
 
 function stripYamlQuotes(value: string): string {
@@ -144,7 +121,7 @@ export function SkillsPage() {
   const [explorerMode, setExplorerMode] = useState<boolean>(() => Boolean(urlSkillPath()));
   const [editorValue, setEditorValue] = useState("");
   const [viewMode, setViewMode] = useState<"preview" | "edit">("preview");
-  const [conflict, setConflict] = useState<FileReadResult | null>(null);
+  const [conflict, setConflict] = useState(false);
   const [validationIssues, setValidationIssues] = useState<SkillValidationIssue[]>([]);
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<SearchResult[]>([]);
@@ -154,9 +131,6 @@ export function SkillsPage() {
   const [creating, setCreating] = useState(false);
   const [saving, setSaving] = useState(false);
   const [form, setForm] = useState<NewSkillForm>(emptyForm);
-  const [entryDialog, setEntryDialog] = useState<EntryDialogState | null>(null);
-  const [entrySaving, setEntrySaving] = useState(false);
-  const [deleteEntry, setDeleteEntry] = useState<FileNode | null>(null);
   const [deletingSkill, setDeletingSkill] = useState<SkillMetadata | null>(null);
 
   const selectedSkill = useMemo(() => skillForPath(skills, selected?.path), [skills, selected]);
@@ -179,7 +153,7 @@ export function SkillsPage() {
     if (!(await confirmDiscard())) return false;
     setDirty(false);
     setEditorValue(selected?.content || "");
-    setConflict(null);
+    setConflict(false);
     setValidationIssues([]);
     setViewMode("preview");
     return true;
@@ -188,7 +162,7 @@ export function SkillsPage() {
   const clearSelectedFile = () => {
     setSelected(null);
     setEditorValue("");
-    setConflict(null);
+    setConflict(false);
     setValidationIssues([]);
     setViewMode("preview");
     setCreating(false);
@@ -203,7 +177,7 @@ export function SkillsPage() {
     setSelected(file);
     setExplorerMode(true);
     setEditorValue(file.content);
-    setConflict(null);
+    setConflict(false);
     setValidationIssues([]);
     setViewMode(file.text ? mode : "preview");
     updateSkillUrl(file.path, historyMode);
@@ -333,7 +307,7 @@ export function SkillsPage() {
   };
 
   const saveEditor = async () => {
-    if (!selected?.text || !dirty || saving) return;
+    if (!selected?.text || !isSkillMarkdown(selected.path) || selected.path.split("/").length !== 2 || !dirty || saving || conflict) return;
     setSaving(true);
     setError("");
     setValidationIssues([]);
@@ -341,21 +315,21 @@ export function SkillsPage() {
       const updated = await writeSkillFile({
         path: selected.path,
         content: editorValue,
-        expected_revision: conflict?.revision || selected.revision,
+        expected_revision: selected.revision!,
         create_parents: false,
       });
       setSelected(updated);
       setEditorValue(updated.content);
-      setConflict(null);
+      setConflict(false);
       toast.success(t(`已保存 ${updated.path}`, `Saved ${updated.path}`));
       await refreshCatalog();
     } catch (err) {
       if (err instanceof ApiError && err.code === "skill_validation_failed") {
         setValidationIssues(err.detail?.issues || []);
       } else if (err instanceof ApiError && err.code === "revision_conflict" && err.detail?.current) {
-        setConflict(err.detail.current);
+        setConflict(true);
         setViewMode("edit");
-        toast.info(t("磁盘上的文件已变化，请对比两侧版本后保存合并结果。", "File changed on disk. Review both versions."));
+        toast.info(t("磁盘上的文件已变化，请重新载入后再编辑。", "File changed on disk. Reload before editing again."));
       } else {
         setError(err instanceof Error ? err.message : String(err));
       }
@@ -365,12 +339,15 @@ export function SkillsPage() {
   };
 
   const discardEditor = () => {
-    const base = conflict || selected;
-    setSelected(base);
-    setEditorValue(base?.content || "");
-    setConflict(null);
+    setEditorValue(selected?.content || "");
     setValidationIssues([]);
     setViewMode("preview");
+  };
+
+  const reloadSelected = async () => {
+    if (!selected || !(await guardLocalDiscard())) return;
+    try { await openFile(selected.path, "edit", "replace"); }
+    catch (err) { setError(err instanceof Error ? err.message : String(err)); }
   };
 
   const toggleSelectedSkill = async (skill: SkillMetadata) => {
@@ -400,93 +377,6 @@ export function SkillsPage() {
       toast.success(t(`已删除技能「${target.name}」`, `Deleted ${target.name}`));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const beginCreateEntry = async (node: FileNode, mode: "file" | "directory") => {
-    if (!(await guardLocalDiscard())) return;
-    const target = node.type === "dir" ? node.path : parentPath(node.path);
-    setEntryDialog({ mode, parentPath: target, name: "" });
-  };
-
-  const beginMoveEntry = async (node: FileNode) => {
-    if (!(await guardLocalDiscard())) return;
-    setEntryDialog({ mode: "move", node, parentPath: parentPath(node.path), name: node.name });
-  };
-
-  const submitEntryDialog = async () => {
-    if (!entryDialog) return;
-    const name = entryDialog.name.trim();
-    const destinationParent = entryDialog.parentPath.trim().replace(/^\/+|\/+$/g, "");
-    if (!name || !destinationParent) {
-      setError(t("请填写名称与父目录路径", "Name and parent path are required"));
-      return;
-    }
-    setEntrySaving(true);
-    setError("");
-    try {
-      if (entryDialog.mode === "move" && entryDialog.node) {
-        let revision = entryDialog.node.revision;
-        if (entryDialog.node.type === "file" && !revision) {
-          revision = (await readSkillFile(entryDialog.node.path)).revision;
-        }
-        const moved = await moveSkillEntry({
-          path: entryDialog.node.path,
-          new_parent_path: destinationParent,
-          new_name: name,
-          expected_revision: revision,
-        });
-        const previousPath = entryDialog.node.path;
-        const nextPath = moved.entry.path;
-        const selectedNextPath =
-          selected?.path === previousPath || selected?.path.startsWith(`${previousPath}/`)
-            ? `${nextPath}${selected.path.slice(previousPath.length)}`
-            : null;
-        await refreshCatalog();
-        if (selectedNextPath) await openFile(selectedNextPath, "preview", "replace");
-        toast.success(t(`已移动至 ${nextPath}`, `Moved to ${nextPath}`));
-      } else {
-        const created = await createSkillEntry({
-          parent_path: destinationParent,
-          name,
-          kind: entryDialog.mode === "directory" ? "directory" : "file",
-        });
-        await refreshCatalog();
-        if (entryDialog.mode === "file") await openFile(created.entry.path, "edit");
-        toast.success(t(`已创建 ${created.entry.path}`, `Created ${created.entry.path}`));
-      }
-      setEntryDialog(null);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setEntrySaving(false);
-    }
-  };
-
-  const beginDeleteEntry = async (node: FileNode) => {
-    if (!(await guardLocalDiscard())) return;
-    setDeleteEntry(node);
-  };
-
-  const submitDeleteEntry = async () => {
-    if (!deleteEntry) return;
-    setEntrySaving(true);
-    setError("");
-    try {
-      let revision = deleteEntry.revision;
-      if (deleteEntry.type === "file" && !revision) revision = (await readSkillFile(deleteEntry.path)).revision;
-      await deleteSkillEntry(deleteEntry.path, deleteEntry.type === "dir", revision);
-      if (selected?.path === deleteEntry.path || selected?.path.startsWith(`${deleteEntry.path}/`)) {
-        clearSelectedFile();
-        updateSkillUrl("", "replace");
-      }
-      toast.success(t(`已删除 ${deleteEntry.path}`, `Deleted ${deleteEntry.path}`));
-      setDeleteEntry(null);
-      await refreshCatalog();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setEntrySaving(false);
     }
   };
 
@@ -527,57 +417,6 @@ export function SkillsPage() {
       </IconButton>
     </div>
   );
-
-  const renderTreeActions = (node: FileNode) => {
-    const skillRoot =
-      node.type === "dir" && node.path.split("/").length === 1 && skills.some((skill) => skill.path === node.path);
-    const protectedNode = skillRoot || isRootSkillMarkdown(node);
-    return (
-      <>
-        {node.type === "dir" && (skillRoot || node.path.split("/").length > 1) ? (
-          <>
-            <IconButton
-              type="button"
-              title={`New file in ${node.path}`}
-              aria-label={`New file in ${node.path}`}
-              onClick={() => void beginCreateEntry(node, "file")}
-            >
-              <FilePlus2 size={13} />
-            </IconButton>
-            <IconButton
-              type="button"
-              title={`New folder in ${node.path}`}
-              aria-label={`New folder in ${node.path}`}
-              onClick={() => void beginCreateEntry(node, "directory")}
-            >
-              <FolderPlus size={13} />
-            </IconButton>
-          </>
-        ) : null}
-        {!protectedNode && node.path.split("/").length > 1 ? (
-          <>
-            <IconButton
-              type="button"
-              title={`Rename or move ${node.path}`}
-              aria-label={`Rename or move ${node.path}`}
-              onClick={() => void beginMoveEntry(node)}
-            >
-              <Pencil size={12} />
-            </IconButton>
-            <IconButton
-              type="button"
-              variant="danger"
-              title={`Delete ${node.path}`}
-              aria-label={`Delete ${node.path}`}
-              onClick={() => void beginDeleteEntry(node)}
-            >
-              <Trash2 size={12} />
-            </IconButton>
-          </>
-        ) : null}
-      </>
-    );
-  };
 
   const openSkillDirectory = (node: FileNode) => {
     const skill = skills.find((item) => item.path === node.path);
@@ -802,7 +641,7 @@ export function SkillsPage() {
             </span>
           </div>
           <div className="toolbar-actions">
-            {selected.text ? (
+            {selected.text && isSkillHome ? (
               <>
                 <Button
                   type="button"
@@ -822,9 +661,9 @@ export function SkillsPage() {
                 </Button>
                 {dirty ? (
                   <>
-                    <Button type="button" variant="primary" disabled={saving} onClick={() => void saveEditor()}>
+                    <Button type="button" variant="primary" disabled={saving || conflict} onClick={() => void saveEditor()}>
                       <Save size={14} />
-                      {conflict ? t("保存合并", "Save merged") : saving ? t("保存中…", "Saving...") : t("保存", "Save")}
+                      {saving ? t("保存中…", "Saving...") : t("保存", "Save")}
                     </Button>
                     <IconButton
                       type="button"
@@ -855,23 +694,14 @@ export function SkillsPage() {
           </div>
         ) : null}
         {conflict ? (
-          <>
-            <div className="warning-strip">
-              {t("左侧为磁盘当前版本，请在右侧合并后保存。", "Left is on disk. Edit the right draft and save.")}
-            </div>
-            <ConflictEditor
-              current={conflict.content}
-              value={editorValue}
-              path={selected.path}
-              onChange={setEditorValue}
-              onSave={() => void saveEditor()}
-            />
-          </>
-        ) : viewMode === "edit" && selected.text ? (
+          <div className="warning-strip" role="alert">
+            {t("文件已在外部修改。草稿已保留，请复制需要的内容后重新载入。", "File changed externally. Your draft is kept. Copy any changes you need before reloading.")}
+            <Button type="button" onClick={() => void reloadSelected()}>{t("重新载入", "Reload")}</Button>
+          </div>
+        ) : null}
+        {viewMode === "edit" && selected.text && isSkillHome ? (
           <TextEditor value={editorValue} path={selected.path} onChange={setEditorValue} onSave={() => void saveEditor()} />
-        ) : (
-          renderPreview(previewFile)
-        )}
+        ) : renderPreview(previewFile)}
       </>
     );
   };
@@ -965,7 +795,6 @@ export function SkillsPage() {
                   selectedPath={selected?.path}
                   onSelect={selectFile}
                   onDirectoryOpen={openSkillDirectory}
-                  renderActions={renderTreeActions}
                 />
               )}
             </>
@@ -985,76 +814,6 @@ export function SkillsPage() {
         onConfirm={() => void confirmDeleteSkill()}
       />
 
-      <ConfirmDialog
-        open={Boolean(entryDialog)}
-        title={
-          entryDialog?.mode === "move"
-            ? t("重命名或移动条目", "Rename or move entry")
-            : t(entryDialog?.mode === "directory" ? "新建文件夹" : "新建文件", `New ${entryDialog?.mode || "entry"}`)
-        }
-        description={
-          entryDialog?.mode === "move"
-            ? t("目标路径需保持在同一个技能目录内。", "Destination must remain inside the same Skill package.")
-            : t("在当前技能包内新增文件或子目录。", "Create the entry inside an existing Skill package.")
-        }
-        confirmLabel={
-          entrySaving
-            ? t("处理中…", "Saving...")
-            : entryDialog?.mode === "move"
-              ? t("确认移动", "Move")
-              : t("确认创建", "Create")
-        }
-        cancelLabel={t("取消", "Cancel")}
-        confirmVariant="primary"
-        confirmDisabled={entrySaving || !entryDialog?.name.trim() || !entryDialog?.parentPath.trim()}
-        onCancel={() => {
-          if (!entrySaving) setEntryDialog(null);
-        }}
-        onConfirm={() => void submitEntryDialog()}
-      >
-        {entryDialog ? (
-          <>
-            <label className="form-field">
-              <span>{t("名称", "Name")}</span>
-              <input
-                value={entryDialog.name}
-                autoFocus
-                onChange={(event) => setEntryDialog({ ...entryDialog, name: event.target.value })}
-              />
-            </label>
-            <label className="form-field">
-              <span>{t("所在目录", "Parent path")}</span>
-              <input
-                value={entryDialog.parentPath}
-                onChange={(event) => setEntryDialog({ ...entryDialog, parentPath: event.target.value })}
-              />
-            </label>
-          </>
-        ) : null}
-      </ConfirmDialog>
-
-      <ConfirmDialog
-        open={Boolean(deleteEntry)}
-        title={t(`删除「${deleteEntry?.name || ""}」？`, `Delete ${deleteEntry?.name || "entry"}?`)}
-        description={
-          <>
-            <p>
-              {t(
-                deleteEntry?.type === "dir" ? "将永久删除该文件夹及其包含的全部内容。" : "将永久删除选中的文件。",
-                `This permanently deletes the selected ${deleteEntry?.type === "dir" ? "directory and all of its contents" : "file"}.`,
-              )}
-            </p>
-            <code className="confirm-path">{deleteEntry?.path}</code>
-          </>
-        }
-        confirmLabel={entrySaving ? t("删除中…", "Deleting...") : t("确认删除", "Delete")}
-        cancelLabel={t("取消", "Cancel")}
-        confirmDisabled={entrySaving}
-        onCancel={() => {
-          if (!entrySaving) setDeleteEntry(null);
-        }}
-        onConfirm={() => void submitDeleteEntry()}
-      />
     </PageShell>
   );
 }

@@ -25,7 +25,6 @@ from ..base import BaseAgentConfig, BaseAgentRunner
 from .files import WorkspaceFileService
 from ...components.skills import (
     SkillConflictError,
-    SkillEntryConflictError,
     SkillValidationError,
     SkillsStorageLocal,
 )
@@ -198,11 +197,6 @@ class AdminService(BaseAgentRunner):
                     "message": str(exc),
                     "current": exc.current,
                 },
-            ) from exc
-        if isinstance(exc, SkillEntryConflictError):
-            raise HTTPException(
-                status_code=409,
-                detail={"code": "entry_conflict", "message": str(exc)},
             ) from exc
         if isinstance(exc, SkillValidationError):
             raise HTTPException(

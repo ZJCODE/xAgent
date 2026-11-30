@@ -46,10 +46,6 @@ class SkillValidationError(Exception):
         self.issues = issues
 
 
-class SkillEntryConflictError(Exception):
-    """Raised when a create or move destination already exists."""
-
-
 class SkillsStorageLocal(SkillsStorageBase):
     """Manage open-standard Agent Skills stored under a runtime skills directory."""
 
@@ -260,121 +256,24 @@ class SkillsStorageLocal(SkillsStorageBase):
             self._atomic_write_text(requested, encoded)
             return self.read_file(str(requested.relative_to(self.root)))
 
-    def create_entry(
-        self,
-        parent_path: str,
-        name: str,
-        *,
-        kind: str,
-        content: str = "",
-    ) -> Dict[str, Any]:
-        if kind not in {"file", "directory"}:
-            raise ValueError("Entry kind must be file or directory")
-        self._validate_entry_name(name)
-        with self._mutation_lock:
-            self._assert_no_symlink_path(parent_path)
-            parent = self._resolve_relative_path(parent_path)
-            self._assert_mutable_skill_child(parent, allow_skill_root=True)
-            if not parent.is_dir():
-                raise FileNotFoundError("Parent directory not found")
-            if parent.is_symlink():
-                raise PermissionError("Symbolic links cannot be modified")
-            requested = (parent / name).resolve()
-            if not requested.is_relative_to(parent.resolve()):
-                raise PermissionError("Access denied")
-            self._assert_mutable_skill_child(requested, allow_skill_file=True)
-            if requested.exists():
-                raise SkillEntryConflictError("Entry already exists")
-            if kind == "directory":
-                requested.mkdir()
-                return self._file_metadata(requested)
-            return self.write_file(str(requested.relative_to(self.root)), content, create_parents=False)
-
-    def move_entry(
-        self,
-        relative_path: str,
-        new_parent_path: str,
-        new_name: str,
-        *,
-        expected_revision: Optional[str] = None,
-    ) -> Dict[str, Any]:
-        self._validate_entry_name(new_name)
-        with self._mutation_lock:
-            self._assert_no_symlink_path(relative_path)
-            self._assert_no_symlink_path(new_parent_path)
-            requested = self._resolve_relative_path(relative_path)
-            self._assert_mutable_skill_child(requested)
-            if not requested.exists():
-                raise FileNotFoundError("Entry not found")
-            if requested.is_symlink():
-                raise PermissionError("Symbolic links cannot be modified")
-            destination_parent = self._resolve_relative_path(new_parent_path)
-            self._assert_mutable_skill_child(destination_parent, allow_skill_root=True)
-            if not destination_parent.is_dir():
-                raise FileNotFoundError("Destination directory not found")
-            if destination_parent.is_symlink():
-                raise PermissionError("Symbolic links cannot be modified")
-            if self._skill_root_for(requested) != self._skill_root_for(destination_parent):
-                raise PermissionError("Entries cannot be moved between skills")
-            if requested.is_dir() and destination_parent.resolve().is_relative_to(requested.resolve()):
-                raise ValueError("A directory cannot be moved inside itself")
-            destination = (destination_parent / new_name).resolve()
-            self._assert_mutable_skill_child(destination, allow_skill_file=True)
-            if destination.exists():
-                raise SkillEntryConflictError("Destination already exists")
-            if requested.is_file() and expected_revision is not None:
-                current = self.read_file(str(requested.relative_to(self.root)))
-                if current.get("revision") != expected_revision:
-                    raise SkillConflictError("File changed since it was opened", current=current)
-            requested.rename(destination)
-            return self._file_metadata(destination)
-
-    def delete_entry(
-        self,
-        relative_path: str,
-        *,
-        recursive: bool = False,
-        expected_revision: Optional[str] = None,
-    ) -> Dict[str, Any]:
-        with self._mutation_lock:
-            self._assert_no_symlink_path(relative_path)
-            requested = self._resolve_relative_path(relative_path)
-            self._assert_mutable_skill_child(requested)
-            if not requested.exists():
-                raise FileNotFoundError("Entry not found")
-            if requested.is_symlink():
-                raise PermissionError("Symbolic links cannot be modified")
-            metadata = self._file_metadata(requested)
-            if requested.is_file() and expected_revision is not None:
-                current = self.read_file(str(requested.relative_to(self.root)))
-                if current.get("revision") != expected_revision:
-                    raise SkillConflictError("File changed since it was opened", current=current)
-            if requested.is_dir():
-                if recursive:
-                    shutil.rmtree(requested)
-                else:
-                    requested.rmdir()
-            else:
-                requested.unlink()
-            return metadata
-
     def delete_path(self, relative_path: str, *, recursive: bool = False) -> Dict[str, Any]:
-        requested = self._resolve_relative_path(relative_path)
-        if requested == self.root:
-            raise ValueError("Cannot delete skills root")
-        if self._is_reserved_path(requested):
-            raise PermissionError("Reserved skills state file cannot be deleted")
-        if not requested.exists():
-            raise FileNotFoundError("Path not found")
-        metadata = self._file_metadata(requested)
-        if requested.is_dir():
-            if not recursive:
-                requested.rmdir()
-            else:
+        with self._mutation_lock:
+            self._assert_no_symlink_path(relative_path)
+            requested = self._resolve_relative_path(relative_path)
+            if requested == self.root:
+                raise ValueError("Cannot delete skills root")
+            if self._is_reserved_path(requested):
+                raise PermissionError("Reserved skills state file cannot be deleted")
+            if not requested.exists():
+                raise FileNotFoundError("Path not found")
+            if requested.parent != self.root or not requested.is_dir():
+                raise PermissionError("Only entire skill packages can be deleted")
+            metadata = self._file_metadata(requested)
+            if recursive:
                 shutil.rmtree(requested)
-        else:
-            requested.unlink()
-        return metadata
+            else:
+                requested.rmdir()
+            return metadata
 
     def set_enabled(self, name: str, enabled: bool) -> SkillMetadata:
         skill = self.get_skill(name, include_disabled=True)
@@ -646,12 +545,6 @@ class SkillsStorageLocal(SkillsStorageBase):
         if self._is_reserved_path(resolved):
             raise PermissionError("Reserved skills state file cannot be modified")
 
-    @staticmethod
-    def _validate_entry_name(name: str) -> None:
-        if not name or name in {".", ".."} or name != Path(name).name:
-            raise ValueError("Entry name must be one path segment")
-        if "\x00" in name or any(ord(character) < 32 for character in name):
-            raise ValueError("Entry name contains invalid characters")
 
     def _atomic_write_text(self, path: Path, content: bytes) -> None:
         previous_mode: Optional[int] = None

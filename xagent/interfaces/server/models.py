@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class ChatImageInput(BaseModel):
@@ -118,36 +118,14 @@ class SkillCreateInput(BaseModel):
 
 
 class SkillWriteInput(BaseModel):
-    """Request body for writing a text file in skills/."""
+    """Request body for editing an existing skill core document."""
 
     model_config = ConfigDict(extra="forbid")
 
     path: str
     content: str
-    create_parents: bool = True
-    expected_revision: Optional[str] = None
-
-
-class SkillEntryCreateInput(BaseModel):
-    """Request body for creating a file or directory inside a skill package."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    parent_path: str
-    name: str
-    kind: str
-    content: str = ""
-
-
-class SkillEntryMoveInput(BaseModel):
-    """Request body for renaming or moving a skill package entry."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    path: str
-    new_parent_path: str
-    new_name: str
-    expected_revision: Optional[str] = None
+    create_parents: bool = False
+    expected_revision: str = Field(min_length=1)
 
 
 class SkillStateInput(BaseModel):

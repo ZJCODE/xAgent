@@ -104,86 +104,58 @@ class SkillsApiTests(unittest.IsolatedAsyncioTestCase):
 
             self.assertEqual(response.status_code, 403)
 
-    async def test_skills_api_safe_write_validation_conflict_and_entry_management(self):
+    async def test_core_document_write_requires_revision_and_preserves_external_changes(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             server = self._server(Path(tmpdir))
-
+            storage = server._get_skills_storage()
+            storage.create_skill(name="code-review", description="Reviews code.")
+            initial = storage.read_file("code-review/SKILL.md")
+            path = storage.root / "code-review" / "SKILL.md"
+            external = initial["content"] + "\nExternal update\n"
             async with await self._client(server) as client:
-                created_skill = await client.post(
-                    "/api/skills/create",
-                    json={"name": "code-review", "description": "Reviews code. Use for review tasks."},
-                )
-                initial = await client.get("/api/skills/read", params={"path": "code-review/SKILL.md"})
-                created_dir = await client.post(
-                    "/api/skills/entries",
-                    json={"parent_path": "code-review", "name": "references", "kind": "directory"},
-                )
-                created_file = await client.post(
-                    "/api/skills/entries",
-                    json={
-                        "parent_path": "code-review/references",
-                        "name": "guide.md",
-                        "kind": "file",
-                        "content": "# Guide\n",
-                    },
-                )
-                file_read = await client.get(
-                    "/api/skills/read", params={"path": "code-review/references/guide.md"}
-                )
-                write = await client.put(
-                    "/api/skills/write",
-                    json={
-                        "path": "code-review/references/guide.md",
-                        "content": "# Updated guide\n",
-                        "expected_revision": file_read.json()["revision"],
-                    },
-                )
-                stale = await client.put(
-                    "/api/skills/write",
-                    json={
-                        "path": "code-review/references/guide.md",
-                        "content": "# Stale\n",
-                        "expected_revision": file_read.json()["revision"],
-                    },
-                )
-                invalid = await client.put(
-                    "/api/skills/write",
-                    json={
-                        "path": "code-review/SKILL.md",
-                        "content": "---\nname: wrong\ndescription: ''\n---\n",
-                        "expected_revision": initial.json()["revision"],
-                    },
-                )
-                moved = await client.patch(
-                    "/api/skills/entries",
-                    json={
-                        "path": "code-review/references/guide.md",
-                        "new_parent_path": "code-review",
-                        "new_name": "guide.md",
-                        "expected_revision": write.json()["revision"],
-                    },
-                )
-                protected = await client.delete(
-                    "/api/skills/entries", params={"path": "code-review/SKILL.md"}
-                )
-                deleted = await client.delete(
-                    "/api/skills/entries",
-                    params={"path": "code-review/guide.md", "expected_revision": write.json()["revision"]},
-                )
+                write = await client.put("/api/skills/write", json={
+                    "path": initial["path"], "content": external, "expected_revision": initial["revision"],
+                })
+                self.assertEqual(write.status_code, 200)
+                stale = await client.put("/api/skills/write", json={
+                    "path": initial["path"], "content": initial["content"], "expected_revision": initial["revision"],
+                })
+                self.assertEqual(stale.status_code, 409)
+                self.assertEqual(path.read_text(encoding="utf-8"), external)
+                missing_revision = await client.put("/api/skills/write", json={"path": initial["path"], "content": external})
+                self.assertEqual(missing_revision.status_code, 422)
+                invalid = await client.put("/api/skills/write", json={
+                    "path": initial["path"], "content": "---\nname: wrong\ndescription: ''\n---\n",
+                    "expected_revision": write.json()["revision"],
+                })
+                self.assertEqual(invalid.status_code, 422)
+                self.assertEqual(path.read_text(encoding="utf-8"), external)
 
-            self.assertEqual(created_skill.status_code, 200)
-            self.assertEqual(created_dir.status_code, 200)
-            self.assertEqual(created_file.status_code, 200)
-            self.assertEqual(write.status_code, 200)
-            self.assertEqual(stale.status_code, 409)
-            self.assertEqual(stale.json()["detail"]["code"], "revision_conflict")
-            self.assertEqual(stale.json()["detail"]["current"]["content"], "# Updated guide\n")
-            self.assertEqual(invalid.status_code, 422)
-            self.assertEqual(invalid.json()["detail"]["code"], "skill_validation_failed")
-            self.assertEqual(moved.status_code, 200)
-            self.assertEqual(moved.json()["entry"]["path"], "code-review/guide.md")
-            self.assertEqual(protected.status_code, 403)
-            self.assertEqual(deleted.status_code, 200)
+    async def test_removed_entry_operations_and_auxiliary_mutations_are_denied(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            server = self._server(Path(tmpdir))
+            storage = server._get_skills_storage()
+            storage.create_skill(name="code-review", description="Reviews code.")
+            reference = storage.root / "code-review" / "references"
+            reference.mkdir()
+            guide = reference / "guide.md"
+            guide.write_text("keep", encoding="utf-8")
+            self.assertNotIn("/api/skills/entries", {route.path for route in server.app.routes})
+            async with await self._client(server) as client:
+                for method in ("POST", "PATCH", "DELETE"):
+                    response = await client.request(method, "/api/skills/entries")
+                    self.assertIn(response.status_code, (404, 405))
+                read = await client.get("/api/skills/read", params={"path": "code-review/references/guide.md"})
+                self.assertEqual(read.json()["content"], "keep")
+                for path in ("code-review/references/guide.md", "../outside/SKILL.md", "missing/SKILL.md"):
+                    write = await client.put("/api/skills/write", json={
+                        "path": path, "content": "replace", "expected_revision": "old", "create_parents": True,
+                    })
+                    self.assertIn(write.status_code, (403, 404))
+                for path in ("", "code-review/SKILL.md", "code-review/references", "code-review/references/guide.md"):
+                    delete = await client.delete("/api/skills/delete", params={"path": path, "recursive": True})
+                    self.assertIn(delete.status_code, (400, 403))
+            self.assertEqual(guide.read_text(encoding="utf-8"), "keep")
 
 
 if __name__ == "__main__":

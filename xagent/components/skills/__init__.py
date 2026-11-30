@@ -5,7 +5,6 @@ from .local import (
     SKILL_FILENAME,
     SKILLS_STATE_FILENAME,
     SkillConflictError,
-    SkillEntryConflictError,
     SkillValidationError,
     SkillsStorageLocal,
 )
@@ -15,7 +14,6 @@ __all__ = [
     "SKILLS_STATE_FILENAME",
     "SkillMetadata",
     "SkillConflictError",
-    "SkillEntryConflictError",
     "SkillValidationError",
     "SkillsStorageBase",
     "SkillValidationIssue",

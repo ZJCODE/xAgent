@@ -3272,24 +3272,6 @@ input::placeholder {
   line-height: 1.6;
 }
 
-.skill-merge-editor {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-}
-
-.skill-conflict-current {
-  min-height: min(62vh, 680px);
-  overflow: auto;
-  margin: 0;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: var(--bg-surface-muted);
-  padding: 14px;
-  white-space: pre-wrap;
-  font-size: 13px;
-}
-
 /* =========================================================
    MARKDOWN CONTENT
    ========================================================= */
@@ -4274,7 +4256,6 @@ input::placeholder {
   .device-details-fields,
   .device-reusable-credentials,
   .help-connection-details,
-  .skill-merge-editor,
   .skill-hero {
     grid-template-columns: minmax(0, 1fr);
   }

@@ -188,34 +188,19 @@ class SkillsStorageLocalTests(unittest.TestCase):
             self.assertTrue(any(issue.code == "name_mismatch" for issue in error.exception.issues))
             self.assertEqual(storage.read_file("code-review/SKILL.md")["content"], before["content"])
 
-    def test_create_move_and_delete_entries_with_package_protection(self):
+    def test_only_entire_packages_can_be_deleted(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             storage = SkillsStorageLocal(Path(tmpdir) / "skills", seed_builtins=False)
-            storage.create_skill(name="alpha-skill", description="Handles alpha. Use for alpha tasks.")
-            storage.create_skill(name="beta-skill", description="Handles beta. Use for beta tasks.")
-
-            directory = storage.create_entry("alpha-skill", "references", kind="directory")
-            created = storage.create_entry("alpha-skill/references", "notes.md", kind="file", content="# Notes\n")
-            moved = storage.move_entry(
-                created["path"],
-                "alpha-skill",
-                "guide.md",
-                expected_revision=storage.read_file(created["path"])["revision"],
-            )
-
-            self.assertEqual(directory["type"], "dir")
-            self.assertEqual(moved["path"], "alpha-skill/guide.md")
-            with self.assertRaises(PermissionError):
-                storage.move_entry("alpha-skill/guide.md", "beta-skill", "guide.md")
-            with self.assertRaises(PermissionError):
-                storage.delete_entry("alpha-skill/SKILL.md")
-            with self.assertRaises(PermissionError):
-                storage.delete_entry("alpha-skill", recursive=True)
-
-            deleted_file = storage.delete_entry("alpha-skill/guide.md")
-            deleted_dir = storage.delete_entry("alpha-skill/references")
-            self.assertEqual(deleted_file["type"], "file")
-            self.assertEqual(deleted_dir["type"], "dir")
+            storage.create_skill(name="alpha-skill", description="Handles alpha.")
+            reference = storage.root / "alpha-skill" / "references"
+            reference.mkdir()
+            (reference / "guide.md").write_text("keep", encoding="utf-8")
+            for path in ("alpha-skill/references", "alpha-skill/references/guide.md", "alpha-skill/SKILL.md"):
+                with self.subTest(path=path), self.assertRaises(PermissionError):
+                    storage.delete_path(path, recursive=True)
+            self.assertEqual((reference / "guide.md").read_text(encoding="utf-8"), "keep")
+            storage.delete_path("alpha-skill", recursive=True)
+            self.assertFalse(reference.exists())
 
     def test_symlink_mutation_is_rejected(self):
         with tempfile.TemporaryDirectory() as tmpdir:

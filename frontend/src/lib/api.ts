@@ -27,9 +27,6 @@ import type {
   SearchResult,
   SkillCreateInput,
   SkillCreateResponse,
-  SkillEntryCreateInput,
-  SkillEntryMoveInput,
-  SkillFileMutationResponse,
   SkillApiErrorDetail,
   SkillWriteInput,
   SkillStateResponse,
@@ -327,37 +324,9 @@ export async function writeSkillFile(input: SkillWriteInput): Promise<FileReadRe
   });
 }
 
-export async function createSkillEntry(input: SkillEntryCreateInput): Promise<SkillFileMutationResponse> {
-  return requestJson("/api/skills/entries", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-  });
-}
-
-export async function moveSkillEntry(input: SkillEntryMoveInput): Promise<SkillFileMutationResponse> {
-  return requestJson("/api/skills/entries", {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-  });
-}
-
-export async function deleteSkillEntry(
-  path: string,
-  recursive = false,
-  expectedRevision?: string,
-): Promise<{ status: string; deleted: FileNode }> {
-  const params = new URLSearchParams({ path, recursive: recursive ? "true" : "false" });
-  if (expectedRevision) params.set("expected_revision", expectedRevision);
-  return requestJson(`/api/skills/entries?${params.toString()}`, { method: "DELETE" });
-}
-
 export async function updateSkillState(name: string, enabled: boolean): Promise<SkillStateResponse> {
   return requestJson("/api/skills/state", {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name, enabled }),
+    method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, enabled }),
   });
 }
 

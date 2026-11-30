@@ -667,27 +667,9 @@ export interface SkillWriteInput {
   path: string;
   content: string;
   create_parents?: boolean;
-  expected_revision?: string;
+  expected_revision: string;
 }
 
-export interface SkillEntryCreateInput {
-  parent_path: string;
-  name: string;
-  kind: "file" | "directory";
-  content?: string;
-}
-
-export interface SkillEntryMoveInput {
-  path: string;
-  new_parent_path: string;
-  new_name: string;
-  expected_revision?: string;
-}
-
-export interface SkillFileMutationResponse {
-  status: string;
-  entry: FileNode;
-}
 
 export interface SkillApiErrorDetail {
   code?: string;
