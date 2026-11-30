@@ -1,7 +1,7 @@
 import { ArrowUpRight, Globe2, MessageCircle, Play, RefreshCw } from "lucide-react";
 import { useRef, useState } from "react";
 import { useAgentRuntime } from "../context/AgentRuntimeContext";
-import { ChannelSetupWizard } from "../components/ChannelSetupWizard";
+import { WeixinSetupDialog } from "../components/WeixinSetupDialog";
 import { Button, IconButton, PageShell, PageToolbar } from "../components/ui";
 import { useAgentSession } from "../context/AgentSessionContext";
 import { useLocale } from "../context/LocaleContext";
@@ -223,9 +223,7 @@ export function ChannelPage() {
       </div>
 
       {setupChannelId ? (
-        <ChannelSetupWizard
-          channel={setupChannelId}
-          open
+        <WeixinSetupDialog
           onClose={() => setSetupChannelId(null)}
           onComplete={() => {
             if (renderEpoch !== sessionEpoch.current) return;

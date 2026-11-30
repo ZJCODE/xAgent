@@ -73,9 +73,14 @@ export function QrAuthPanel({ channel, onConfirmed, onError }: QrAuthPanelProps)
   useEffect(() => {
     if (!session?.session_id) return undefined;
 
+    let disposed = false;
+    let polling = false;
     const poll = async () => {
+      if (disposed || polling || confirmedRef.current) return;
+      polling = true;
       try {
         const next = await pollChannelQr(channel, session.session_id);
+        if (disposed) return;
         setSession(next);
 
         if (next.status === "waiting") {
@@ -96,9 +101,12 @@ export function QrAuthPanel({ channel, onConfirmed, onError }: QrAuthPanelProps)
           setStatusText(t("已取消扫码授权", "Authorization cancelled."));
         }
       } catch (err) {
+        if (disposed) return;
         const message = err instanceof Error ? err.message : String(err);
         setStatusText(message);
         onErrorRef.current?.(message);
+      } finally {
+        polling = false;
       }
     };
 
@@ -108,6 +116,7 @@ export function QrAuthPanel({ channel, onConfirmed, onError }: QrAuthPanelProps)
     }, 2000);
 
     return () => {
+      disposed = true;
       window.clearInterval(interval);
     };
   }, [channel, session?.session_id, t]);
