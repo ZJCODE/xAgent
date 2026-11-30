@@ -1,15 +1,18 @@
 import {
+  Activity,
   BookOpen,
   ChevronRight,
   Cpu,
   Edit3,
+  Eraser,
   FileCode2,
   FileText,
-  History,
   MessageCircle,
   Puzzle,
+  RefreshCw,
   RotateCcw,
   Save,
+  Terminal,
   Trash2,
   X,
 } from "lucide-react";
@@ -40,6 +43,7 @@ import {
   updateAgentConfig,
   updateAgentIdentity,
 } from "../lib/api";
+import { classNames } from "../lib/format";
 import type {
   AgentConfig,
   AgentEditSetupFeature,
@@ -80,31 +84,6 @@ function SetupFeatureRow({
   );
 }
 
-function MaintenanceRow({
-  title,
-  description,
-  actionLabel,
-  onClear,
-}: {
-  title: string;
-  description: string;
-  actionLabel: string;
-  onClear: () => void;
-}) {
-  return (
-    <div className="maintenance-row">
-      <div>
-        <h4>{title}</h4>
-        <p>{description}</p>
-      </div>
-      <Button type="button" variant="danger" onClick={onClear}>
-        <Trash2 size={14} />
-        {actionLabel}
-      </Button>
-    </div>
-  );
-}
-
 function FieldLike({ label, children }: { label: string; children: ReactNode }) {
   return (
     <label className="wizard-field">
@@ -114,12 +93,14 @@ function FieldLike({ label, children }: { label: string; children: ReactNode }) 
   );
 }
 
-type MaintenanceAction = "memory" | "messages" | "workspace";
+type MaintenanceAction = "messages" | "memory" | "workspace";
+
+const DATA_RESET_ORDER: MaintenanceAction[] = ["messages", "memory", "workspace"];
 
 export function AgentPage() {
   const { agents, selectedAgent, deleteAgent, refresh: refreshAgents } = useAgentSession();
   const { t, trBackend } = useLocale();
-  const { navigate, debugControlsEnabled, setDebugControlsEnabled, openApiHelp, openDeviceHelp } = useNavigation();
+  const { navigate, debugControlsEnabled, setDebugControlsEnabled, openApiHelp } = useNavigation();
   const toast = useToast();
   const { setDirty, confirmDiscard } = useUnsavedChanges();
 
@@ -138,24 +119,31 @@ export function AgentPage() {
   const [devicesSummary, setDevicesSummary] = useState<string>("");
   const [skillsSummary, setSkillsSummary] = useState<string>("");
 
-  // Advanced config & logs
-  const [configExpanded, setConfigExpanded] = useState(false);
+  // Developer section & modals
   const [advancedOpen, setAdvancedOpen] = useState(() => window.location.hash === "#advanced");
-  const [configData, setConfigData] = useState<AgentConfig | null>(null);
-  const [configEditorValue, setConfigEditorValue] = useState("");
-  const [configSaving, setConfigSaving] = useState(false);
-  const [logs, setLogs] = useState<string | null>(null);
+  const [logsModalOpen, setLogsModalOpen] = useState(false);
+  const [logs, setLogs] = useState<string>("");
   const [logsBusy, setLogsBusy] = useState(false);
   const logsSequence = useRef(0);
 
-  // Modals
+  const [configModalOpen, setConfigModalOpen] = useState(false);
+  const [configLoading, setConfigLoading] = useState(false);
+  const [configData, setConfigData] = useState<AgentConfig | null>(null);
+  const [configEditorValue, setConfigEditorValue] = useState("");
+  const [configSaving, setConfigSaving] = useState(false);
+
+  // Data management & delete modals
+  const [dataResetOpen, setDataResetOpen] = useState(false);
+  const [selectedClearScopes, setSelectedClearScopes] = useState<Set<MaintenanceAction>>(() => new Set());
+  const [maintenanceAcknowledged, setMaintenanceAcknowledged] = useState(false);
+  const [maintenanceClearing, setMaintenanceClearing] = useState(false);
+
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState("");
   const [deleteAcknowledged, setDeleteAcknowledged] = useState(false);
   const [deleting, setDeleting] = useState(false);
-  const [maintenanceOpen, setMaintenanceOpen] = useState<MaintenanceAction | null>(null);
-  const [maintenanceAcknowledged, setMaintenanceAcknowledged] = useState(false);
-  const [maintenanceClearing, setMaintenanceClearing] = useState(false);
+
+  // Feature setup & voice modals
   const [setupSchema, setSetupSchema] = useState<AgentEditSetupSchema | null>(null);
   const [setupFeature, setSetupFeature] = useState<AgentEditSetupFeatureId | null>(null);
   const [restartRequired, setRestartRequired] = useState(false);
@@ -164,8 +152,8 @@ export function AgentPage() {
 
   const dirty = useMemo(() => editorValue !== (identity?.identity || ""), [editorValue, identity]);
   const dirtyConfig = useMemo(
-    () => Boolean(configData && configEditorValue !== configData.config),
-    [configEditorValue, configData],
+    () => Boolean(configModalOpen && configData && configEditorValue !== configData.config),
+    [configData, configEditorValue, configModalOpen],
   );
   const dirtyAny = dirty || dirtyConfig;
   const editable = Boolean(info?.identity_editable);
@@ -230,15 +218,18 @@ export function AgentPage() {
     }
   }, [loadSetupSchema, loadSummaries]);
 
-  const loadConfig = async () => {
+  const loadConfig = useCallback(async () => {
+    setConfigLoading(true);
     try {
       const data = await getAgentConfig();
       setConfigData(data);
       setConfigEditorValue(data.config);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setConfigLoading(false);
     }
-  };
+  }, []);
 
   const loadLogs = useCallback(async () => {
     const seq = ++logsSequence.current;
@@ -254,28 +245,60 @@ export function AgentPage() {
   }, []);
 
   useEffect(() => {
-    if (logs === null) return;
+    if (!logsModalOpen) return;
+    void loadLogs();
     const timer = window.setInterval(() => void loadLogs(), 3000);
-    return () => window.clearInterval(timer);
-  }, [logs, loadLogs]);
+    return () => {
+      logsSequence.current += 1;
+      window.clearInterval(timer);
+    };
+  }, [logsModalOpen, loadLogs]);
+
+  useEffect(() => {
+    if (!logsModalOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setLogsModalOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [logsModalOpen]);
+
+  const requestCloseConfigModal = useCallback(async () => {
+    if (configSaving) return;
+    if (dirtyConfig && !(await confirmDiscard())) return;
+    if (configData) setConfigEditorValue(configData.config);
+    setConfigModalOpen(false);
+  }, [configData, configSaving, confirmDiscard, dirtyConfig]);
+
+  useEffect(() => {
+    if (!configModalOpen) return;
+    if (!configData) void loadConfig();
+  }, [configData, configModalOpen, loadConfig]);
+
+  useEffect(() => {
+    if (!configModalOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        void requestCloseConfigModal();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [configModalOpen, requestCloseConfigModal]);
 
   useEffect(() => {
     setVoiceSettingsOpen(window.location.hash === "#voice");
     setVoiceConfigured(null);
     setRestartRequired(false);
     setEditingPersona(false);
-    setConfigExpanded(false);
+    setConfigModalOpen(false);
     setConfigData(null);
     setConfigEditorValue("");
-    setLogs(null);
+    setLogsModalOpen(false);
+    setLogs("");
     void load();
   }, [load, selectedAgent]);
-
-  useEffect(() => {
-    if (configExpanded && !configData) {
-      void loadConfig();
-    }
-  }, [configData, configExpanded]);
 
   const saveIdentity = async () => {
     const value = editorValue.trim();
@@ -311,6 +334,7 @@ export function AgentPage() {
       const updated = await updateAgentConfig(value);
       setConfigData(updated);
       setConfigEditorValue(updated.config);
+      setConfigModalOpen(false);
       toast.success(t("底层配置文件已保存", "Configuration saved"));
       setRestartRequired(true);
       await load();
@@ -330,45 +354,41 @@ export function AgentPage() {
     setRestartRequired((previous) => previous || result.restart_required);
     toast.success(t("设置已保存", "Settings saved"));
     await load();
-    if (configExpanded) await loadConfig();
+    if (configData) await loadConfig();
   };
 
-  const maintenanceCopy: Record<
-    MaintenanceAction,
-    { title: string; description: string; confirmLabel: string; path?: string }
-  > = {
-    memory: {
-      title: t("确定清空全部记忆？", "Clear all memory?"),
-      description: t("将永久移除此智能体的所有日记、人物关系与长期笔记文件。", "Permanently removes all memory files for this Agent."),
-      confirmLabel: t("确认清空记忆", "Clear memory"),
-      path: info?.memory_dir,
-    },
-    messages: {
-      title: t("确定清空全部对话记录？", "Clear all conversation history?"),
-      description: t("将永久清空此智能体的历史消息记录。", "Permanently removes all stored message history."),
-      confirmLabel: t("确认清空消息", "Clear messages"),
-    },
-    workspace: {
-      title: t("确定清空工作区文件？", "Clear workspace files?"),
-      description: t("将永久移除此智能体工作区中的所有文档与图片。", "Permanently removes all files from the workspace."),
-      path: info?.workspace_dir,
-      confirmLabel: t("确认清空文件", "Clear files"),
-    },
+  const openDataResetDialog = () => {
+    setSelectedClearScopes(new Set());
+    setMaintenanceAcknowledged(false);
+    setDataResetOpen(true);
+  };
+
+  const toggleClearScope = (scope: MaintenanceAction) => {
+    setSelectedClearScopes((prev) => {
+      const next = new Set(prev);
+      if (next.has(scope)) next.delete(scope);
+      else next.add(scope);
+      return next;
+    });
   };
 
   const runMaintenanceClear = async () => {
-    if (!maintenanceOpen || !maintenanceAcknowledged) return;
+    if (selectedClearScopes.size === 0 || !maintenanceAcknowledged) return;
     setMaintenanceClearing(true);
     setError("");
     try {
-      if (maintenanceOpen === "memory") await clearMemory();
-      if (maintenanceOpen === "messages") {
+      if (selectedClearScopes.has("messages")) {
         await clearMessages();
-        await load();
       }
-      if (maintenanceOpen === "workspace") await clearWorkspace();
-      toast.success(t("清理完成", "Cleared successfully"));
-      setMaintenanceOpen(null);
+      if (selectedClearScopes.has("memory")) {
+        await clearMemory();
+      }
+      if (selectedClearScopes.has("workspace")) {
+        await clearWorkspace();
+      }
+      await load();
+      toast.success(t("已清理所选数据", "Cleared selected data"));
+      setDataResetOpen(false);
       setMaintenanceAcknowledged(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -410,6 +430,22 @@ export function AgentPage() {
   }
 
   const observabilityFeature = (setupSchema?.features || []).find((f) => f.id === "observability");
+  const toolCount = info?.tools?.length || 0;
+
+  const clearScopeOptions: Record<MaintenanceAction, { label: string; desc: string }> = {
+    messages: {
+      label: t("对话与环境记录", "Conversation & Environment History"),
+      desc: t("清空所有渠道的历史聊天与环境事件记录", "Remove stored chat and environment history"),
+    },
+    memory: {
+      label: t("长期记忆库", "Memory"),
+      desc: t("移除日记、人物关系与长期笔记文件", "Remove journals, relationships, and notes"),
+    },
+    workspace: {
+      label: t("工作区文件", "Workspace Files"),
+      desc: t("移除工作区内的全部本地文档与图片", "Remove local documents and images in workspace"),
+    },
+  };
 
   return (
     <PageShell className="agent-page">
@@ -461,7 +497,7 @@ export function AgentPage() {
             </div>
           </AgentRuntimeOverview>
 
-          {/* Section 2: Personality & Instructions (Friendly Card first, Editor on demand) */}
+          {/* Section 2: Personality & Instructions */}
           <section className="settings-card">
             <PanelHeader
               title={t("性格与身份设定", "Personality & Identity")}
@@ -514,7 +550,7 @@ export function AgentPage() {
             )}
           </section>
 
-          {/* Section 3: Connections & Extensions (Weixin, Devices, Skills with Live Status!) */}
+          {/* Section 3: Connections & Extensions */}
           <section className="settings-card">
             <h3 className="settings-section-title">{t("连接与扩展", "Connections & Extensions")}</h3>
             <p className="settings-section-subtitle">
@@ -556,7 +592,47 @@ export function AgentPage() {
             </div>
           </section>
 
-          {/* Section 4 (Layer 3 Deep Entry): Advanced & Developer Options */}
+          {/* Section 4: Data Management (Clean 2-row user lifecycle card) */}
+          <section className="settings-card">
+            <h3 className="settings-section-title">{t("数据管理", "Data Management")}</h3>
+            <p className="settings-section-subtitle">
+              {t("按需清理历史数据，或移除当前智能体。", "Clear stored history and files, or remove this Agent.")}
+            </p>
+            <div className="agent-setting-list">
+              <button type="button" className="agent-setting-row" onClick={openDataResetDialog}>
+                <span className="agent-setting-label">
+                  <Eraser size={16} className="text-[var(--text-muted)]" />
+                  {t("清理数据", "Clear Data")}
+                </span>
+                <span className="agent-setting-copy">
+                  <span className="agent-setting-value">
+                    {t("对话记录、记忆库或工作区文件", "Messages, memory, or workspace files")}
+                  </span>
+                </span>
+                <ChevronRight size={16} className="agent-setting-chevron" aria-hidden="true" />
+              </button>
+
+              <button
+                type="button"
+                className="agent-setting-row agent-setting-row-danger"
+                disabled={!selectedAgent}
+                onClick={() => setDeleteOpen(true)}
+              >
+                <span className="agent-setting-label">
+                  <Trash2 size={16} />
+                  {t("删除此智能体", "Delete Agent")}
+                </span>
+                <span className="agent-setting-copy">
+                  <span className="agent-setting-value">
+                    {t(`永久移除「${displayName}」及其本地数据`, `Permanently remove "${displayName}" and its local data`)}
+                  </span>
+                </span>
+                <ChevronRight size={16} className="agent-setting-chevron" aria-hidden="true" />
+              </button>
+            </div>
+          </section>
+
+          {/* Section 5: Developer Options (Collapsed by default, concise single-line rows) */}
           <details
             className="advanced-disclosure-card"
             open={advancedOpen}
@@ -564,200 +640,91 @@ export function AgentPage() {
           >
             <summary className="advanced-disclosure-summary">
               <div>
-                <h3 className="settings-section-title m-0">{t("高级与开发者选项", "Advanced & Developer")}</h3>
+                <h3 className="settings-section-title m-0">{t("开发者选项", "Developer")}</h3>
                 <p className="settings-section-subtitle m-0">
                   {t(
-                    "消息流水、调试开关、接口文档、运行日志、底层配置与数据管理",
-                    "Activity logs, debug controls, API docs, runtime logs, raw config, and data reset",
+                    "运行日志、底层配置、接口文档与调试开关",
+                    "Runtime logs, raw config, API docs, and debug controls",
                   )}
                 </p>
               </div>
-              <ChevronRight size={16} className="agent-setting-chevron" aria-hidden="true" />
+              <ChevronRight size={16} className="agent-setting-chevron advanced-summary-chevron" aria-hidden="true" />
             </summary>
 
             <div className="advanced-disclosure-body">
-              <div>
-                <div className="advanced-row">
-                  <div className="advanced-row-copy">
-                    <h4>{t("完整消息与工具调用流水", "Message & Tool Activity Log")}</h4>
-                    <p>{t("查阅所有渠道的原始消息记录、系统事件与工具调用参数。", "Inspect raw messages and tool invocations across all channels.")}</p>
-                  </div>
-                  <Button type="button" variant="secondary" onClick={() => navigate("/message")}>
-                    <History size={14} />
-                    {t("打开流水", "Open log")}
-                  </Button>
-                </div>
+              <div className="agent-setting-list">
+                <button type="button" className="agent-setting-row" onClick={() => setLogsModalOpen(true)}>
+                  <span className="agent-setting-label">
+                    <FileText size={16} className="text-[var(--text-muted)]" />
+                    {t("运行日志", "Runtime Logs")}
+                  </span>
+                  <span className="agent-setting-copy">
+                    <span className="agent-setting-value">
+                      {info
+                        ? t(`实时输出 · 已加载 ${toolCount} 项工具`, `Live output · ${toolCount} tools loaded`)
+                        : t("查看后台实时输出", "Inspect live background output")}
+                    </span>
+                  </span>
+                  <ChevronRight size={16} className="agent-setting-chevron" aria-hidden="true" />
+                </button>
 
-                <div className="advanced-row">
-                  <div className="advanced-row-copy">
-                    <h4>{t("在聊天栏显示调试工具", "Show chat debug tools")}</h4>
-                    <p>{t("开启后，聊天输入框旁会显示「切换模拟 User ID」与「注入环境观察 (Observe)」按钮。", "Adds User ID switching and Observation injection buttons to the chat composer.")}</p>
-                  </div>
-                  <Switch
-                    checked={debugControlsEnabled}
-                    ariaLabel={t("在聊天栏显示调试工具", "Show chat debug tools")}
-                    onChange={setDebugControlsEnabled}
-                  />
-                </div>
+                <button type="button" className="agent-setting-row" onClick={() => setConfigModalOpen(true)}>
+                  <span className="agent-setting-label">
+                    <FileCode2 size={16} className="text-[var(--text-muted)]" />
+                    {t("底层配置", "Raw Config")}
+                  </span>
+                  <span className="agent-setting-copy">
+                    <span className="agent-setting-value">config.yaml</span>
+                  </span>
+                  <ChevronRight size={16} className="agent-setting-chevron" aria-hidden="true" />
+                </button>
 
                 {observabilityFeature ? (
-                  <div className="advanced-row">
-                    <div className="advanced-row-copy">
-                      <h4>{t("调用链追踪 (Langfuse)", "Observability (Langfuse)")}</h4>
-                      <p>{trBackend(observabilityFeature.status)}</p>
-                    </div>
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      disabled={observabilityFeature.disabled}
-                      onClick={() => setSetupFeature("observability")}
-                    >
-                      {t("配置", "Configure")}
-                    </Button>
-                  </div>
-                ) : null}
-
-                <div className="advanced-row">
-                  <div className="advanced-row-copy">
-                    <h4>{t("HTTP / WebSocket 接口与硬件协议文档", "API & Hardware Developer Guides")}</h4>
-                    <p>{t("查看直接调用智能体的代码示例，以及 ESP32 / 树莓派硬件接入指南。", "Code examples for HTTP/WebSocket chat and ESP32/Raspberry Pi device endpoints.")}</p>
-                  </div>
-                  <div className="toolbar-actions">
-                    <Button type="button" variant="secondary" onClick={openApiHelp}>
-                      <BookOpen size={14} />
-                      {t("API 文档", "API Help")}
-                    </Button>
-                    <Button type="button" variant="ghost" onClick={openDeviceHelp}>
-                      {t("硬件接入指南", "Hardware Guide")}
-                    </Button>
-                  </div>
-                </div>
-
-                <div className="advanced-row">
-                  <div className="advanced-row-copy">
-                    <h4>{t("运行日志与已加载工具", "Runtime Logs & Tools")}</h4>
-                    <p>
-                      {info
-                        ? t(`当前已配置 ${info.tools?.length || 0} 个工具 · 目录 ${currentAgent?.path || ""}`, `${info.tools?.length || 0} tools · ${currentAgent?.path || ""}`)
-                        : t("查看后台实时日志输出", "Inspect live background runtime logs")}
-                    </p>
-                  </div>
-                  <Button
+                  <button
                     type="button"
-                    variant="secondary"
-                    disabled={logsBusy}
-                    onClick={() => (logs === null ? void loadLogs() : setLogs(null))}
+                    className="agent-setting-row"
+                    disabled={observabilityFeature.disabled}
+                    onClick={() => setSetupFeature("observability")}
                   >
-                    <FileText size={14} />
-                    {logs !== null ? t("收起日志", "Hide logs") : logsBusy ? t("读取中…", "Loading…") : t("查看日志", "View logs")}
-                  </Button>
-                </div>
-
-                {logs !== null ? (
-                  <div className="channel-log-panel">
-                    <div className="channel-log-header">
-                      <span>{t("智能体运行日志 · 每 3 秒自动刷新", "Agent runtime logs · Auto refresh")}</span>
-                      <IconButton title={t("关闭日志", "Close logs")} onClick={() => { logsSequence.current += 1; setLogs(null); }}>
-                        <X size={15} />
-                      </IconButton>
-                    </div>
-                    <pre className="channel-log-output">{logs.trim() || t("暂无日志输出。", "No log output yet.")}</pre>
-                  </div>
+                    <span className="agent-setting-label">
+                      <Activity size={16} className="text-[var(--text-muted)]" />
+                      {t("调用链追踪", "Observability")}
+                    </span>
+                    <span className="agent-setting-copy">
+                      <span className="agent-setting-value">Langfuse · {trBackend(observabilityFeature.status)}</span>
+                    </span>
+                    <ChevronRight size={16} className="agent-setting-chevron" aria-hidden="true" />
+                  </button>
                 ) : null}
 
-                {info?.tools?.length ? (
-                  <div className="pt-3">
-                    <div className="chip-list">
-                      {info.tools.map((tool) => (
-                        <span key={tool} className="data-chip">
-                          {tool}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                ) : null}
+                <button type="button" className="agent-setting-row" onClick={openApiHelp}>
+                  <span className="agent-setting-label">
+                    <BookOpen size={16} className="text-[var(--text-muted)]" />
+                    {t("接口与接入文档", "API & Device Docs")}
+                  </span>
+                  <span className="agent-setting-copy">
+                    <span className="agent-setting-value">
+                      {t("HTTP / WebSocket 与硬件接入说明", "HTTP, WebSocket, and hardware guides")}
+                    </span>
+                  </span>
+                  <ChevronRight size={16} className="agent-setting-chevron" aria-hidden="true" />
+                </button>
 
-                <div className="advanced-row mt-2">
-                  <div className="advanced-row-copy">
-                    <h4>{t("底层配置文件 (config.yaml)", "Raw Configuration (config.yaml)")}</h4>
-                    <p>{configData?.path || t("直接查看或编辑 YAML 原始配置。", "Inspect or edit the raw YAML file directly.")}</p>
-                  </div>
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    onClick={async () => {
-                      if (configExpanded && dirtyConfig && !(await confirmDiscard())) return;
-                      setConfigExpanded((v) => !v);
-                    }}
-                  >
-                    <FileCode2 size={14} />
-                    {configExpanded ? t("收起源码", "Hide YAML") : t("编辑 config.yaml", "Edit YAML")}
-                  </Button>
-                </div>
-
-                {configExpanded ? (
-                  <div className="mt-3 grid gap-3">
-                    <div className="toolbar-actions justify-end">
-                      <Button type="button" variant="primary" disabled={!dirtyConfig || configSaving} onClick={() => void saveConfig()}>
-                        <Save size={14} />
-                        {configSaving ? t("保存中…", "Saving…") : t("保存 YAML", "Save YAML")}
-                      </Button>
-                      <IconButton
-                        type="button"
-                        disabled={!dirtyConfig || configSaving}
-                        onClick={() => setConfigEditorValue(configData?.config || "")}
-                        title={t("还原修改", "Revert")}
-                      >
-                        <RotateCcw size={15} />
-                      </IconButton>
-                    </div>
-                    <textarea
-                      className="identity-editor"
-                      value={configEditorValue}
-                      disabled={configSaving}
-                      onChange={(event) => setConfigEditorValue(event.target.value)}
-                    />
-                  </div>
-                ) : null}
-              </div>
-
-              {/* Danger Zone inside Advanced */}
-              <div className="pt-4 border-t border-[var(--border)]">
-                <h4 className="settings-section-title text-[var(--danger)]">{t("数据清理与删除", "Data Reset & Danger Zone")}</h4>
-                <div className="maintenance-list">
-                  <MaintenanceRow
-                    title={t("清空记忆库", "Clear memory")}
-                    description={t("移除所有日记、人物关系与长期笔记文件。", "Remove all stored memory files.")}
-                    actionLabel={t("清空", "Clear")}
-                    onClear={() => setMaintenanceOpen("memory")}
+                <div className="agent-setting-row agent-setting-row-static">
+                  <span className="agent-setting-label">
+                    <Terminal size={16} className="text-[var(--text-muted)]" />
+                    {t("聊天调试栏", "Chat Debug Bar")}
+                  </span>
+                  <span className="agent-setting-copy">
+                    <span className="agent-setting-value">
+                      {t("在输入框旁显示模拟 User ID 与环境注入", "Show User ID & Observation controls in chat")}
+                    </span>
+                  </span>
+                  <Switch
+                    checked={debugControlsEnabled}
+                    ariaLabel={t("聊天调试栏", "Chat Debug Bar")}
+                    onChange={setDebugControlsEnabled}
                   />
-                  <MaintenanceRow
-                    title={t("清空消息记录", "Clear messages")}
-                    description={t("移除所有历史消息与工具流水记录。", "Remove stored message history.")}
-                    actionLabel={t("清空", "Clear")}
-                    onClear={() => setMaintenanceOpen("messages")}
-                  />
-                  <MaintenanceRow
-                    title={t("清空工作区文件", "Clear files")}
-                    description={t("移除智能体工作区内的全部本地文件。", "Remove all files from the local workspace.")}
-                    actionLabel={t("清空", "Clear")}
-                    onClear={() => setMaintenanceOpen("workspace")}
-                  />
-                  <div className="maintenance-row">
-                    <div>
-                      <h4>{t("删除此智能体", "Delete Agent")}</h4>
-                      <p>
-                        {t(
-                          `永久移除「${displayName}」及其位于 ${currentAgent?.path || "本地目录"} 的全部数据。`,
-                          `Permanently remove "${displayName}" and all local data at ${currentAgent?.path || "its directory"}.`,
-                        )}
-                      </p>
-                    </div>
-                    <Button type="button" variant="danger" disabled={!selectedAgent} onClick={() => setDeleteOpen(true)}>
-                      <Trash2 size={14} />
-                      {t("删除智能体", "Delete")}
-                    </Button>
-                  </div>
                 </div>
               </div>
             </div>
@@ -765,39 +732,172 @@ export function AgentPage() {
         </div>
       </div>
 
-      {maintenanceOpen ? (
-        <ConfirmDialog
-          open
-          title={maintenanceCopy[maintenanceOpen].title}
-          description={
-            <>
-              <p>{maintenanceCopy[maintenanceOpen].description}</p>
-              {maintenanceCopy[maintenanceOpen].path ? (
-                <code className="confirm-path">{maintenanceCopy[maintenanceOpen].path}</code>
+      {/* Modal 1: Consolidated Data Reset Dialog */}
+      <ConfirmDialog
+        open={dataResetOpen}
+        title={t("清理数据", "Clear Data")}
+        description={t("选择需要清空的数据范围（智能体的人设、模型与通道配置会保留）：", "Choose which stored data to clear (persona, model, and channel settings are kept):")}
+        confirmLabel={maintenanceClearing ? t("清理中…", "Clearing…") : t("确认清理", "Clear selected")}
+        confirmDisabled={maintenanceClearing || selectedClearScopes.size === 0 || !maintenanceAcknowledged}
+        cancelLabel={t("取消", "Cancel")}
+        onCancel={() => {
+          if (maintenanceClearing) return;
+          setDataResetOpen(false);
+          setMaintenanceAcknowledged(false);
+        }}
+        onConfirm={() => void runMaintenanceClear()}
+      >
+        <div className="data-reset-options">
+          {DATA_RESET_ORDER.map((scope) => {
+            const checked = selectedClearScopes.has(scope);
+            return (
+              <label key={scope} className={classNames("data-reset-option", checked && "is-selected")}>
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  disabled={maintenanceClearing}
+                  onChange={() => toggleClearScope(scope)}
+                />
+                <div className="data-reset-option-copy">
+                  <strong>{clearScopeOptions[scope].label}</strong>
+                  <span>{clearScopeOptions[scope].desc}</span>
+                </div>
+              </label>
+            );
+          })}
+        </div>
+        <label className="wizard-checkbox">
+          <input
+            type="checkbox"
+            checked={maintenanceAcknowledged}
+            disabled={maintenanceClearing}
+            onChange={(event) => setMaintenanceAcknowledged(event.target.checked)}
+          />
+          <span>{t("我了解清理后数据无法恢复", "I understand cleared data cannot be recovered")}</span>
+        </label>
+      </ConfirmDialog>
+
+      {/* Modal 2: Runtime Logs Modal */}
+      {logsModalOpen ? (
+        <div className="modal-overlay" role="presentation" onClick={() => setLogsModalOpen(false)}>
+          <div
+            className="modal-card developer-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="runtime-logs-title"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="modal-header">
+              <div className="min-w-0">
+                <h3 id="runtime-logs-title">{t("运行日志", "Runtime Logs")}</h3>
+                <p className="developer-modal-subtitle">
+                  {t("每 3 秒自动刷新", "Auto-refreshes every 3s")}
+                  {currentAgent?.path ? ` · ${currentAgent.path}` : ""}
+                </p>
+              </div>
+              <div className="toolbar-actions">
+                <IconButton
+                  type="button"
+                  disabled={logsBusy}
+                  onClick={() => void loadLogs()}
+                  title={t("刷新日志", "Refresh logs")}
+                  aria-label={t("刷新日志", "Refresh logs")}
+                >
+                  <RefreshCw size={15} className={classNames(logsBusy && "animate-spin")} />
+                </IconButton>
+                <IconButton
+                  type="button"
+                  onClick={() => setLogsModalOpen(false)}
+                  title={t("关闭", "Close")}
+                  aria-label={t("关闭", "Close")}
+                >
+                  <X size={16} />
+                </IconButton>
+              </div>
+            </div>
+            <div className="modal-body developer-modal-body">
+              <pre className="developer-log-box">
+                {logs.trim() || (logsBusy ? t("正在读取日志…", "Loading logs…") : t("暂无日志输出。", "No log output yet."))}
+              </pre>
+              {info?.tools?.length ? (
+                <p className="developer-tools-caption">
+                  <strong>{t(`已挂载工具 (${info.tools.length})：`, `Loaded tools (${info.tools.length}): `)}</strong>
+                  <span>{info.tools.join(" · ")}</span>
+                </p>
               ) : null}
-            </>
-          }
-          confirmLabel={maintenanceClearing ? t("清理中…", "Clearing...") : maintenanceCopy[maintenanceOpen].confirmLabel}
-          confirmDisabled={maintenanceClearing || !maintenanceAcknowledged}
-          cancelLabel={t("取消", "Cancel")}
-          onCancel={() => {
-            if (maintenanceClearing) return;
-            setMaintenanceOpen(null);
-            setMaintenanceAcknowledged(false);
-          }}
-          onConfirm={() => void runMaintenanceClear()}
-        >
-          <label className="wizard-checkbox">
-            <input
-              type="checkbox"
-              checked={maintenanceAcknowledged}
-              onChange={(event) => setMaintenanceAcknowledged(event.target.checked)}
-            />
-            <span>{t("我了解此操作不可恢复", "I understand this cannot be undone")}</span>
-          </label>
-        </ConfirmDialog>
+            </div>
+            <div className="modal-footer justify-end">
+              <Button type="button" variant="secondary" onClick={() => setLogsModalOpen(false)}>
+                {t("关闭", "Close")}
+              </Button>
+            </div>
+          </div>
+        </div>
       ) : null}
 
+      {/* Modal 3: Raw config.yaml Editor Modal */}
+      {configModalOpen ? (
+        <div className="modal-overlay" role="presentation" onClick={() => void requestCloseConfigModal()}>
+          <div
+            className="modal-card developer-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="raw-config-title"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="modal-header">
+              <div className="min-w-0">
+                <h3 id="raw-config-title">{t("底层配置 (config.yaml)", "Raw Configuration (config.yaml)")}</h3>
+                <p className="developer-modal-subtitle">{configData?.path || "config.yaml"}</p>
+              </div>
+              <IconButton
+                type="button"
+                disabled={configSaving}
+                onClick={() => void requestCloseConfigModal()}
+                title={t("关闭", "Close")}
+                aria-label={t("关闭", "Close")}
+              >
+                <X size={16} />
+              </IconButton>
+            </div>
+            <div className="modal-body developer-modal-body">
+              {configLoading && !configData ? (
+                <p className="wizard-hint">{t("正在读取配置文件…", "Loading configuration…")}</p>
+              ) : (
+                <textarea
+                  className="identity-editor config-modal-editor"
+                  spellCheck={false}
+                  value={configEditorValue}
+                  disabled={configSaving}
+                  onChange={(event) => setConfigEditorValue(event.target.value)}
+                />
+              )}
+            </div>
+            <div className="modal-footer">
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={!dirtyConfig || configSaving}
+                onClick={() => setConfigEditorValue(configData?.config || "")}
+              >
+                <RotateCcw size={14} />
+                {t("还原", "Revert")}
+              </Button>
+              <div className="modal-footer-actions">
+                <Button type="button" variant="secondary" disabled={configSaving} onClick={() => void requestCloseConfigModal()}>
+                  {t("取消", "Cancel")}
+                </Button>
+                <Button type="button" variant="primary" disabled={!dirtyConfig || configSaving} onClick={() => void saveConfig()}>
+                  <Save size={14} />
+                  {configSaving ? t("保存中…", "Saving…") : t("保存", "Save")}
+                </Button>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Modal 4: Delete Agent Confirmation */}
       <ConfirmDialog
         open={deleteOpen}
         title={t(`永久删除智能体「${displayName}」？`, `Delete agent "${displayName}"?`)}
@@ -874,7 +974,7 @@ export function AgentPage() {
             setRestartRequired((previous) => previous || result.restart_required);
             void loadSetupSchema();
             void refreshAgents();
-            if (configExpanded && !dirtyConfig) void loadConfig();
+            if (configData && !dirtyConfig) void loadConfig();
           }}
         />
       ) : null}
