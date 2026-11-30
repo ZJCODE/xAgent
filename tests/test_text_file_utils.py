@@ -52,6 +52,31 @@ class TextFileDetectionTests(unittest.TestCase):
             self.assertIn("more markdown", result["content"])
             self.assertIn("中", result["content"])
 
+    def test_is_binary_file_reads_only_sample_window(self):
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "large.txt"
+            path.write_bytes(b"a" * 65536)
+            read_sizes = []
+            original_open = Path.open
+
+            def tracked_open(self_path, *args, **kwargs):
+                handle = original_open(self_path, *args, **kwargs)
+                original_read = handle.read
+
+                def tracked_read(size=-1):
+                    read_sizes.append(size)
+                    return original_read(size)
+
+                handle.read = tracked_read
+                return handle
+
+            with patch.object(Path, "open", tracked_open):
+                self.assertFalse(is_binary_file(path, sample_size=1024))
+
+            self.assertEqual(read_sizes, [1024])
+
 
 if __name__ == "__main__":
     unittest.main()

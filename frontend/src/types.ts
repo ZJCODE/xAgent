@@ -534,6 +534,7 @@ export interface FileNode {
   name: string;
   path: string;
   type: "dir" | "file";
+  has_children?: boolean;
   children?: FileNode[];
   size?: number;
   modified?: number;
@@ -573,11 +574,6 @@ export interface MessageItem {
   attachment_count?: number;
   channel?: string;
   room_name?: string;
-  tool_call?: {
-    name: string;
-    arguments: unknown;
-    output: unknown;
-  };
 }
 
 export interface MessageSearchResult extends MessageItem {

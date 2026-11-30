@@ -1,27 +1,14 @@
-import { useEffect, useMemo, useReducer, useState } from "react";
+import { useEffect, useMemo, useReducer, useState, type FormEvent } from "react";
 import { X } from "lucide-react";
 import { useAgentSession } from "../context/AgentSessionContext";
+import { useLocale } from "../context/LocaleContext";
+import { useToast } from "../context/ToastContext";
 import { getAgentNameAvailability, getAgentSetupSchema } from "../lib/api";
-import { classNames } from "../lib/format";
-import type {
-  AgentSetupSchema,
-  CreateAgentInput,
-  InitSelectionInput,
-} from "../types";
+import { AGENT_ID_PATTERN, resolveUniqueAgentSlug } from "../lib/agentNaming";
+import type { AgentSetupSchema, CreateAgentInput, InitSelectionInput } from "../types";
 import { WizardField } from "./WizardField";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Button, IconButton } from "./ui";
-
-const NAME_PATTERN = /^[a-z][a-z0-9_-]*$/;
-
-const STEP_ORDER = ["basics", "provider", "identity"] as const;
-type StepId = (typeof STEP_ORDER)[number];
-
-const STEP_LABELS: Record<StepId, string> = {
-  basics: "Basics",
-  provider: "Provider",
-  identity: "Identity",
-};
 
 interface CreateAgentWizardProps {
   open: boolean;
@@ -29,22 +16,19 @@ interface CreateAgentWizardProps {
 }
 
 interface WizardState {
-  stepIndex: number;
-  name: string;
-  replaceExisting: boolean;
+  displayTitle: string;
   selection: InitSelectionInput;
 }
 
 type WizardAction =
   | { type: "reset"; schema: AgentSetupSchema }
-  | { type: "set-step-index"; stepIndex: number }
-  | { type: "patch"; patch: Partial<WizardState> }
+  | { type: "set-title"; displayTitle: string }
   | { type: "patch-selection"; patch: Partial<InitSelectionInput> };
 
 function defaultSelection(schema: AgentSetupSchema): InitSelectionInput {
   const provider = schema.providers[0]?.id || "openai";
   const models = schema.models[provider] || [];
-  const model = schema.default_models[provider] || models[0] || schema.placeholders.model;
+  const model = schema.default_models[provider] || models[0] || schema.placeholders.model || "";
   return {
     provider,
     base_url: schema.provider_base_urls[provider] || "",
@@ -60,17 +44,12 @@ function defaultSelection(schema: AgentSetupSchema): InitSelectionInput {
 function wizardReducer(state: WizardState, action: WizardAction): WizardState {
   if (action.type === "reset") {
     return {
-      stepIndex: 0,
-      name: "",
-      replaceExisting: false,
+      displayTitle: "",
       selection: defaultSelection(action.schema),
     };
   }
-  if (action.type === "set-step-index") {
-    return { ...state, stepIndex: action.stepIndex };
-  }
-  if (action.type === "patch") {
-    return { ...state, ...action.patch };
+  if (action.type === "set-title") {
+    return { ...state, displayTitle: action.displayTitle };
   }
   if (action.type === "patch-selection") {
     return { ...state, selection: { ...state.selection, ...action.patch } };
@@ -80,46 +59,41 @@ function wizardReducer(state: WizardState, action: WizardAction): WizardState {
 
 export function CreateAgentWizard({ open, onClose }: CreateAgentWizardProps) {
   const { agents, createAgent } = useAgentSession();
+  const { t, trBackend } = useLocale();
+  const toast = useToast();
   const [schema, setSchema] = useState<AgentSetupSchema | null>(null);
   const [loadingSchema, setLoadingSchema] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
-  const [directoryExists, setDirectoryExists] = useState(false);
   const [discardConfirmationOpen, setDiscardConfirmationOpen] = useState(false);
+
+  const existingNames = useMemo(() => new Set(agents.map((a) => a.name)), [agents]);
+
   const [state, dispatch] = useReducer(wizardReducer, {
-    stepIndex: 0,
-    name: "",
-    replaceExisting: false,
+    displayTitle: "",
     selection: defaultSelection({
       providers: [{ id: "openai" }],
-      models: { openai: ["gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.6-sol", "gpt-6-luna", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-astra"] },
+      models: { openai: ["gpt-5.6-terra"] },
       default_models: { openai: "gpt-5.6-terra" },
       provider_base_urls: { openai: "" },
       custom_model_apis: [],
       reasoning: { providers: {}, custom_model_apis: {} },
       defaults: { identity: "" },
       placeholders: {},
-      name_pattern: NAME_PATTERN.source,
+      name_pattern: AGENT_ID_PATTERN.source,
     }),
   });
 
-  const steps = STEP_ORDER;
-  const currentStepId = steps[state.stepIndex] ?? steps[0] ?? "basics";
-  const isLastStep = state.stepIndex >= steps.length - 1;
   const isDirty = useMemo(() => {
     if (!schema || loadingSchema) return false;
-    const initial = defaultSelection(schema);
-    return (
-      state.name !== "" ||
-      state.replaceExisting ||
-      JSON.stringify(state.selection) !== JSON.stringify(initial)
-    );
-  }, [loadingSchema, schema, state.name, state.replaceExisting, state.selection]);
+    return state.displayTitle.trim() !== "" || state.selection.api_key.trim() !== "";
+  }, [loadingSchema, schema, state.displayTitle, state.selection.api_key]);
 
   useEffect(() => {
     if (!open) return;
     setLoadingSchema(true);
     setError("");
+    setSubmitting(false);
     void getAgentSetupSchema()
       .then((data) => {
         setSchema(data);
@@ -130,22 +104,6 @@ export function CreateAgentWizard({ open, onClose }: CreateAgentWizardProps) {
       })
       .finally(() => setLoadingSchema(false));
   }, [open]);
-
-  useEffect(() => {
-    if (state.stepIndex >= steps.length) {
-      dispatch({ type: "set-step-index", stepIndex: Math.max(steps.length - 1, 0) });
-    }
-  }, [state.stepIndex, steps.length]);
-
-  useEffect(() => {
-    if (!open || currentStepId !== "identity" || !state.name.trim()) {
-      setDirectoryExists(false);
-      return;
-    }
-    void getAgentNameAvailability(state.name.trim())
-      .then((result) => setDirectoryExists(result.directory_exists))
-      .catch(() => setDirectoryExists(false));
-  }, [open, currentStepId, state.name]);
 
   const models = useMemo(
     () => schema?.models[state.selection.provider] || [],
@@ -170,51 +128,23 @@ export function CreateAgentWizard({ open, onClose }: CreateAgentWizardProps) {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [discardConfirmationOpen, isDirty, onClose, open, submitting]);
+  }, [discardConfirmationOpen, isDirty, open, submitting]);
 
-  const validateStep = (stepId: StepId): string => {
-    if (stepId === "basics") {
-      const name = state.name.trim();
-      if (!NAME_PATTERN.test(name)) {
-        return "Name must start with a lowercase letter and use only lowercase letters, digits, hyphens, or underscores.";
-      }
-      if (agents.some((agent) => agent.name === name)) {
-        return `Agent ${name} is already registered.`;
-      }
+  const validate = (): string => {
+    if (!state.displayTitle.trim()) {
+      return t("请给你的智能体起个名字。", "Please give your Agent a name.");
     }
-    if (stepId === "provider") {
-      if (!state.selection.provider) return "Choose a provider.";
-      if (!state.selection.model.trim()) return "Choose a model.";
-      if (state.selection.provider === "custom" && !state.selection.base_url.trim()) {
-        return "Enter a custom provider base URL.";
-      }
-    }
-    if (stepId === "identity") {
-      if (!state.selection.identity.trim()) return "Identity cannot be empty.";
-      if (directoryExists && !state.replaceExisting) {
-        return "Confirm replacing the existing directory on the review step.";
-      }
+    if (!state.selection.provider) return t("请选择模型服务商。", "Choose a provider.");
+    if (!state.selection.model.trim()) return t("请选择模型。", "Choose a model.");
+    if (state.selection.provider === "custom" && !state.selection.base_url.trim()) {
+      return t("请填写自定义接口地址 (Base URL)。", "Enter a custom provider base URL.");
     }
     return "";
   };
 
-  const goNext = () => {
-    const message = validateStep(currentStepId);
-    if (message) {
-      setError(message);
-      return;
-    }
-    setError("");
-    dispatch({ type: "set-step-index", stepIndex: Math.min(state.stepIndex + 1, steps.length - 1) });
-  };
-
-  const goBack = () => {
-    setError("");
-    dispatch({ type: "set-step-index", stepIndex: Math.max(state.stepIndex - 1, 0) });
-  };
-
-  const submit = async () => {
-    const message = validateStep("identity");
+  const submit = async (event?: FormEvent) => {
+    event?.preventDefault();
+    const message = validate();
     if (message) {
       setError(message);
       return;
@@ -224,17 +154,27 @@ export function CreateAgentWizard({ open, onClose }: CreateAgentWizardProps) {
     setSubmitting(true);
     setError("");
     try {
+      const display = state.displayTitle.trim();
+      const agentId = await resolveUniqueAgentSlug(display, existingNames, async (candidate) => {
+        const availability = await getAgentNameAvailability(candidate);
+        return !availability.registered && !availability.directory_exists;
+      });
+
       const payload: CreateAgentInput = {
-        name: state.name.trim(),
-        replace_existing: state.replaceExisting,
+        name: agentId,
+        title: display,
+        replace_existing: false,
         selection: {
           ...state.selection,
+          identity: schema.defaults.identity,
           api_key: state.selection.api_key.trim() || schema.placeholders.api_key,
           supports_vision: false,
           reasoning: null,
         },
       };
       await createAgent(payload);
+      toast.success(t(`已创建智能体「${display}」`, `Created agent "${display}"`));
+      onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
       setSubmitting(false);
@@ -259,110 +199,97 @@ export function CreateAgentWizard({ open, onClose }: CreateAgentWizardProps) {
     });
   };
 
-  const onModelApiChange = (modelApi: string) => {
-    dispatch({
-      type: "patch-selection",
-      patch: { model_api: modelApi, supports_vision: false, reasoning: null },
-    });
-  };
+  const canSubmit = Boolean(schema) && !loadingSchema && !submitting && !validate();
 
   if (!open) return null;
 
   return (
     <div className="modal-overlay" role="presentation" onMouseDown={requestClose}>
-      <div
+      <form
         className="modal-card wizard-modal"
         role="dialog"
         aria-modal="true"
         aria-labelledby="create-agent-title"
         onMouseDown={(event) => event.stopPropagation()}
+        onSubmit={(event) => void submit(event)}
       >
         <div className="wizard-header-block">
           <div className="wizard-header-heading">
             <div>
-              <h3 id="create-agent-title">Create agent</h3>
-              <p className="wizard-subtitle">
-                Step {state.stepIndex + 1} of {steps.length}: {STEP_LABELS[currentStepId]}
-              </p>
+              <h3 id="create-agent-title">{t("新建智能体", "New Agent")}</h3>
             </div>
             <IconButton
               type="button"
               onClick={requestClose}
               disabled={submitting}
-              title="Close setup"
-              aria-label="Close setup"
+              title={t("关闭", "Close")}
+              aria-label={t("关闭", "Close")}
             >
               <X size={16} />
             </IconButton>
           </div>
-          <div className="wizard-steps" aria-hidden="true">
-            {steps.map((stepId, index) => (
-              <span
-                key={stepId}
-                className={classNames(
-                  "wizard-step-chip",
-                  index === state.stepIndex && "active",
-                  index < state.stepIndex && "done",
-                )}
-              >
-                {STEP_LABELS[stepId]}
-              </span>
-            ))}
-          </div>
         </div>
 
         <div className="modal-body wizard-body">
-          {loadingSchema ? <p>Loading setup options...</p> : null}
+          {loadingSchema ? <p className="wizard-hint">{t("正在读取配置选项…", "Loading setup options...")}</p> : null}
           {error ? <div className="error-strip">{error}</div> : null}
 
-          {!loadingSchema && currentStepId === "basics" ? (
-            <div className="wizard-grid wizard-grid-narrow">
-              <WizardField label="Agent name" hint="Lowercase letters, digits, hyphens, or underscores.">
+          {!loadingSchema && schema ? (
+            <div className="wizard-grid">
+              <WizardField label={t("名字", "Name")}>
                 <input
-                  value={state.name}
-                  placeholder="work-agent"
-                  onChange={(event) => dispatch({ type: "patch", patch: { name: event.target.value } })}
+                  autoFocus
+                  value={state.displayTitle}
+                  placeholder={t("例如：小禾 / Nova", "e.g. Nova")}
+                  onChange={(event) =>
+                    dispatch({
+                      type: "set-title",
+                      displayTitle: event.target.value,
+                    })
+                  }
                 />
               </WizardField>
-            </div>
-          ) : null}
 
-          {!loadingSchema && currentStepId === "provider" && schema ? (
-            <div className="wizard-grid">
-              <WizardField
-                label="Provider"
-                hint="Reasoning and vision controls are available later in Agent Setup → Model."
-              >
-                <select
-                  value={state.selection.provider}
-                  onChange={(event) => onProviderChange(event.target.value)}
-                >
-                  {schema.providers.map((provider) => (
-                    <option key={provider.id} value={provider.id}>
-                      {provider.label || provider.id}
-                    </option>
-                  ))}
-                </select>
-              </WizardField>
-              {state.selection.provider !== "custom" ? (
-                <WizardField label="Model">
+              <div className="wizard-grid-two">
+                <WizardField label={t("模型服务商", "Provider")}>
                   <select
-                    value={state.selection.model}
-                    onChange={(event) =>
-                      dispatch({ type: "patch-selection", patch: { model: event.target.value } })
-                    }
+                    value={state.selection.provider}
+                    onChange={(event) => onProviderChange(event.target.value)}
                   >
-                    {models.map((model) => (
-                      <option key={model} value={model}>
-                        {model}
+                    {schema.providers.map((provider) => (
+                      <option key={provider.id} value={provider.id}>
+                        {trBackend(provider.label || provider.id)}
                       </option>
                     ))}
                   </select>
                 </WizardField>
-              ) : (
-                <>
-                  <WizardField label="Model API">
-                    <select value={state.selection.model_api} onChange={(event) => onModelApiChange(event.target.value)}>
+
+                {state.selection.provider !== "custom" ? (
+                  <WizardField label={t("模型", "Model")}>
+                    <select
+                      value={state.selection.model}
+                      onChange={(event) =>
+                        dispatch({ type: "patch-selection", patch: { model: event.target.value } })
+                      }
+                    >
+                      {models.map((model) => (
+                        <option key={model} value={model}>
+                          {model}
+                        </option>
+                      ))}
+                    </select>
+                  </WizardField>
+                ) : (
+                  <WizardField label={t("接口协议", "Model API")}>
+                    <select
+                      value={state.selection.model_api}
+                      onChange={(event) =>
+                        dispatch({
+                          type: "patch-selection",
+                          patch: { model_api: event.target.value, supports_vision: false, reasoning: null },
+                        })
+                      }
+                    >
                       {schema.custom_model_apis.map((modelApi) => (
                         <option key={modelApi} value={modelApi}>
                           {modelApi}
@@ -370,15 +297,21 @@ export function CreateAgentWizard({ open, onClose }: CreateAgentWizardProps) {
                       ))}
                     </select>
                   </WizardField>
+                )}
+              </div>
+
+              {state.selection.provider === "custom" ? (
+                <div className="wizard-grid-two">
                   <WizardField label="Base URL">
                     <input
                       value={state.selection.base_url}
+                      placeholder="https://api.example.com/v1"
                       onChange={(event) =>
                         dispatch({ type: "patch-selection", patch: { base_url: event.target.value } })
                       }
                     />
                   </WizardField>
-                  <WizardField label="Model name">
+                  <WizardField label={t("模型名称", "Model name")}>
                     <input
                       value={state.selection.model}
                       placeholder={schema.placeholders.model}
@@ -387,12 +320,17 @@ export function CreateAgentWizard({ open, onClose }: CreateAgentWizardProps) {
                       }
                     />
                   </WizardField>
-                </>
-              )}
-              <WizardField label="API key" hint="Leave blank to fill in later on the Agent page.">
+                </div>
+              ) : null}
+
+              <WizardField
+                label="API Key"
+                hint={t("可留空，稍后在设置中填写。", "Optional — can also be configured later in Settings.")}
+              >
                 <input
                   type="password"
                   value={state.selection.api_key}
+                  placeholder="sk-..."
                   autoComplete="off"
                   onChange={(event) =>
                     dispatch({ type: "patch-selection", patch: { api_key: event.target.value } })
@@ -401,76 +339,25 @@ export function CreateAgentWizard({ open, onClose }: CreateAgentWizardProps) {
               </WizardField>
             </div>
           ) : null}
-
-          {!loadingSchema && currentStepId === "identity" ? (
-            <div className="wizard-grid">
-              <WizardField label="Identity">
-                <textarea
-                  className="identity-editor"
-                  value={state.selection.identity}
-                  onChange={(event) =>
-                    dispatch({ type: "patch-selection", patch: { identity: event.target.value } })
-                  }
-                />
-              </WizardField>
-              <div className="wizard-review">
-                <h4>Review</h4>
-                <ul>
-                  <li>
-                    <strong>Name:</strong> {state.name.trim()}
-                  </li>
-                  <li>
-                    <strong>Provider:</strong> {state.selection.provider}
-                  </li>
-                  <li>
-                    <strong>Model:</strong> {state.selection.model}
-                  </li>
-                </ul>
-                {directoryExists ? (
-                  <label className="wizard-checkbox wizard-warning">
-                    <input
-                      type="checkbox"
-                      checked={state.replaceExisting}
-                      onChange={(event) =>
-                        dispatch({ type: "patch", patch: { replaceExisting: event.target.checked } })
-                      }
-                    />
-                    <span>Replace existing directory for this agent name</span>
-                  </label>
-                ) : null}
-              </div>
-            </div>
-          ) : null}
         </div>
 
         <div className="modal-footer">
           <Button type="button" variant="ghost" onClick={requestClose} disabled={submitting}>
-            Cancel
+            {t("取消", "Cancel")}
           </Button>
           <div className="modal-footer-actions">
-            {state.stepIndex > 0 ? (
-              <Button type="button" variant="secondary" onClick={goBack} disabled={submitting}>
-                Back
-              </Button>
-            ) : null}
-            {!isLastStep ? (
-              <Button type="button" variant="primary" onClick={goNext} disabled={loadingSchema || submitting}>
-                Next
-              </Button>
-            ) : (
-              <Button type="button" variant="primary" onClick={() => void submit()} disabled={loadingSchema || submitting}>
-                {submitting ? "Creating..." : "Create agent"}
-              </Button>
-            )}
+            <Button type="submit" variant="primary" disabled={!canSubmit}>
+              {submitting ? t("创建中…", "Creating...") : t("创建", "Create")}
+            </Button>
           </div>
         </div>
-      </div>
+      </form>
 
       <ConfirmDialog
         open={discardConfirmationOpen}
-        title="Discard create agent draft?"
-        description="Your unfinished create-agent choices will be lost."
-        confirmLabel="Discard"
+        title={t("放弃未保存的内容？", "Discard changes?")}
+        description={t("当前填写的信息尚未保存。", "Your entered information has not been saved.")}
+        confirmLabel={t("放弃", "Discard")}
         onCancel={() => setDiscardConfirmationOpen(false)}
         onConfirm={() => {
           setDiscardConfirmationOpen(false);

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useLocale } from "../context/LocaleContext";
 import { cancelChannelQr, pollChannelQr, startChannelQr } from "../lib/api";
 import type { ChannelId, QrSessionResponse } from "../types";
 
@@ -9,12 +10,13 @@ interface QrAuthPanelProps {
 }
 
 function qrImageUrl(url: string): string {
-  return `https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=${encodeURIComponent(url)}`;
+  return `https://api.qrserver.com/v1/create-qr-code/?size=220x220&margin=8&data=${encodeURIComponent(url)}`;
 }
 
 export function QrAuthPanel({ channel, onConfirmed, onError }: QrAuthPanelProps) {
+  const { t } = useLocale();
   const [session, setSession] = useState<QrSessionResponse | null>(null);
-  const [statusText, setStatusText] = useState("Starting QR session...");
+  const [statusText, setStatusText] = useState(() => t("正在生成登录二维码…", "Starting QR session..."));
   const confirmedRef = useRef(false);
   const sessionIdRef = useRef<string | null>(null);
   const cancelRequestedRef = useRef(false);
@@ -34,7 +36,7 @@ export function QrAuthPanel({ channel, onConfirmed, onError }: QrAuthPanelProps)
     cancelRequestedRef.current = false;
     sessionIdRef.current = null;
     setSession(null);
-    setStatusText("Starting QR session...");
+    setStatusText(t("正在生成登录二维码…", "Starting QR session..."));
     let cancelled = false;
 
     const begin = async () => {
@@ -48,7 +50,7 @@ export function QrAuthPanel({ channel, onConfirmed, onError }: QrAuthPanelProps)
         }
         sessionIdRef.current = started.session_id;
         setSession(started);
-        setStatusText("Waiting for scan...");
+        setStatusText(t("请使用手机微信扫描二维码登录", "Scan the QR code with WeChat"));
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         onErrorRef.current?.(message);
@@ -66,7 +68,7 @@ export function QrAuthPanel({ channel, onConfirmed, onError }: QrAuthPanelProps)
       sessionIdRef.current = null;
       void cancelChannelQr(channel, sessionId);
     };
-  }, [channel]);
+  }, [channel, t]);
 
   useEffect(() => {
     if (!session?.session_id) return undefined;
@@ -77,21 +79,21 @@ export function QrAuthPanel({ channel, onConfirmed, onError }: QrAuthPanelProps)
         setSession(next);
 
         if (next.status === "waiting") {
-          setStatusText("Scan the QR code or open the link in your browser.");
+          setStatusText(t("请使用手机微信扫描二维码完成授权", "Scan the QR code with WeChat to authorize."));
         } else if (next.status === "scanned") {
-          setStatusText("QR scanned. Confirm the login in the app.");
+          setStatusText(t("已扫码，请在手机微信上点击确认登录", "QR scanned. Confirm login on your phone."));
         } else if (next.status === "confirmed" && next.result && !confirmedRef.current) {
           confirmedRef.current = true;
-          setStatusText("Authorization confirmed.");
+          setStatusText(t("授权成功！正在保存配置…", "Authorization confirmed!"));
           onConfirmedRef.current(next.result);
         } else if (next.status === "expired") {
-          setStatusText("QR expired. A new code should appear shortly.");
+          setStatusText(t("二维码已过期，正在刷新…", "QR expired. Refreshing..."));
         } else if (next.status === "error") {
-          const message = next.error || "QR authorization failed.";
+          const message = next.error || t("二维码授权失败", "QR authorization failed.");
           setStatusText(message);
           onErrorRef.current?.(message);
         } else if (next.status === "cancelled") {
-          setStatusText("Authorization cancelled.");
+          setStatusText(t("已取消扫码授权", "Authorization cancelled."));
         }
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
@@ -108,16 +110,18 @@ export function QrAuthPanel({ channel, onConfirmed, onError }: QrAuthPanelProps)
     return () => {
       window.clearInterval(interval);
     };
-  }, [channel, session?.session_id]);
+  }, [channel, session?.session_id, t]);
 
   return (
     <div className="qr-auth-panel">
       <p className="qr-auth-status">{statusText}</p>
       {session?.qr_url ? (
         <div className="qr-auth-visual">
-          <img src={qrImageUrl(session.qr_url)} alt={`${channel} QR code`} width={220} height={220} />
+          <div className="qr-code-frame">
+            <img src={qrImageUrl(session.qr_url)} alt={`${channel} QR code`} width={220} height={220} />
+          </div>
           <a href={session.qr_url} target="_blank" rel="noreferrer" className="qr-auth-link">
-            Open authorization link
+            {t("在浏览器打开授权链接", "Open authorization link")}
           </a>
         </div>
       ) : null}

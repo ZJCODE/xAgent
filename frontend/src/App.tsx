@@ -1,8 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AgentSessionProvider, useAgentSession } from "./context/AgentSessionContext";
 import { ChatProvider } from "./context/ChatContext";
 import { ConnectivityProvider } from "./context/ConnectivityContext";
+import { LocaleProvider } from "./context/LocaleContext";
+import { NavigationContext, type NavigateOptions } from "./context/NavigationContext";
 import { ThemeProvider } from "./context/ThemeContext";
+import { ToastProvider } from "./context/ToastContext";
 import { UnsavedChangesProvider, useUnsavedChanges } from "./context/UnsavedChangesContext";
 import type { RoutePath } from "./types";
 import { AgentPage } from "./pages/AgentPage";
@@ -17,19 +20,54 @@ import { TasksPage } from "./pages/TasksPage";
 import { WelcomePage } from "./pages/WelcomePage";
 import { WorkspacePage } from "./pages/WorkspacePage";
 import { AppLayout } from "./components/AppLayout";
+import { HelpDialog } from "./components/HelpDialog";
+import { DeviceConnectionHelp } from "./components/DeviceConnectionHelp";
 
-const routeSet = new Set<RoutePath>(["/", "/memory", "/message", "/workspace", "/skills", "/tasks", "/channels", "/devices", "/voice", "/agent"]);
+const DEBUG_CONTROLS_KEY = "xagent_debug_controls";
+const routeSet = new Set<RoutePath>([
+  "/",
+  "/memory",
+  "/message",
+  "/workspace",
+  "/skills",
+  "/tasks",
+  "/channels",
+  "/devices",
+  "/voice",
+  "/agent",
+]);
 
 function normalizeRoute(pathname: string): RoutePath {
+  if (pathname === "/chat") return "/";
   return routeSet.has(pathname as RoutePath) ? (pathname as RoutePath) : "/";
+}
+
+function readDebugControls(): boolean {
+  try {
+    return localStorage.getItem(DEBUG_CONTROLS_KEY) === "1";
+  } catch {
+    return false;
+  }
 }
 
 function RoutedApp() {
   const [route, setRoute] = useState<RoutePath>(() => normalizeRoute(window.location.pathname));
+  const [debugControlsEnabled, setDebugControlsState] = useState<boolean>(readDebugControls);
+  const [helpOpen, setHelpOpen] = useState<"api" | "device" | null>(null);
   const locationRef = useRef(`${window.location.pathname}${window.location.search}${window.location.hash}`);
-  const { agents, loading, refresh: refreshAgents } = useAgentSession();
+  const { agents, selectedAgent, loading, refresh: refreshAgents } = useAgentSession();
   const { confirmDiscard } = useUnsavedChanges();
   const showWelcome = route === "/" && !loading && agents.length === 0;
+  const currentAgent = agents.find((agent) => agent.name === selectedAgent) || agents[0];
+
+  const setDebugControlsEnabled = useCallback((enabled: boolean) => {
+    setDebugControlsState(enabled);
+    try {
+      localStorage.setItem(DEBUG_CONTROLS_KEY, enabled ? "1" : "0");
+    } catch {
+      // Ignore storage errors.
+    }
+  }, []);
 
   useEffect(() => {
     const onPopState = () => {
@@ -63,15 +101,33 @@ function RoutedApp() {
     return () => window.clearInterval(interval);
   }, [refreshAgents]);
 
-  const navigate = (nextRoute: RoutePath) => {
-    if (nextRoute === route) return;
-    void confirmDiscard().then((ok) => {
-      if (!ok) return;
-      window.history.pushState(null, "", nextRoute);
-      locationRef.current = nextRoute;
-      setRoute(nextRoute);
-    });
-  };
+  const navigate = useCallback(
+    (nextRoute: RoutePath, options?: NavigateOptions) => {
+      const suffix = `${options?.search || ""}${options?.hash || ""}`;
+      const targetUrl = `${nextRoute}${suffix}`;
+      if (nextRoute === route && targetUrl === locationRef.current) return;
+      void confirmDiscard().then((ok) => {
+        if (!ok) return;
+        window.history.pushState(null, "", targetUrl);
+        locationRef.current = targetUrl;
+        setRoute(nextRoute);
+        window.dispatchEvent(new Event("xagent:locationchange"));
+      });
+    },
+    [confirmDiscard, route],
+  );
+
+  const navContext = useMemo(
+    () => ({
+      route,
+      navigate,
+      debugControlsEnabled,
+      setDebugControlsEnabled,
+      openApiHelp: () => setHelpOpen("api"),
+      openDeviceHelp: () => setHelpOpen("device"),
+    }),
+    [debugControlsEnabled, navigate, route, setDebugControlsEnabled],
+  );
 
   const page = useMemo(() => {
     switch (route) {
@@ -100,24 +156,43 @@ function RoutedApp() {
   }, [route, showWelcome]);
 
   return (
-    <AppLayout route={route} onNavigate={navigate}>
-      {page}
-    </AppLayout>
+    <NavigationContext.Provider value={navContext}>
+      <ChatProvider key={selectedAgent || "none"} activeAgent={selectedAgent}>
+        <AppLayout route={route} onNavigate={navigate} agentKey={selectedAgent || "none"}>
+          {page}
+        </AppLayout>
+        <HelpDialog
+          open={helpOpen === "api"}
+          currentAgent={currentAgent?.name || ""}
+          directApiUrl={currentAgent?.api_url || ""}
+          onOpenDeviceHelp={() => setHelpOpen("device")}
+          onClose={() => setHelpOpen(null)}
+        />
+        <DeviceConnectionHelp
+          open={helpOpen === "device"}
+          currentAgent={currentAgent?.name || ""}
+          apiUrl={currentAgent?.api_url || ""}
+          onClose={() => setHelpOpen(null)}
+        />
+      </ChatProvider>
+    </NavigationContext.Provider>
   );
 }
 
 export default function App() {
   return (
-    <ThemeProvider>
-      <ConnectivityProvider>
-        <UnsavedChangesProvider>
-          <AgentSessionProvider>
-            <ChatProvider>
-              <RoutedApp />
-            </ChatProvider>
-          </AgentSessionProvider>
-        </UnsavedChangesProvider>
-      </ConnectivityProvider>
-    </ThemeProvider>
+    <LocaleProvider>
+      <ThemeProvider>
+        <ToastProvider>
+          <ConnectivityProvider>
+            <UnsavedChangesProvider>
+              <AgentSessionProvider>
+                <RoutedApp />
+              </AgentSessionProvider>
+            </UnsavedChangesProvider>
+          </ConnectivityProvider>
+        </ToastProvider>
+      </ThemeProvider>
+    </LocaleProvider>
   );
 }

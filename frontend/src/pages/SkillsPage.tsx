@@ -2,8 +2,10 @@ import {
   CheckCircle2,
   Edit3,
   Eye,
+  FileCode2,
   FilePlus2,
   FolderPlus,
+  FolderTree,
   LayoutList,
   Pencil,
   Plus,
@@ -12,15 +14,14 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
-  Search,
   Trash2,
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { ConflictEditor, TextEditor } from "../components/TextEditor";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { FileTree } from "../components/FileTree";
 import { Markdown } from "../components/Markdown";
+import { ConflictEditor, TextEditor } from "../components/TextEditor";
 import {
   BrowserLayout,
   Button,
@@ -31,6 +32,9 @@ import {
   SearchField,
   StatusBadge,
 } from "../components/ui";
+import { useLocale } from "../context/LocaleContext";
+import { useNavigation } from "../context/NavigationContext";
+import { useToast } from "../context/ToastContext";
 import { useUnsavedChanges } from "../context/UnsavedChangesContext";
 import {
   ApiError,
@@ -110,7 +114,7 @@ function parentPath(path: string): string {
 
 function stripYamlQuotes(value: string): string {
   const text = value.trim();
-  if ((text.startsWith('"') && text.endsWith('"')) || (text.startsWith("'") && text.endsWith("'"))) {
+  if ((text.startsWith('"') && text.startsWith('"')) || (text.startsWith("'") && text.endsWith("'"))) {
     return text.slice(1, -1);
   }
   return text;
@@ -128,11 +132,16 @@ function parseSkillDocument(content: string): { body: string; fields: Record<str
 }
 
 export function SkillsPage() {
-  const { setDirty } = useUnsavedChanges();
+  const { t } = useLocale();
+  const { navigate } = useNavigation();
+  const toast = useToast();
+  const { setDirty, confirmDiscard } = useUnsavedChanges();
+
   const [info, setInfo] = useState<SkillsInfo | null>(null);
   const [tree, setTree] = useState<FileNode[]>([]);
   const [skills, setSkills] = useState<SkillMetadata[]>([]);
   const [selected, setSelected] = useState<FileReadResult | null>(null);
+  const [explorerMode, setExplorerMode] = useState<boolean>(() => Boolean(urlSkillPath()));
   const [editorValue, setEditorValue] = useState("");
   const [viewMode, setViewMode] = useState<"preview" | "edit">("preview");
   const [conflict, setConflict] = useState<FileReadResult | null>(null);
@@ -142,13 +151,13 @@ export function SkillsPage() {
   const [searchActive, setSearchActive] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
   const [creating, setCreating] = useState(false);
   const [saving, setSaving] = useState(false);
   const [form, setForm] = useState<NewSkillForm>(emptyForm);
   const [entryDialog, setEntryDialog] = useState<EntryDialogState | null>(null);
   const [entrySaving, setEntrySaving] = useState(false);
   const [deleteEntry, setDeleteEntry] = useState<FileNode | null>(null);
+  const [deletingSkill, setDeletingSkill] = useState<SkillMetadata | null>(null);
 
   const selectedSkill = useMemo(() => skillForPath(skills, selected?.path), [skills, selected]);
   const dirty = Boolean(selected?.text && editorValue !== selected.content);
@@ -165,9 +174,9 @@ export function SkillsPage() {
     setSkills(skillsTree.skills || skillsInfo.skills || []);
   };
 
-  const guardLocalDiscard = () => {
+  const guardLocalDiscard = async () => {
     if (!dirty) return true;
-    if (!window.confirm("Discard unsaved changes?")) return false;
+    if (!(await confirmDiscard())) return false;
     setDirty(false);
     setEditorValue(selected?.content || "");
     setConflict(null);
@@ -192,6 +201,7 @@ export function SkillsPage() {
   ) => {
     const file = await readSkillFile(path);
     setSelected(file);
+    setExplorerMode(true);
     setEditorValue(file.content);
     setConflict(null);
     setValidationIssues([]);
@@ -200,8 +210,8 @@ export function SkillsPage() {
     return file;
   };
 
-  const showSkillsOverview = (historyMode: SkillHistoryMode = "push", confirm = true) => {
-    if (confirm && !guardLocalDiscard()) return;
+  const showSkillsOverview = async (historyMode: SkillHistoryMode = "push", confirm = true) => {
+    if (confirm && !(await guardLocalDiscard())) return;
     clearSelectedFile();
     setQuery("");
     setResults([]);
@@ -228,7 +238,9 @@ export function SkillsPage() {
       }
     };
     void loadInitialState();
-    return () => { active = false; };
+    return () => {
+      active = false;
+    };
   }, []);
 
   useEffect(() => {
@@ -236,10 +248,6 @@ export function SkillsPage() {
       if (window.location.pathname !== "/skills") return;
       const path = urlSkillPath();
       if (path && path === selected?.path) return;
-      if (dirty && !window.confirm("Discard unsaved changes?")) {
-        updateSkillUrl(selected?.path || "", "push");
-        return;
-      }
       setDirty(false);
       setError("");
       if (!path) {
@@ -257,13 +265,12 @@ export function SkillsPage() {
     };
     window.addEventListener("popstate", handlePopState);
     return () => window.removeEventListener("popstate", handlePopState);
-  }, [dirty, selected?.path, setDirty]);
+  }, [selected?.path, setDirty]);
 
   const selectFile = async (node: FileNode) => {
-    if (!guardLocalDiscard()) return;
+    if (!(await guardLocalDiscard())) return;
     setCreating(false);
     setError("");
-    setNotice("");
     try {
       await openFile(node.path);
     } catch (err) {
@@ -272,9 +279,8 @@ export function SkillsPage() {
   };
 
   const refreshPage = async () => {
-    if (!guardLocalDiscard()) return;
+    if (!(await guardLocalDiscard())) return;
     setError("");
-    setNotice("");
     try {
       await refreshCatalog();
       if (selected) await openFile(selected.path, viewMode, "none");
@@ -288,6 +294,7 @@ export function SkillsPage() {
     if (!text) return;
     setError("");
     setSearchActive(true);
+    setExplorerMode(true);
     try {
       const data = await searchSkills(text);
       setResults(data.results || []);
@@ -296,11 +303,17 @@ export function SkillsPage() {
     }
   };
 
+  const clearSearch = () => {
+    setQuery("");
+    setResults([]);
+    setSearchActive(false);
+  };
+
   const submitNewSkill = async () => {
     const name = form.name.trim();
     const description = form.description.trim();
     if (!name || !description) {
-      setError("Name and description are required");
+      setError(t("请填写技能名称与简短说明", "Name and description are required"));
       return;
     }
     setSaving(true);
@@ -311,7 +324,7 @@ export function SkillsPage() {
       setCreating(false);
       await refreshCatalog();
       await openFile(created.skill.skill_file);
-      setNotice(`Created ${created.skill.name}`);
+      toast.success(t(`已创建技能「${created.skill.name}」`, `Created ${created.skill.name}`));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -323,7 +336,6 @@ export function SkillsPage() {
     if (!selected?.text || !dirty || saving) return;
     setSaving(true);
     setError("");
-    setNotice("");
     setValidationIssues([]);
     try {
       const updated = await writeSkillFile({
@@ -335,7 +347,7 @@ export function SkillsPage() {
       setSelected(updated);
       setEditorValue(updated.content);
       setConflict(null);
-      setNotice(`Saved ${updated.path}`);
+      toast.success(t(`已保存 ${updated.path}`, `Saved ${updated.path}`));
       await refreshCatalog();
     } catch (err) {
       if (err instanceof ApiError && err.code === "skill_validation_failed") {
@@ -343,7 +355,7 @@ export function SkillsPage() {
       } else if (err instanceof ApiError && err.code === "revision_conflict" && err.detail?.current) {
         setConflict(err.detail.current);
         setViewMode("edit");
-        setNotice("This file changed on disk. Review both versions and save the merged result.");
+        toast.info(t("磁盘上的文件已变化，请对比两侧版本后保存合并结果。", "File changed on disk. Review both versions."));
       } else {
         setError(err instanceof Error ? err.message : String(err));
       }
@@ -359,7 +371,6 @@ export function SkillsPage() {
     setConflict(null);
     setValidationIssues([]);
     setViewMode("preview");
-    setNotice("");
   };
 
   const toggleSelectedSkill = async (skill: SkillMetadata) => {
@@ -367,31 +378,39 @@ export function SkillsPage() {
     try {
       await updateSkillState(skill.name, !skill.enabled);
       await refreshCatalog();
+      toast.success(
+        !skill.enabled
+          ? t(`已开启技能「${skill.name}」`, `Enabled ${skill.name}`)
+          : t(`已停用技能「${skill.name}」`, `Disabled ${skill.name}`),
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
   };
 
-  const deleteSkill = async (skill: SkillMetadata) => {
-    if (!guardLocalDiscard() || !window.confirm(`Delete skill ${skill.name}?`)) return;
+  const confirmDeleteSkill = async () => {
+    if (!deletingSkill) return;
+    const target = deletingSkill;
+    setDeletingSkill(null);
     setError("");
     try {
-      await deleteSkillPath(skill.path, true);
-      showSkillsOverview("replace", false);
+      await deleteSkillPath(target.path, true);
+      await showSkillsOverview("replace", false);
       await refreshCatalog();
+      toast.success(t(`已删除技能「${target.name}」`, `Deleted ${target.name}`));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
   };
 
-  const beginCreateEntry = (node: FileNode, mode: "file" | "directory") => {
-    if (!guardLocalDiscard()) return;
+  const beginCreateEntry = async (node: FileNode, mode: "file" | "directory") => {
+    if (!(await guardLocalDiscard())) return;
     const target = node.type === "dir" ? node.path : parentPath(node.path);
     setEntryDialog({ mode, parentPath: target, name: "" });
   };
 
-  const beginMoveEntry = (node: FileNode) => {
-    if (!guardLocalDiscard()) return;
+  const beginMoveEntry = async (node: FileNode) => {
+    if (!(await guardLocalDiscard())) return;
     setEntryDialog({ mode: "move", node, parentPath: parentPath(node.path), name: node.name });
   };
 
@@ -400,7 +419,7 @@ export function SkillsPage() {
     const name = entryDialog.name.trim();
     const destinationParent = entryDialog.parentPath.trim().replace(/^\/+|\/+$/g, "");
     if (!name || !destinationParent) {
-      setError("Name and parent path are required");
+      setError(t("请填写名称与父目录路径", "Name and parent path are required"));
       return;
     }
     setEntrySaving(true);
@@ -419,12 +438,13 @@ export function SkillsPage() {
         });
         const previousPath = entryDialog.node.path;
         const nextPath = moved.entry.path;
-        const selectedNextPath = selected?.path === previousPath || selected?.path.startsWith(`${previousPath}/`)
-          ? `${nextPath}${selected.path.slice(previousPath.length)}`
-          : null;
+        const selectedNextPath =
+          selected?.path === previousPath || selected?.path.startsWith(`${previousPath}/`)
+            ? `${nextPath}${selected.path.slice(previousPath.length)}`
+            : null;
         await refreshCatalog();
         if (selectedNextPath) await openFile(selectedNextPath, "preview", "replace");
-        setNotice(`Moved to ${nextPath}`);
+        toast.success(t(`已移动至 ${nextPath}`, `Moved to ${nextPath}`));
       } else {
         const created = await createSkillEntry({
           parent_path: destinationParent,
@@ -433,7 +453,7 @@ export function SkillsPage() {
         });
         await refreshCatalog();
         if (entryDialog.mode === "file") await openFile(created.entry.path, "edit");
-        setNotice(`Created ${created.entry.path}`);
+        toast.success(t(`已创建 ${created.entry.path}`, `Created ${created.entry.path}`));
       }
       setEntryDialog(null);
     } catch (err) {
@@ -443,8 +463,8 @@ export function SkillsPage() {
     }
   };
 
-  const beginDeleteEntry = (node: FileNode) => {
-    if (!guardLocalDiscard()) return;
+  const beginDeleteEntry = async (node: FileNode) => {
+    if (!(await guardLocalDiscard())) return;
     setDeleteEntry(node);
   };
 
@@ -460,7 +480,7 @@ export function SkillsPage() {
         clearSelectedFile();
         updateSkillUrl("", "replace");
       }
-      setNotice(`Deleted ${deleteEntry.path}`);
+      toast.success(t(`已删除 ${deleteEntry.path}`, `Deleted ${deleteEntry.path}`));
       setDeleteEntry(null);
       await refreshCatalog();
     } catch (err) {
@@ -471,9 +491,14 @@ export function SkillsPage() {
   };
 
   const renderSkillStateAction = (skill: SkillMetadata) => (
-    <Button type="button" className="skill-toggle-button" onClick={() => void toggleSelectedSkill(skill)}>
-      {skill.enabled ? <PowerOff size={15} /> : <Power size={15} />}
-      {skill.enabled ? "Disable Skill" : "Enable Skill"}
+    <Button
+      type="button"
+      variant={skill.enabled ? "secondary" : "primary"}
+      className="skill-toggle-button"
+      onClick={() => void toggleSelectedSkill(skill)}
+    >
+      {skill.enabled ? <PowerOff size={14} /> : <Power size={14} />}
+      {skill.enabled ? t("停用", "Disable") : t("启用", "Enable")}
     </Button>
   );
 
@@ -482,39 +507,70 @@ export function SkillsPage() {
       {renderSkillStateAction(skill)}
       <Button
         type="button"
+        variant="ghost"
+        onClick={() => void openFile(skill.skill_file)}
+      >
+        <FileCode2 size={14} />
+        {t("查看详情", "Inspect")}
+      </Button>
+      <IconButton
+        type="button"
         variant="danger"
-        onClick={() => void deleteSkill(skill)}
-        title={`Delete ${skill.name}`}
-        aria-label={`Delete ${skill.name}`}
+        onClick={async () => {
+          if (!(await guardLocalDiscard())) return;
+          setDeletingSkill(skill);
+        }}
+        title={t(`删除 ${skill.name}`, `Delete ${skill.name}`)}
+        aria-label={t(`删除 ${skill.name}`, `Delete ${skill.name}`)}
       >
         <Trash2 size={15} />
-        Delete Skill
-      </Button>
+      </IconButton>
     </div>
   );
 
   const renderTreeActions = (node: FileNode) => {
-    const skillRoot = node.type === "dir" && node.path.split("/").length === 1
-      && skills.some((skill) => skill.path === node.path);
+    const skillRoot =
+      node.type === "dir" && node.path.split("/").length === 1 && skills.some((skill) => skill.path === node.path);
     const protectedNode = skillRoot || isRootSkillMarkdown(node);
     return (
       <>
         {node.type === "dir" && (skillRoot || node.path.split("/").length > 1) ? (
           <>
-            <IconButton type="button" title={`New file in ${node.path}`} aria-label={`New file in ${node.path}`} onClick={() => beginCreateEntry(node, "file")}>
+            <IconButton
+              type="button"
+              title={`New file in ${node.path}`}
+              aria-label={`New file in ${node.path}`}
+              onClick={() => void beginCreateEntry(node, "file")}
+            >
               <FilePlus2 size={13} />
             </IconButton>
-            <IconButton type="button" title={`New folder in ${node.path}`} aria-label={`New folder in ${node.path}`} onClick={() => beginCreateEntry(node, "directory")}>
+            <IconButton
+              type="button"
+              title={`New folder in ${node.path}`}
+              aria-label={`New folder in ${node.path}`}
+              onClick={() => void beginCreateEntry(node, "directory")}
+            >
               <FolderPlus size={13} />
             </IconButton>
           </>
         ) : null}
         {!protectedNode && node.path.split("/").length > 1 ? (
           <>
-            <IconButton type="button" title={`Rename or move ${node.path}`} aria-label={`Rename or move ${node.path}`} onClick={() => beginMoveEntry(node)}>
+            <IconButton
+              type="button"
+              title={`Rename or move ${node.path}`}
+              aria-label={`Rename or move ${node.path}`}
+              onClick={() => void beginMoveEntry(node)}
+            >
               <Pencil size={12} />
             </IconButton>
-            <IconButton type="button" variant="danger" title={`Delete ${node.path}`} aria-label={`Delete ${node.path}`} onClick={() => beginDeleteEntry(node)}>
+            <IconButton
+              type="button"
+              variant="danger"
+              title={`Delete ${node.path}`}
+              aria-label={`Delete ${node.path}`}
+              onClick={() => void beginDeleteEntry(node)}
+            >
               <Trash2 size={12} />
             </IconButton>
           </>
@@ -531,16 +587,47 @@ export function SkillsPage() {
   };
 
   const renderCreateForm = () => (
-    <section className="skill-form-panel">
+    <section className="skill-form-panel max-w-[680px] mx-auto w-full py-6 px-4">
       <div className="content-heading">
-        <h3>New Skill</h3>
-        <IconButton type="button" onClick={() => setCreating(false)} title="Close"><X size={16} /></IconButton>
+        <h3>{t("新建自定义技能", "New Skill")}</h3>
+        <IconButton type="button" onClick={() => setCreating(false)} title={t("关闭", "Close")}>
+          <X size={16} />
+        </IconButton>
       </div>
       <div className="skill-form">
-        <label className="form-field"><span>Name</span><input value={form.name} placeholder="my-skill" onChange={(event) => setForm((value) => ({ ...value, name: event.target.value }))} /></label>
-        <label className="form-field"><span>Description</span><input value={form.description} placeholder="Does one focused job. Use when..." onChange={(event) => setForm((value) => ({ ...value, description: event.target.value }))} /></label>
-        <label className="form-field"><span>Body</span><textarea value={form.body} placeholder="# My Skill\n\n## Instructions\n" onChange={(event) => setForm((value) => ({ ...value, body: event.target.value }))} /></label>
-        <div className="toolbar-actions"><Button type="button" disabled={saving} onClick={() => void submitNewSkill()}><CheckCircle2 size={15} />Create</Button></div>
+        <label className="form-field">
+          <span>{t("技能标识名称 (英文短横线)", "Skill name")}</span>
+          <input
+            value={form.name}
+            placeholder="weather-helper"
+            onChange={(event) => setForm((value) => ({ ...value, name: event.target.value }))}
+          />
+        </label>
+        <label className="form-field">
+          <span>{t("何时使用这项技能（一句话描述）", "When to use this skill")}</span>
+          <input
+            value={form.description}
+            placeholder={t("例如：当用户询问行程规划或需要整理清单时使用", "Does one focused job. Use when...")}
+            onChange={(event) => setForm((value) => ({ ...value, description: event.target.value }))}
+          />
+        </label>
+        <label className="form-field">
+          <span>{t("技能执行说明 (Markdown)", "Instructions (Markdown)")}</span>
+          <textarea
+            value={form.body}
+            placeholder="# 技能说明\n\n在这里告诉智能体执行步骤…"
+            onChange={(event) => setForm((value) => ({ ...value, body: event.target.value }))}
+          />
+        </label>
+        <div className="toolbar-actions">
+          <Button type="button" variant="primary" disabled={saving} onClick={() => void submitNewSkill()}>
+            <CheckCircle2 size={15} />
+            {saving ? t("创建中…", "Creating...") : t("创建技能", "Create Skill")}
+          </Button>
+          <Button type="button" variant="ghost" onClick={() => setCreating(false)}>
+            {t("取消", "Cancel")}
+          </Button>
+        </div>
       </div>
     </section>
   );
@@ -548,19 +635,53 @@ export function SkillsPage() {
   const renderOverview = () => (
     <>
       <div className="content-heading">
-        <div><h3>Skills</h3><span>{info?.root || "skills"}</span></div>
+        <div>
+          <h3>{t("已安装的技能包", "Installed Skills")}</h3>
+          <span>
+            {t(
+              `共 ${skills.length} 项技能 · 已启用 ${info?.enabled_count || 0} 项`,
+              `${info?.enabled_count || 0} of ${skills.length} enabled`,
+            )}
+          </span>
+        </div>
         <div className="chip-list">
-          <StatusBadge tone="good">{info?.enabled_count || 0} enabled</StatusBadge>
-          <StatusBadge tone="muted">{info?.disabled_count || 0} disabled</StatusBadge>
-          <StatusBadge tone={info?.invalid_count ? "danger" : "muted"}>{info?.invalid_count || 0} invalid</StatusBadge>
+          <StatusBadge tone="good">{t(`${info?.enabled_count || 0} 已启用`, `${info?.enabled_count || 0} enabled`)}</StatusBadge>
+          {info?.invalid_count ? (
+            <StatusBadge tone="danger">{t(`${info.invalid_count} 需修复`, `${info.invalid_count} invalid`)}</StatusBadge>
+          ) : null}
         </div>
       </div>
-      {skills.length ? <div className="skill-list">{skills.map((skill) => (
-        <section key={skill.path} className="skill-summary">
-          <div className="min-w-0"><h4>{skill.name}</h4><p>{skill.description || "No description"}</p><div className="chip-list"><StatusBadge tone={skill.enabled ? "good" : "muted"}>{skill.enabled ? "enabled" : "disabled"}</StatusBadge><StatusBadge tone={skill.valid ? "good" : "danger"}>{skill.valid ? "valid" : "invalid"}</StatusBadge><span className="data-chip path-chip">{skill.skill_file}</span></div></div>
-          {renderSkillManagementActions(skill)}
-        </section>
-      ))}</div> : <EmptyState title="No skills found" className="h-full" />}
+      {skills.length ? (
+        <div className="skill-list">
+          {skills.map((skill) => (
+            <section key={skill.path} className="skill-summary">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h4>{skill.name}</h4>
+                  <StatusBadge tone={skill.enabled ? "good" : "muted"}>
+                    {skill.enabled ? t("已启用", "Enabled") : t("已停用", "Disabled")}
+                  </StatusBadge>
+                  {!skill.valid ? <StatusBadge tone="danger">{t("格式有误", "Invalid")}</StatusBadge> : null}
+                </div>
+                <p>{skill.description || t("暂无描述", "No description")}</p>
+              </div>
+              {renderSkillManagementActions(skill)}
+            </section>
+          ))}
+        </div>
+      ) : (
+        <EmptyState title={loading ? t("正在读取技能…", "Loading...") : t("尚未添加任何扩展技能", "No skills yet")}>
+          <p>{t("技能可以让智能体学会特定的工作流程、写作规范或工具组合。", "Skills teach your Agent repeatable workflows and custom instructions.")}</p>
+          {!loading ? (
+            <div className="mt-3 flex justify-center">
+              <Button type="button" variant="primary" onClick={() => setCreating(true)}>
+                <Plus size={15} />
+                {t("创建第一个技能", "New Skill")}
+              </Button>
+            </div>
+          ) : null}
+        </EmptyState>
+      )}
     </>
   );
 
@@ -572,21 +693,71 @@ export function SkillsPage() {
     const allowedTools = selectedSkill?.allowed_tools || document.fields["allowed-tools"];
     return (
       <article className="skill-document">
-        <header className="skill-hero"><div className="skill-hero-main"><span className="skill-kicker">Agent Skill</span><h3>{title}</h3>{description ? <p>{description}</p> : null}</div>{selectedSkill ? <div className="skill-hero-status"><span className={`status-dot-chip ${selectedSkill.enabled ? "is-enabled" : "is-disabled"}`}>{selectedSkill.enabled ? "Enabled" : "Disabled"}</span><span className={`status-dot-chip ${selectedSkill.valid ? "is-valid" : "is-invalid"}`}>{selectedSkill.valid ? "Valid" : "Invalid"}</span></div> : null}</header>
-        <dl className="skill-detail-grid"><div><dt>File</dt><dd>{file.path}</dd></div><div><dt>Size</dt><dd>{formatBytes(new Blob([file.content]).size)}</dd></div><div><dt>Updated</dt><dd>{formatTimestamp(file.modified)}</dd></div>{selectedSkill?.compatibility ? <div><dt>Compatibility</dt><dd>{selectedSkill.compatibility}</dd></div> : null}{selectedSkill?.license ? <div><dt>License</dt><dd>{selectedSkill.license}</dd></div> : null}{allowedTools ? <div><dt>Allowed Tools</dt><dd>{allowedTools}</dd></div> : null}</dl>
-        {selectedSkill?.errors?.length ? <div className="skill-issues">{selectedSkill.errors.map((issue) => <div key={`${issue.path}-${issue.code}-${issue.message}`}><strong>{issue.code}</strong><span>{issue.message}</span></div>)}</div> : null}
-        {body ? <section className="skill-body-panel"><Markdown content={body} className="skill-markdown" /></section> : <EmptyState title="No instructions in this skill" />}
+        <header className="skill-hero">
+          <div className="skill-hero-main">
+            <span className="skill-kicker">{t("技能说明", "Agent Skill")}</span>
+            <h3>{title}</h3>
+            {description ? <p>{description}</p> : null}
+          </div>
+          {selectedSkill ? (
+            <div className="skill-hero-status">
+              <span className={`status-dot-chip ${selectedSkill.enabled ? "is-enabled" : "is-disabled"}`}>
+                {selectedSkill.enabled ? t("已启用", "Enabled") : t("已停用", "Disabled")}
+              </span>
+            </div>
+          ) : null}
+        </header>
+        <dl className="skill-detail-grid">
+          <div>
+            <dt>{t("文件", "File")}</dt>
+            <dd>{file.path}</dd>
+          </div>
+          <div>
+            <dt>{t("大小", "Size")}</dt>
+            <dd>{formatBytes(new Blob([file.content]).size)}</dd>
+          </div>
+          <div>
+            <dt>{t("更新时间", "Updated")}</dt>
+            <dd>{formatTimestamp(file.modified)}</dd>
+          </div>
+          {allowedTools ? (
+            <div>
+              <dt>{t("可用工具", "Allowed Tools")}</dt>
+              <dd>{allowedTools}</dd>
+            </div>
+          ) : null}
+        </dl>
+        {selectedSkill?.errors?.length ? (
+          <div className="skill-issues">
+            {selectedSkill.errors.map((issue) => (
+              <div key={`${issue.path}-${issue.code}-${issue.message}`}>
+                <strong>{issue.code}</strong>
+                <span>{issue.message}</span>
+              </div>
+            ))}
+          </div>
+        ) : null}
+        {body ? (
+          <section className="skill-body-panel">
+            <Markdown content={body} className="skill-markdown" />
+          </section>
+        ) : (
+          <EmptyState title={t("此技能暂无正文说明", "No instructions in this skill")} />
+        )}
       </article>
     );
   };
 
-  const renderPreview = (file: FileReadResult) => file.text && isSkillMarkdown(file.path)
-    ? renderSkillDocument(file)
-    : file.text && file.path.endsWith(".md")
-      ? <Markdown content={file.content} />
-      : file.text
-        ? <pre className="file-pre">{file.content}</pre>
-        : <EmptyState title="Binary file preview is unavailable" />;
+  const renderPreview = (file: FileReadResult) =>
+    file.text && isSkillMarkdown(file.path) ? (
+      renderSkillDocument(file)
+    ) : file.text && file.path.endsWith(".md") ? (
+      <Markdown content={file.content} />
+    ) : file.text ? (
+      <pre className="file-pre">{file.content}</pre>
+    ) : (
+      <EmptyState title={t("二进制文件暂不支持预览", "Binary file preview is unavailable")} />
+    );
 
   const renderSelected = () => {
     if (!selected) return renderOverview();
@@ -604,7 +775,13 @@ export function SkillsPage() {
     return (
       <>
         <nav className="skill-breadcrumb" aria-label="Skill file location">
-          <button type="button" disabled={isSkillHome || !selectedSkill} onClick={openSkillHome} title="Open Skill home">
+          <button type="button" onClick={() => void showSkillsOverview()}>
+            {t("全部技能", "All skills")}
+          </button>
+          <span>
+            <b>/</b>
+          </span>
+          <button type="button" disabled={isSkillHome || !selectedSkill} onClick={openSkillHome}>
             {selectedSkill?.name || pathParts[0]}
           </button>
           {pathParts.slice(1).map((part, index) => (
@@ -615,28 +792,269 @@ export function SkillsPage() {
           ))}
         </nav>
         <div className="content-heading">
-          <div><h3>{selected.name || selected.path}{dirty ? " •" : ""}</h3><span>{formatBytes(selected.size)} {formatTimestamp(selected.modified)}</span></div>
+          <div>
+            <h3>
+              {selected.name || selected.path}
+              {dirty ? " •" : ""}
+            </h3>
+            <span>
+              {formatBytes(selected.size)} {formatTimestamp(selected.modified)}
+            </span>
+          </div>
           <div className="toolbar-actions">
-            {selected.text ? <><Button type="button" variant={viewMode === "preview" ? "primary" : "ghost"} onClick={() => setViewMode("preview")}><Eye size={14} />Preview</Button><Button type="button" variant={viewMode === "edit" ? "primary" : "ghost"} onClick={() => setViewMode("edit")}><Edit3 size={14} />Edit</Button><Button type="button" disabled={!dirty || saving} onClick={() => void saveEditor()}><Save size={14} />{conflict ? "Save merged result" : saving ? "Saving..." : "Save"}</Button><IconButton type="button" disabled={!dirty || saving} onClick={discardEditor} title="Discard changes" aria-label="Discard changes"><RotateCcw size={15} /></IconButton></> : null}
+            {selected.text ? (
+              <>
+                <Button
+                  type="button"
+                  variant={viewMode === "preview" ? "primary" : "ghost"}
+                  onClick={() => setViewMode("preview")}
+                >
+                  <Eye size={14} />
+                  {t("预览", "Preview")}
+                </Button>
+                <Button
+                  type="button"
+                  variant={viewMode === "edit" ? "primary" : "ghost"}
+                  onClick={() => setViewMode("edit")}
+                >
+                  <Edit3 size={14} />
+                  {t("编辑源码", "Edit")}
+                </Button>
+                {dirty ? (
+                  <>
+                    <Button type="button" variant="primary" disabled={saving} onClick={() => void saveEditor()}>
+                      <Save size={14} />
+                      {conflict ? t("保存合并", "Save merged") : saving ? t("保存中…", "Saving...") : t("保存", "Save")}
+                    </Button>
+                    <IconButton
+                      type="button"
+                      disabled={saving}
+                      onClick={discardEditor}
+                      title={t("放弃修改", "Discard changes")}
+                    >
+                      <RotateCcw size={15} />
+                    </IconButton>
+                  </>
+                ) : null}
+              </>
+            ) : null}
             {isSkillHome && selectedSkill ? renderSkillStateAction(selectedSkill) : null}
           </div>
         </div>
-        {validationIssues.length ? <div className="skill-issues">{validationIssues.map((issue, index) => <div key={`${issue.code}-${index}`}><strong>{issue.code}{issue.line ? ` at ${issue.line}:${issue.column || 1}` : ""}</strong><span>{issue.message}</span></div>)}</div> : null}
-        {conflict ? <><div className="warning-strip">The left version is current on disk. Edit the right draft into the intended result, then save it against the latest revision.</div><ConflictEditor current={conflict.content} value={editorValue} path={selected.path} onChange={setEditorValue} onSave={() => void saveEditor()} /></> : viewMode === "edit" && selected.text ? <TextEditor value={editorValue} path={selected.path} onChange={setEditorValue} onSave={() => void saveEditor()} /> : renderPreview(previewFile)}
+        {validationIssues.length ? (
+          <div className="skill-issues">
+            {validationIssues.map((issue, index) => (
+              <div key={`${issue.code}-${index}`}>
+                <strong>
+                  {issue.code}
+                  {issue.line ? ` (${issue.line}:${issue.column || 1})` : ""}
+                </strong>
+                <span>{issue.message}</span>
+              </div>
+            ))}
+          </div>
+        ) : null}
+        {conflict ? (
+          <>
+            <div className="warning-strip">
+              {t("左侧为磁盘当前版本，请在右侧合并后保存。", "Left is on disk. Edit the right draft and save.")}
+            </div>
+            <ConflictEditor
+              current={conflict.content}
+              value={editorValue}
+              path={selected.path}
+              onChange={setEditorValue}
+              onSave={() => void saveEditor()}
+            />
+          </>
+        ) : viewMode === "edit" && selected.text ? (
+          <TextEditor value={editorValue} path={selected.path} onChange={setEditorValue} onSave={() => void saveEditor()} />
+        ) : (
+          renderPreview(previewFile)
+        )}
       </>
     );
   };
 
   return (
     <PageShell>
-      <PageToolbar title="Skills" subtitle={info?.root || "Agent skills"} actions={<><Button type="button" onClick={() => { if (!guardLocalDiscard()) return; clearSelectedFile(); updateSkillUrl("", "push"); setCreating(true); }}><Plus size={15} />New Skill</Button><SearchField placeholder="Search skills" value={query} onChange={(event) => setQuery(event.target.value)} onSubmit={() => void runSearch()} /><Button type="button" onClick={() => void runSearch()}><Search size={15} />Search</Button><IconButton type="button" onClick={() => { setQuery(""); setResults([]); setSearchActive(false); }} title="Clear search"><X size={16} /></IconButton><IconButton type="button" onClick={() => void refreshPage()} title="Refresh"><RefreshCw size={16} /></IconButton></>} />
+      <PageToolbar
+        title={t("技能扩展包", "Skills")}
+        subtitle={t("为智能体开关自定义技能与工作流说明。", "Enable or customize reusable agent skills.")}
+        backLabel={t("返回设置", "Settings")}
+        onBack={() => navigate("/agent")}
+        actions={
+          <>
+            <Button
+              type="button"
+              variant="primary"
+              onClick={async () => {
+                if (!(await guardLocalDiscard())) return;
+                clearSelectedFile();
+                updateSkillUrl("", "push");
+                setCreating(true);
+              }}
+            >
+              <Plus size={15} />
+              {t("新建技能", "New Skill")}
+            </Button>
+            <SearchField
+              placeholder={t("搜索技能内容…", "Search skills…")}
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              onSubmit={() => void runSearch()}
+              onClear={clearSearch}
+            />
+            <Button
+              type="button"
+              variant={explorerMode ? "secondary" : "ghost"}
+              onClick={() => setExplorerMode((v) => !v)}
+              title={t("切换文件树视图", "Toggle file explorer")}
+            >
+              <FolderTree size={14} />
+              {t("文件树", "Files")}
+            </Button>
+            <IconButton type="button" onClick={() => void refreshPage()} title={t("刷新", "Refresh")}>
+              <RefreshCw size={15} />
+            </IconButton>
+          </>
+        }
+      />
       {error ? <div className="error-strip">{error}</div> : null}
-      {notice ? <div className="success-strip">{notice}</div> : null}
-      <BrowserLayout sidebar={<><button type="button" className={classNames("skills-overview-link", !selected && !creating && "selected")} onClick={() => showSkillsOverview()}><LayoutList size={15} /><span>Skills Overview</span><b>{skills.length}</b></button>{searchActive ? (results.length ? <div className="space-y-2">{results.map((item) => <button key={item.path} type="button" className="search-result" onClick={() => void selectFile(item)}><strong>{item.path}</strong>{item.snippet ? <span>{item.snippet}</span> : null}</button>)}</div> : <EmptyState title="No matching files" />) : loading ? <EmptyState title="Loading..." /> : <FileTree nodes={tree} selectedPath={selected?.path} onSelect={selectFile} onDirectoryOpen={openSkillDirectory} renderActions={renderTreeActions} />}</>}>{creating ? renderCreateForm() : renderSelected()}</BrowserLayout>
 
-      <ConfirmDialog open={Boolean(entryDialog)} title={entryDialog?.mode === "move" ? "Rename or move entry" : `New ${entryDialog?.mode || "entry"}`} description={entryDialog?.mode === "move" ? "The destination must remain inside the same Skill package." : "Create the entry inside an existing Skill package."} confirmLabel={entrySaving ? "Saving..." : entryDialog?.mode === "move" ? "Move" : "Create"} confirmVariant="primary" confirmDisabled={entrySaving || !entryDialog?.name.trim() || !entryDialog?.parentPath.trim()} onCancel={() => { if (!entrySaving) setEntryDialog(null); }} onConfirm={() => void submitEntryDialog()}>{entryDialog ? <><label className="form-field"><span>Name</span><input value={entryDialog.name} autoFocus onChange={(event) => setEntryDialog({ ...entryDialog, name: event.target.value })} /></label><label className="form-field"><span>Parent path</span><input value={entryDialog.parentPath} onChange={(event) => setEntryDialog({ ...entryDialog, parentPath: event.target.value })} /></label></> : null}</ConfirmDialog>
+      {creating ? (
+        <div className="flex-1 overflow-y-auto">{renderCreateForm()}</div>
+      ) : !explorerMode && !selected && !searchActive ? (
+        <div className="skills-gallery-shell">
+          <div className="skills-gallery-inner">{renderOverview()}</div>
+        </div>
+      ) : (
+        <BrowserLayout
+          hasSelection={Boolean(selected)}
+          onBack={() => void showSkillsOverview()}
+          backLabel={t("返回技能列表", "Skills")}
+          sidebar={
+            <>
+              <button
+                type="button"
+                className={classNames("skills-overview-link", !selected && !creating && "selected")}
+                onClick={() => void showSkillsOverview()}
+              >
+                <LayoutList size={15} />
+                <span>{t("技能总览", "Skills Overview")}</span>
+                <b>{skills.length}</b>
+              </button>
+              {searchActive ? (
+                results.length ? (
+                  <div className="space-y-2">
+                    {results.map((item) => (
+                      <button key={item.path} type="button" className="search-result" onClick={() => void selectFile(item)}>
+                        <strong>{item.path}</strong>
+                        {item.snippet ? <span>{item.snippet}</span> : null}
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <EmptyState title={t("没有匹配的文件", "No matching files")} />
+                )
+              ) : loading ? (
+                <EmptyState title={t("读取中…", "Loading...")} />
+              ) : (
+                <FileTree
+                  nodes={tree}
+                  selectedPath={selected?.path}
+                  onSelect={selectFile}
+                  onDirectoryOpen={openSkillDirectory}
+                  renderActions={renderTreeActions}
+                />
+              )}
+            </>
+          }
+        >
+          {renderSelected()}
+        </BrowserLayout>
+      )}
 
-      <ConfirmDialog open={Boolean(deleteEntry)} title={`Delete ${deleteEntry?.name || "entry"}?`} description={<><p>This permanently deletes the selected {deleteEntry?.type === "dir" ? "directory and all of its contents" : "file"}.</p><code className="confirm-path">{deleteEntry?.path}</code></>} confirmLabel={entrySaving ? "Deleting..." : "Delete"} confirmDisabled={entrySaving} onCancel={() => { if (!entrySaving) setDeleteEntry(null); }} onConfirm={() => void submitDeleteEntry()} />
+      <ConfirmDialog
+        open={Boolean(deletingSkill)}
+        title={t(`确定删除技能「${deletingSkill?.name || ""}」？`, `Delete skill "${deletingSkill?.name || ""}"?`)}
+        description={t("删除后将移除该技能文件夹及其全部指令说明文件。", "This permanently removes the skill package and its files.")}
+        confirmLabel={t("确认删除", "Delete skill")}
+        cancelLabel={t("取消", "Cancel")}
+        onCancel={() => setDeletingSkill(null)}
+        onConfirm={() => void confirmDeleteSkill()}
+      />
+
+      <ConfirmDialog
+        open={Boolean(entryDialog)}
+        title={
+          entryDialog?.mode === "move"
+            ? t("重命名或移动条目", "Rename or move entry")
+            : t(entryDialog?.mode === "directory" ? "新建文件夹" : "新建文件", `New ${entryDialog?.mode || "entry"}`)
+        }
+        description={
+          entryDialog?.mode === "move"
+            ? t("目标路径需保持在同一个技能目录内。", "Destination must remain inside the same Skill package.")
+            : t("在当前技能包内新增文件或子目录。", "Create the entry inside an existing Skill package.")
+        }
+        confirmLabel={
+          entrySaving
+            ? t("处理中…", "Saving...")
+            : entryDialog?.mode === "move"
+              ? t("确认移动", "Move")
+              : t("确认创建", "Create")
+        }
+        cancelLabel={t("取消", "Cancel")}
+        confirmVariant="primary"
+        confirmDisabled={entrySaving || !entryDialog?.name.trim() || !entryDialog?.parentPath.trim()}
+        onCancel={() => {
+          if (!entrySaving) setEntryDialog(null);
+        }}
+        onConfirm={() => void submitEntryDialog()}
+      >
+        {entryDialog ? (
+          <>
+            <label className="form-field">
+              <span>{t("名称", "Name")}</span>
+              <input
+                value={entryDialog.name}
+                autoFocus
+                onChange={(event) => setEntryDialog({ ...entryDialog, name: event.target.value })}
+              />
+            </label>
+            <label className="form-field">
+              <span>{t("所在目录", "Parent path")}</span>
+              <input
+                value={entryDialog.parentPath}
+                onChange={(event) => setEntryDialog({ ...entryDialog, parentPath: event.target.value })}
+              />
+            </label>
+          </>
+        ) : null}
+      </ConfirmDialog>
+
+      <ConfirmDialog
+        open={Boolean(deleteEntry)}
+        title={t(`删除「${deleteEntry?.name || ""}」？`, `Delete ${deleteEntry?.name || "entry"}?`)}
+        description={
+          <>
+            <p>
+              {t(
+                deleteEntry?.type === "dir" ? "将永久删除该文件夹及其包含的全部内容。" : "将永久删除选中的文件。",
+                `This permanently deletes the selected ${deleteEntry?.type === "dir" ? "directory and all of its contents" : "file"}.`,
+              )}
+            </p>
+            <code className="confirm-path">{deleteEntry?.path}</code>
+          </>
+        }
+        confirmLabel={entrySaving ? t("删除中…", "Deleting...") : t("确认删除", "Delete")}
+        cancelLabel={t("取消", "Cancel")}
+        confirmDisabled={entrySaving}
+        onCancel={() => {
+          if (!entrySaving) setDeleteEntry(null);
+        }}
+        onConfirm={() => void submitDeleteEntry()}
+      />
     </PageShell>
   );
 }
