@@ -182,6 +182,25 @@ class AgentEditSetupHelperTests(unittest.TestCase):
 
 
 class AgentEditSetupRouteTests(unittest.TestCase):
+    def test_config_view_masks_keys_and_shared_write_endpoint_preserves_them(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            agent_dir = _write_agent(root)
+            client = TestClient(WebClientServer(
+                host="127.0.0.1", port=1416, api_url="http://127.0.0.1:8010",
+                config_dir=str(agent_dir), registry_root=root,
+            ).app)
+            viewed = client.get("/api/agent/config")
+            self.assertEqual(viewed.status_code, 200)
+            self.assertNotIn("openai-key", viewed.json()["config"])
+            data = yaml.safe_load(viewed.json()["config"])
+            data["provider"]["model"] = "new-model"
+            updated = client.put("/api/agent/config", json={"config": yaml.safe_dump(data)})
+            self.assertEqual(updated.status_code, 200)
+            self.assertEqual(load_config(agent_dir)["provider"]["api_key"], "openai-key")
+            self.assertEqual(load_config(agent_dir)["provider"]["model"], "new-model")
+            self.assertNotIn("openai-key", updated.json()["config"])
+
     def test_web_routes_expose_schema_and_apply(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
