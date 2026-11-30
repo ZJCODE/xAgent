@@ -1,98 +1,26 @@
 import { Play, RefreshCw, Square } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { type ReactNode } from "react";
+import { useAgentRuntime, type RuntimeAction } from "../context/AgentRuntimeContext";
 import { useAgentSession } from "../context/AgentSessionContext";
 import { agentDisplayName, useLocale } from "../context/LocaleContext";
 import { useNavigation } from "../context/NavigationContext";
 import { useToast } from "../context/ToastContext";
-import { getRuntime, restartRuntime, startRuntime, stopRuntime } from "../lib/api";
-import type { AgentRuntimeStatus } from "../types";
 import { Button, Panel, StatusBadge } from "./ui";
 
-type RuntimeAction = "start" | "stop" | "restart";
-
-export function AgentRuntimeOverview({
-  restartRequired,
-  settingsNotice,
-  onSettingsApplied,
-  children,
-}: {
-  restartRequired: boolean;
-  settingsNotice?: string;
-  children?: ReactNode;
-  onSettingsApplied: () => void;
-}) {
-  const { agents, selectedAgent, refresh: refreshAgents } = useAgentSession();
+export function AgentRuntimeOverview({ children }: { children?: ReactNode }) {
+  const { agents, selectedAgent } = useAgentSession();
   const { t } = useLocale();
   const { navigate } = useNavigation();
   const toast = useToast();
-  const [runtime, setRuntime] = useState<AgentRuntimeStatus | null>(null);
-  const [error, setError] = useState("");
-  const [pending, setPending] = useState<RuntimeAction | null>(null);
-  const mounted = useRef(false);
-  const loadSequence = useRef(0);
-  const actionPending = useRef(false);
-
+  const { runtime, error, pending, refresh, runAction } = useAgentRuntime();
   const currentAgent = agents.find((a) => a.name === selectedAgent);
   const displayName = agentDisplayName(currentAgent) || selectedAgent;
-
-  const load = useCallback(async (silent = false) => {
-    const sequence = ++loadSequence.current;
-    try {
-      const result = await getRuntime();
-      if (mounted.current && sequence === loadSequence.current) {
-        setRuntime(result);
-        setError("");
-      }
-    } catch (err) {
-      if (!silent && mounted.current && sequence === loadSequence.current) {
-        setError(err instanceof Error ? err.message : String(err));
-      }
-    }
-  }, []);
-
-  useEffect(() => {
-    mounted.current = true;
-    void load();
-    const interval = window.setInterval(() => {
-      if (!actionPending.current) void load(true);
-    }, 5000);
-    return () => {
-      mounted.current = false;
-      loadSequence.current += 1;
-      window.clearInterval(interval);
-    };
-  }, [load]);
-
-  useEffect(() => {
-    if (restartRequired) void load(true);
-  }, [restartRequired, load]);
-
-  const runAction = async (action: RuntimeAction) => {
-    if (actionPending.current) return;
-    actionPending.current = true;
-    loadSequence.current += 1;
-    setPending(action);
-    setError("");
-    try {
-      const result = await (action === "start" ? startRuntime() : action === "stop" ? stopRuntime() : restartRuntime());
-      if (!mounted.current) return;
-      setRuntime(result);
-      if (action === "restart" || action === "start") onSettingsApplied();
-      const baseMsg =
-        action === "stop"
-          ? t("智能体已进入休息状态", "Agent paused")
-          : action === "restart"
-            ? t("智能体已重新启动", "Agent restarted")
-            : t("智能体已唤醒", "Agent awake");
-      toast.success([baseMsg, ...(result.restart_warnings || [])].join(" "));
-      await load(true);
-      if (mounted.current) await refreshAgents();
-    } catch (err) {
-      if (mounted.current) setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      actionPending.current = false;
-      if (mounted.current) setPending(null);
-    }
+  const act = async (action: RuntimeAction) => {
+    const result = await runAction(action);
+    if (!result) return;
+    const message = action === "stop" ? t("智能体已进入休息状态", "Agent paused")
+      : action === "restart" ? t("智能体已重新启动", "Agent restarted") : t("智能体已唤醒", "Agent awake");
+    toast.success([message, ...(result.restart_warnings || [])].join(" "));
   };
 
   const running = Boolean(runtime?.runtime_running);
@@ -141,18 +69,18 @@ export function AgentRuntimeOverview({
 
       <div className="runtime-controls">
         {running ? (
-          <Button type="button" variant="secondary" disabled={busy} onClick={() => void runAction("stop")}>
+          <Button type="button" variant="secondary" disabled={busy} onClick={() => void act("stop")}>
             <Square size={13} />
             {pending === "stop" ? t("正在暂停…", "Pausing…") : t("暂停休息", "Pause Agent")}
           </Button>
         ) : (
-          <Button type="button" variant="primary" disabled={!runtime || busy} onClick={() => void runAction("start")}>
+          <Button type="button" variant="primary" disabled={!runtime || busy} onClick={() => void act("start")}>
             <Play size={13} />
             {pending === "start" ? t("正在唤醒…", "Waking…") : t("唤醒智能体", "Wake Agent")}
           </Button>
         )}
         {running ? (
-          <Button type="button" variant="ghost" disabled={busy} onClick={() => void runAction("restart")}>
+          <Button type="button" variant="ghost" disabled={busy} onClick={() => void act("restart")}>
             <RefreshCw size={14} />
             {pending === "restart" ? t("重启中…", "Restarting…") : t("重启以应用新设置", "Restart")}
           </Button>
@@ -162,19 +90,13 @@ export function AgentRuntimeOverview({
       {error ? (
         <div className="error-strip" role="alert">
           {error}{" "}
-          <Button type="button" variant="ghost" onClick={() => void load()}>
+          <Button type="button" variant="ghost" onClick={() => void refresh()}>
             {t("重试", "Retry")}
           </Button>
         </div>
       ) : null}
 
-      {settingsNotice ? (
-        <div className="success-strip" role="status">
-          {settingsNotice}
-        </div>
-      ) : null}
-
-      {runtime?.needs_restart || restartRequired ? (
+      {runtime?.needs_restart ? (
         <div className="warning-strip">
           {running
             ? t("设置已保存，点击上方「重启」后对新对话生效。", "Settings saved. Restart the Agent to apply them.")

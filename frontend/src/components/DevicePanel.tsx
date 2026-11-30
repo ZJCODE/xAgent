@@ -1,5 +1,6 @@
 import { BookOpen, Copy, Mic, Play, Plus, Plug, RefreshCw, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useAgentRuntime } from "../context/AgentRuntimeContext";
 import { useAgentSession } from "../context/AgentSessionContext";
 import { useLocale } from "../context/LocaleContext";
 import { useToast } from "../context/ToastContext";
@@ -11,7 +12,6 @@ import {
   disableReusableDevicePairing,
   getDevices,
   removeDevice,
-  startRuntime,
 } from "../lib/api";
 import type { DeviceInfo, DevicePairing, DeviceStatus } from "../types";
 import { Button, IconButton, Panel, PanelHeader, StatusBadge } from "./ui";
@@ -33,9 +33,10 @@ export function DevicePanel({
   onApiUrlChange,
   registerRefresh,
 }: DevicePanelProps = {}) {
-  const { agents, selectedAgent, refresh: refreshAgents } = useAgentSession();
+  const { agents, selectedAgent } = useAgentSession();
   const { t } = useLocale();
   const toast = useToast();
+  const { runAction, refresh: refreshRuntime } = useAgentRuntime();
   const [helpOpen, setHelpOpen] = useState(false);
   const [status, setStatus] = useState<DeviceStatus | null>(null);
   const [pairing, setPairing] = useState<DevicePairing | null>(null);
@@ -162,8 +163,7 @@ export function DevicePanel({
                   disabled={busy}
                   onClick={() =>
                     void act(async () => {
-                      await startRuntime();
-                      await refreshAgents();
+                      if (!(await runAction("start"))) throw new Error(t("唤醒失败，请重试。", "Unable to wake the Agent. Please retry."));
                       await load();
                       toast.success(t("智能体已唤醒", "Agent awake"));
                     })
@@ -186,6 +186,7 @@ export function DevicePanel({
                   onClick={() =>
                     void act(async () => {
                       await connectChannel("api");
+                      await refreshRuntime();
                       await load();
                       toast.success(t("本地服务已连接", "Service connected"));
                     })

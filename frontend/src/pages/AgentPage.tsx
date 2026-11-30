@@ -16,6 +16,7 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useAgentRuntime } from "../context/AgentRuntimeContext";
 import { AgentRuntimeOverview } from "../components/AgentRuntimeOverview";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { FeatureSetupModal } from "../components/FeatureSetupModal";
@@ -32,7 +33,6 @@ import {
   getAgentIdentity,
   getAgentInfo,
   getAgentVoiceSettings,
-  getChannels,
   getDevices,
   getRuntimeLogs,
   getSkillsInfo,
@@ -94,6 +94,7 @@ export function AgentPage() {
   const { t, trBackend } = useLocale();
   const { navigate, debugControlsEnabled, setDebugControlsEnabled, openApiHelp } = useNavigation();
   const toast = useToast();
+  const { data: runtimeData, refresh: refreshRuntime } = useAgentRuntime();
   const { setDirty, confirmDiscard } = useUnsavedChanges();
 
   const currentAgent = agents.find((agent) => agent.name === selectedAgent);
@@ -107,7 +108,10 @@ export function AgentPage() {
   const [error, setError] = useState("");
 
   // Connections summary
-  const [weixinSummary, setWeixinSummary] = useState<string>("");
+  const weixin = runtimeData?.channels.find((channel) => channel.id === "weixin");
+  const weixinSummary = !weixin ? t("点击管理连接", "Manage connections")
+    : ["running", "connected"].includes(weixin.status) ? t("微信已连接", "Weixin connected")
+      : weixin.configured ? t("微信已配置 · 待连接", "Weixin configured") : t("扫码绑定微信账号", "Scan QR to connect Weixin");
   const [devicesSummary, setDevicesSummary] = useState<string>("");
   const [skillsSummary, setSkillsSummary] = useState<string>("");
 
@@ -132,7 +136,6 @@ export function AgentPage() {
   // Feature setup & voice modals
   const [setupSchema, setSetupSchema] = useState<AgentEditSetupSchema | null>(null);
   const [setupFeature, setSetupFeature] = useState<AgentEditSetupFeatureId | null>(null);
-  const [restartRequired, setRestartRequired] = useState(false);
   const [voiceSettingsOpen, setVoiceSettingsOpen] = useState(false);
   const [voiceConfigured, setVoiceConfigured] = useState<boolean | null>(null);
 
@@ -150,16 +153,6 @@ export function AgentPage() {
   }, [dirtyAny, setDirty]);
 
   const loadSummaries = useCallback(async () => {
-    void getChannels()
-      .then((res) => {
-        const wx = res.channels.find((c) => c.id === "weixin");
-        if (!wx) setWeixinSummary(t("点击管理连接", "Manage connections"));
-        else if (wx.status === "running" || wx.status === "connected") setWeixinSummary(t("微信已连接", "Weixin connected"));
-        else if (wx.configured) setWeixinSummary(t("微信已配置 · 待连接", "Weixin configured"));
-        else setWeixinSummary(t("扫码绑定微信账号", "Scan QR to connect Weixin"));
-      })
-      .catch(() => setWeixinSummary(t("管理微信与通道连接", "Manage Weixin & channels")));
-
     void getDevices()
       .then((res) => {
         const total = res.devices.length;
@@ -276,7 +269,6 @@ export function AgentPage() {
   useEffect(() => {
     setVoiceSettingsOpen(window.location.hash === "#voice");
     setVoiceConfigured(null);
-    setRestartRequired(false);
     setEditingPersona(false);
     setConfigModalOpen(false);
     setConfigData(null);
@@ -300,7 +292,7 @@ export function AgentPage() {
       setEditorValue(updated.identity);
       setEditingPersona(false);
       toast.success(t("性格与身份已保存", "Personality saved"));
-      setRestartRequired(true);
+      await refreshRuntime();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -322,7 +314,7 @@ export function AgentPage() {
       setConfigEditorValue(updated.config);
       setConfigModalOpen(false);
       toast.success(t("底层配置文件已保存", "Configuration saved"));
-      setRestartRequired(true);
+      await refreshRuntime();
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -337,7 +329,7 @@ export function AgentPage() {
       toast.info(t("未修改任何配置项", "No changes made"));
       return;
     }
-    setRestartRequired((previous) => previous || result.restart_required);
+    await refreshRuntime();
     toast.success(t("设置已保存", "Settings saved"));
     await load();
     if (configData) await loadConfig();
@@ -389,14 +381,7 @@ export function AgentPage() {
       <div className="agent-scroll-body">
         <div className="agent-grid">
           {/* Section 1: Live Status & Brain Capabilities */}
-          <AgentRuntimeOverview
-            key={selectedAgent}
-            restartRequired={restartRequired}
-            onSettingsApplied={() => {
-              setRestartRequired(false);
-              void getAgentInfo().then(setInfo).catch(() => {});
-            }}
-          >
+          <AgentRuntimeOverview>
             <div className="mt-5 pt-5 border-t border-[var(--border)]">
               <h4 className="settings-section-title">{t("大脑与感官", "Brain & Senses")}</h4>
               <p className="settings-section-subtitle">
@@ -844,7 +829,7 @@ export function AgentPage() {
                 ? t("语音设置已是最新", "Voice settings are up to date")
                 : t("语音设置已保存", "Voice settings saved"),
             );
-            setRestartRequired((previous) => previous || result.restart_required);
+            void refreshRuntime();
             void loadSetupSchema();
             void refreshAgents();
             if (configData && !dirtyConfig) void loadConfig();

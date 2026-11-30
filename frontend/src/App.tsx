@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AgentSessionProvider, useAgentSession } from "./context/AgentSessionContext";
+import { AgentRuntimeProvider } from "./context/AgentRuntimeContext";
 import { ChatProvider } from "./context/ChatContext";
 import { ConnectivityProvider } from "./context/ConnectivityContext";
 import { LocaleProvider } from "./context/LocaleContext";
@@ -157,24 +158,26 @@ function RoutedApp() {
 
   return (
     <NavigationContext.Provider value={navContext}>
-      <ChatProvider key={selectedAgent || "none"} activeAgent={selectedAgent}>
-        <AppLayout route={route} onNavigate={navigate} agentKey={selectedAgent || "none"}>
-          {page}
-        </AppLayout>
-        <HelpDialog
-          open={helpOpen === "api"}
-          currentAgent={currentAgent?.name || ""}
-          directApiUrl={currentAgent?.api_url || ""}
-          onOpenDeviceHelp={() => setHelpOpen("device")}
-          onClose={() => setHelpOpen(null)}
-        />
-        <DeviceConnectionHelp
-          open={helpOpen === "device"}
-          currentAgent={currentAgent?.name || ""}
-          apiUrl={currentAgent?.api_url || ""}
-          onClose={() => setHelpOpen(null)}
-        />
-      </ChatProvider>
+      <AgentRuntimeProvider key={selectedAgent || "none"}>
+        <ChatProvider activeAgent={selectedAgent}>
+          <AppLayout route={route} onNavigate={navigate} agentKey={selectedAgent || "none"}>
+            {page}
+          </AppLayout>
+          <HelpDialog
+            open={helpOpen === "api"}
+            currentAgent={currentAgent?.name || ""}
+            directApiUrl={currentAgent?.api_url || ""}
+            onOpenDeviceHelp={() => setHelpOpen("device")}
+            onClose={() => setHelpOpen(null)}
+          />
+          <DeviceConnectionHelp
+            open={helpOpen === "device"}
+            currentAgent={currentAgent?.name || ""}
+            apiUrl={currentAgent?.api_url || ""}
+            onClose={() => setHelpOpen(null)}
+          />
+        </ChatProvider>
+      </AgentRuntimeProvider>
     </NavigationContext.Provider>
   );
 }

@@ -140,10 +140,6 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   return data as T;
 }
 
-export async function getHealth(): Promise<{ status: string; service: string }> {
-  return requestJson("/health", { signal: AbortSignal.timeout(5000) });
-}
-
 export async function stopChat(turnId: string): Promise<{ stopped: boolean }> {
   return requestJson("/chat/stop", {
     method: "POST", headers: { "Content-Type": "application/json" },
@@ -151,8 +147,8 @@ export async function stopChat(turnId: string): Promise<{ stopped: boolean }> {
   });
 }
 
-export async function getWebHealth(): Promise<{ status: string; web: boolean; api_reachable: boolean }> {
-  return requestJson("/api/health", { signal: AbortSignal.timeout(5000) });
+export async function getWebHealth(): Promise<{ web: boolean; pid: number }> {
+  return requestJson("/api/ready", { signal: AbortSignal.timeout(5000) });
 }
 
 export async function getAgents(): Promise<AgentsResponse> {
@@ -433,8 +429,8 @@ export async function deleteTask(taskId: string): Promise<{ status: string; dele
   return requestJson(`/api/tasks/delete?task_id=${encodeURIComponent(taskId)}`, { method: "DELETE" });
 }
 
-export async function getChannels(): Promise<ChannelsResponse> {
-  return requestJson("/api/channels");
+export async function getChannels(signal?: AbortSignal): Promise<ChannelsResponse> {
+  return requestJson("/api/channels", { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(5000)]) : AbortSignal.timeout(5000) });
 }
 
 export async function connectChannel(channel: ChannelId): Promise<ChannelActionResponse> {

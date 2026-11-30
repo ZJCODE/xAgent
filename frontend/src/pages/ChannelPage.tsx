@@ -1,13 +1,14 @@
 import { ArrowUpRight, Globe2, MessageCircle, Play, RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
+import { useAgentRuntime } from "../context/AgentRuntimeContext";
 import { ChannelSetupWizard } from "../components/ChannelSetupWizard";
 import { Button, IconButton, PageShell, PageToolbar } from "../components/ui";
 import { useAgentSession } from "../context/AgentSessionContext";
 import { useLocale } from "../context/LocaleContext";
 import { useNavigation } from "../context/NavigationContext";
 import { useToast } from "../context/ToastContext";
-import { connectChannel, disconnectChannel, getChannels, restartRuntime, startRuntime } from "../lib/api";
-import type { ChannelId, ChannelStatus, ChannelsResponse } from "../types";
+import { connectChannel, disconnectChannel } from "../lib/api";
+import type { ChannelId, ChannelStatus } from "../types";
 
 type ConnectionAction = "connect" | "disconnect";
 type RuntimeAction = "start" | "restart";
@@ -105,9 +106,8 @@ export function ChannelPage() {
   const { t } = useLocale();
   const { navigate } = useNavigation();
   const toast = useToast();
-  const [data, setData] = useState<ChannelsResponse | null>(null);
+  const { data, runtime, error: runtimeError, pending, refresh: load, runAction: runtimeAction } = useAgentRuntime();
   const [error, setError] = useState("");
-  const [pending, setPending] = useState<RuntimeAction | null>(null);
   const [connectionPending, setConnectionPending] = useState<Partial<Record<ChannelId, ConnectionAction>>>({});
   const currentAgent = useRef(selectedAgent);
   const sessionEpoch = useRef(0);
@@ -115,72 +115,17 @@ export function ChannelPage() {
     currentAgent.current = selectedAgent;
     sessionEpoch.current += 1;
   }
-  const loadSequence = useRef(0);
   const [setupChannelId, setSetupChannelId] = useState<"weixin" | null>(null);
-
-  const load = useCallback(async (silent = false) => {
-    const agent = currentAgent.current;
-    const epoch = sessionEpoch.current;
-    const sequence = ++loadSequence.current;
-    if (!silent) setError("");
-    try {
-      const result = await getChannels();
-      if (agent === currentAgent.current && epoch === sessionEpoch.current && sequence === loadSequence.current) {
-        setData(result);
-      }
-    } catch (err) {
-      if (!silent && agent === currentAgent.current && epoch === sessionEpoch.current && sequence === loadSequence.current) {
-        setError(err instanceof Error ? err.message : String(err));
-      }
-    }
-  }, []);
-
-  useEffect(() => {
-    setData(null);
-    setError("");
-    setPending(null);
-    setConnectionPending({});
-    setSetupChannelId(null);
-    void load();
-    const interval = window.setInterval(() => void load(true), 5000);
-    return () => {
-      window.clearInterval(interval);
-      loadSequence.current += 1;
-      sessionEpoch.current += 1;
-    };
-  }, [load, selectedAgent]);
-
   const runAction = async (action: RuntimeAction) => {
-    const agent = currentAgent.current;
-    const epoch = sessionEpoch.current;
-    loadSequence.current += 1;
-    setPending(action);
-    setError("");
-    try {
-      let restartWarnings: string[] = [];
-      if (action === "start") await startRuntime();
-      if (action === "restart") restartWarnings = (await restartRuntime()).restart_warnings ?? [];
-      if (agent !== currentAgent.current || epoch !== sessionEpoch.current) return;
-      await load();
-      await refreshAgents();
-      const message =
-        action === "restart"
-          ? t("智能体已重启，正在恢复通道连接。", "Agent restarted.")
-          : t("智能体已唤醒。", "Agent started.");
-      toast.success([message, ...restartWarnings].join(" "));
-    } catch (err) {
-      if (agent === currentAgent.current && epoch === sessionEpoch.current) {
-        setError(err instanceof Error ? err.message : String(err));
-      }
-    } finally {
-      if (agent === currentAgent.current && epoch === sessionEpoch.current) setPending(null);
-    }
+    const result = await runtimeAction(action);
+    if (!result) return;
+    toast.success([action === "restart" ? t("智能体已重启。", "Agent restarted.") : t("智能体已唤醒。", "Agent started."),
+      ...(result.restart_warnings || [])].join(" "));
   };
 
   const runConnection = async (channel: ChannelId, action: ConnectionAction) => {
     const agent = currentAgent.current;
     const epoch = sessionEpoch.current;
-    loadSequence.current += 1;
     setConnectionPending((previous) => ({ ...previous, [channel]: action }));
     setError("");
     try {
@@ -191,7 +136,7 @@ export function ChannelPage() {
     } catch (err) {
       if (agent === currentAgent.current && epoch === sessionEpoch.current) {
         setError(err instanceof Error ? err.message : String(err));
-        await load(true);
+        await load();
       }
     } finally {
       if (agent === currentAgent.current && epoch === sessionEpoch.current) {
@@ -204,7 +149,6 @@ export function ChannelPage() {
     }
   };
 
-  const runtime = data?.runtime;
   const running = Boolean(runtime?.runtime_running);
   const state = runtime?.status || "stopped";
   const transitioning = state === "starting" || state === "stopping";
@@ -225,9 +169,9 @@ export function ChannelPage() {
         }
       />
       <div className="channels-content">
-        {error ? (
+        {error || runtimeError ? (
           <div className="error-strip mb-4" role="alert">
-            {error}
+            {error || runtimeError}
           </div>
         ) : null}
 

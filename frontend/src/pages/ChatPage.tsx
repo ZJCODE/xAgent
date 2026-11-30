@@ -31,8 +31,7 @@ import { useAgentSession } from "../context/AgentSessionContext";
 import { DEFAULT_WEB_USER_ID, useChat } from "../context/ChatContext";
 import { agentDisplayName, useLocale } from "../context/LocaleContext";
 import { useNavigation } from "../context/NavigationContext";
-import { useApiChannel } from "../lib/useApiChannel";
-import { useApiHealth } from "../lib/useApiHealth";
+import { useAgentRuntime } from "../context/AgentRuntimeContext";
 import { classNames, formatBytes } from "../lib/format";
 import type { AgentRuntimeStatus, AttachmentAsset, ChatPanelState } from "../types";
 
@@ -320,7 +319,7 @@ function ChatPanel({
     useChat();
   const { t } = useLocale();
   const { navigate, debugControlsEnabled } = useNavigation();
-  const health = useApiHealth();
+  const { runtime: agentRuntime } = useAgentRuntime();
   const [messageText, setMessageText] = useState("");
   const [observeText, setObserveText] = useState("");
   const [observeOpen, setObserveOpen] = useState(false);
@@ -431,7 +430,7 @@ function ChatPanel({
               <UserRound size={13} />
               <span>{panel.settings.userId}</span>
             </StatusBadge>
-          ) : health === "degraded" ? (
+          ) : agentRuntime?.status === "degraded" ? (
             <StatusBadge tone="info">{t("智能体状态需关注", "Needs attention")}</StatusBadge>
           ) : null}
         </div>
@@ -712,7 +711,9 @@ export function ChatPage() {
   const { agents, selectedAgent, loading: agentsLoading } = useAgentSession();
   const { navigate } = useNavigation();
   const { panel } = useChat();
-  const { runtime, loading: channelLoading, starting, error, start, refresh } = useApiChannel();
+  const { runtime, loading: channelLoading, pending, error, runAction, refresh } = useAgentRuntime();
+  const starting = pending === "start";
+  const start = () => runAction("start");
 
   const currentAgent = agents.find((a) => a.name === selectedAgent) || agents[0];
   const agentLabel = agentDisplayName(currentAgent) || "xAgent";
