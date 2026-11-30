@@ -1804,6 +1804,7 @@ input::placeholder {
 }
 
 .composer-textarea {
+  scrollbar-width: none;
   width: 100%;
   min-height: 26px;
   max-height: 168px;
@@ -1814,6 +1815,10 @@ input::placeholder {
   padding: 2px 2px;
   font-size: 14.5px;
   line-height: 1.55;
+}
+
+.composer-textarea::-webkit-scrollbar {
+  display: none;
 }
 
 .composer-textarea:disabled {
@@ -2439,8 +2444,28 @@ input::placeholder {
   background: transparent;
 }
 
-.agent-setting-row-danger .agent-setting-label {
+.agent-delete-button {
+  width: 100%;
+  min-height: 60px;
+  justify-content: space-between;
+  padding: 20px 26px;
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  background: var(--bg-surface);
   color: var(--danger);
+  text-align: left;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.02);
+}
+
+.agent-delete-button:hover:not(:disabled) {
+  background: var(--bg-surface-subtle);
+  color: var(--danger);
+}
+
+.agent-delete-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
 }
 
 /* Deep Layer: Developer Disclosure & Modals */
@@ -2537,7 +2562,7 @@ input::placeholder {
   font-weight: 500;
 }
 
-.config-modal-viewer {
+.config-modal-editor {
   width: 100%;
   min-height: min(54dvh, 420px);
   resize: vertical;
@@ -4171,7 +4196,8 @@ input::placeholder {
     padding: 16px;
   }
 
-  .advanced-disclosure-summary {
+  .advanced-disclosure-summary,
+  .agent-delete-button {
     padding: 16px;
   }
 

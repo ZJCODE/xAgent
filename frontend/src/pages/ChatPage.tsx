@@ -3,7 +3,6 @@ import {
   Eye,
   FileIcon,
   History,
-  Mic,
   Paperclip,
   Play,
   RefreshCw,
@@ -655,17 +654,6 @@ function ChatPanel({
               </div>
 
               <div className="composer-right-tools">
-                {!panel.sending && !messageText.trim() && !panel.pendingAttachments.length ? (
-                  <IconButton
-                    type="button"
-                    onClick={() => navigate("/voice")}
-                    title={t("切换到实时语音通话", "Switch to live voice")}
-                    aria-label={t("实时语音通话", "Live voice")}
-                  >
-                    <Mic size={17} />
-                  </IconButton>
-                ) : null}
-
                 {panel.sending ? (
                   <button
                     type="button"

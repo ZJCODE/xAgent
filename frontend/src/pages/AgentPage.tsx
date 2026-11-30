@@ -37,6 +37,7 @@ import {
   getDevices,
   getRuntimeLogs,
   getSkillsInfo,
+  updateAgentConfig,
   updateAgentIdentity,
 } from "../lib/api";
 import { copyText } from "../lib/clipboard";
@@ -127,6 +128,9 @@ export function AgentPage() {
   const [configLoading, setConfigLoading] = useState(false);
   const [configData, setConfigData] = useState<AgentConfig | null>(null);
   const [configError, setConfigError] = useState("");
+  const [configEditorValue, setConfigEditorValue] = useState("");
+  const [configSaving, setConfigSaving] = useState(false);
+  const configSavePending = useRef(false);
 
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState("");
@@ -140,12 +144,14 @@ export function AgentPage() {
   const [voiceConfigured, setVoiceConfigured] = useState<boolean | null>(null);
 
   const dirty = useMemo(() => editorValue !== (identity?.identity || ""), [editorValue, identity]);
+  const dirtyConfig = Boolean(configModalOpen && configData && configEditorValue !== configData.config);
+  const dirtyAny = dirty || dirtyConfig;
   const editable = Boolean(info?.identity_editable);
 
   useEffect(() => {
-    setDirty(dirty);
+    setDirty(dirtyAny);
     return () => setDirty(false);
-  }, [dirty, setDirty]);
+  }, [dirtyAny, setDirty]);
 
   const loadSummaries = useCallback(async () => {
     void getDevices()
@@ -198,6 +204,7 @@ export function AgentPage() {
     try {
       const data = await getAgentConfig();
       setConfigData(data);
+      setConfigEditorValue(data.config);
     } catch (err) {
       setConfigError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -237,15 +244,29 @@ export function AgentPage() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [logsModalOpen]);
 
+  const requestCloseConfigModal = useCallback(async () => {
+    if (configSavePending.current) return;
+    if (dirtyConfig && !(await confirmDiscard())) return;
+    setConfigEditorValue(configData?.config || "");
+    setConfigError("");
+    setConfigModalOpen(false);
+  }, [configData, dirtyConfig, confirmDiscard]);
+
+  useEffect(() => {
+    if (configModalOpen) void loadConfig();
+  }, [configModalOpen, loadConfig]);
+
   useEffect(() => {
     if (!configModalOpen) return;
-    void loadConfig();
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setConfigModalOpen(false);
+      if (event.key === "Escape") {
+        event.preventDefault();
+        void requestCloseConfigModal();
+      }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [configModalOpen, loadConfig]);
+  }, [configModalOpen, requestCloseConfigModal]);
 
   useEffect(() => {
     setVoiceSettingsOpen(window.location.hash === "#voice");
@@ -254,6 +275,7 @@ export function AgentPage() {
     setConfigModalOpen(false);
     setConfigData(null);
     setConfigError("");
+    setConfigEditorValue("");
     setLogsModalOpen(false);
     setLogs("");
     void load();
@@ -281,6 +303,34 @@ export function AgentPage() {
     }
   };
 
+  const saveConfig = async () => {
+    if (!dirtyConfig || configLoading || configSavePending.current) return;
+    if (!configEditorValue.trim()) {
+      setConfigError(t("配置文件内容不能为空", "Config cannot be empty"));
+      return;
+    }
+    configSavePending.current = true;
+    setConfigSaving(true);
+    setConfigError("");
+    try {
+      const updated = await updateAgentConfig(configEditorValue);
+      setConfigData(updated);
+      setConfigEditorValue(updated.config);
+      setConfigModalOpen(false);
+      toast.success(t("配置已保存，重启智能体后生效。", "Configuration saved. Restart the Agent to apply it."));
+      await refreshRuntime();
+      await refreshAgents();
+      await loadSetupSchema();
+      void loadSummaries();
+      void getAgentInfo().then(setInfo).catch(() => {});
+    } catch (err) {
+      setConfigError(err instanceof Error ? err.message : String(err));
+    } finally {
+      configSavePending.current = false;
+      setConfigSaving(false);
+    }
+  };
+
   const onSetupSaved = async (result: AgentEditSetupResponse) => {
     setSetupFeature(null);
     if (!result.changed) {
@@ -290,7 +340,7 @@ export function AgentPage() {
     await refreshRuntime();
     toast.success(t("设置已保存", "Settings saved"));
     await load();
-    if (configData) await loadConfig();
+    if (configData && !dirtyConfig) await loadConfig();
   };
 
   const runDeleteAgent = async () => {
@@ -466,34 +516,7 @@ export function AgentPage() {
             </div>
           </section>
 
-          {/* Section 4: Agent lifecycle */}
-          <section className="settings-card">
-            <h3 className="settings-section-title">{t("数据管理", "Data Management")}</h3>
-            <p className="settings-section-subtitle">
-              {t("删除当前智能体及其本地数据。", "Delete this Agent and its local data.")}
-            </p>
-            <div className="agent-setting-list">
-              <button
-                type="button"
-                className="agent-setting-row agent-setting-row-danger"
-                disabled={!selectedAgent}
-                onClick={() => setDeleteOpen(true)}
-              >
-                <span className="agent-setting-label">
-                  <Trash2 size={16} />
-                  {t("删除此智能体", "Delete Agent")}
-                </span>
-                <span className="agent-setting-copy">
-                  <span className="agent-setting-value">
-                    {t(`永久移除「${displayName}」及其本地数据`, `Permanently remove "${displayName}" and its local data`)}
-                  </span>
-                </span>
-                <ChevronRight size={16} className="agent-setting-chevron" aria-hidden="true" />
-              </button>
-            </div>
-          </section>
-
-          {/* Section 5: Developer Options (Collapsed by default, concise single-line rows) */}
+          {/* Section 4: Developer Options (Collapsed by default, concise single-line rows) */}
           <details
             className="advanced-disclosure-card"
             open={advancedOpen}
@@ -590,6 +613,21 @@ export function AgentPage() {
               </div>
             </div>
           </details>
+
+          {/* Agent lifecycle — last in settings */}
+          <Button
+            type="button"
+            variant="ghost"
+            className="agent-delete-button"
+            disabled={!selectedAgent}
+            onClick={() => setDeleteOpen(true)}
+          >
+            <span className="agent-delete-label">
+              <Trash2 size={16} aria-hidden="true" />
+              {t("删除智能体", "Delete Agent")}
+            </span>
+            <ChevronRight size={16} className="agent-setting-chevron" aria-hidden="true" />
+          </Button>
         </div>
       </div>
 
@@ -651,9 +689,9 @@ export function AgentPage() {
         </div>
       ) : null}
 
-      {/* Modal 3: Read-only config.yaml Modal */}
+      {/* Modal 3: config.yaml Editor */}
       {configModalOpen ? (
-        <div className="modal-overlay" role="presentation" onClick={() => setConfigModalOpen(false)}>
+        <div className="modal-overlay" role="presentation" onClick={() => void requestCloseConfigModal()}>
           <div
             className="modal-card developer-modal"
             role="dialog"
@@ -668,7 +706,8 @@ export function AgentPage() {
               </div>
               <IconButton
                 type="button"
-                onClick={() => setConfigModalOpen(false)}
+                disabled={configSaving}
+                onClick={() => void requestCloseConfigModal()}
                 title={t("关闭", "Close")}
                 aria-label={t("关闭", "Close")}
               >
@@ -676,20 +715,30 @@ export function AgentPage() {
               </IconButton>
             </div>
             <div className="modal-body developer-modal-body">
-              <p className="wizard-hint">{t("密钥已隐藏。高级设置可在本地配置文件中修改。", "Secrets are hidden. Edit advanced settings in the local configuration file.")}</p>
+              <p className="wizard-hint">{t("可直接编辑配置。保留 **** 会沿用原密钥；修改后保存并重启智能体生效。", "Edit configuration directly. Keep **** to retain an existing key. Save and restart the Agent to apply changes.")}</p>
               {configError ? <div className="error-strip" role="alert">{configError}</div> : null}
               {configLoading ? <p>{t("正在读取配置文件…", "Loading configuration…")}</p> : (
-                <textarea className="config-modal-viewer" spellCheck={false} readOnly
-                  aria-label={t("配置文件（只读）", "Configuration (read only)")} value={configData?.config || ""} />
+                <textarea className="config-modal-editor" spellCheck={false} disabled={configSaving || !configData}
+                  aria-label={t("配置文件", "Configuration")} value={configEditorValue}
+                  onChange={(event) => setConfigEditorValue(event.target.value)} />
               )}
             </div>
             <div className="modal-footer">
-              <Button type="button" disabled={configLoading || Boolean(configError) || !configData} onClick={async () => {
+              <Button type="button" disabled={configLoading || !configData} onClick={async () => {
                 if (!configData) return;
-                if (await copyText(configData.config)) toast.success(t("已复制脱敏配置", "Copied configuration with secrets hidden"));
+                if (await copyText(configEditorValue)) toast.success(t("已复制配置", "Copied configuration"));
                 else setConfigError(t("复制失败，请手动选择内容复制。", "Copy failed. Select and copy the text manually."));
               }}><Copy size={14} />{t("复制配置", "Copy configuration")}</Button>
-              <Button type="button" variant="secondary" onClick={() => setConfigModalOpen(false)}>{t("关闭", "Close")}</Button>
+              <div className="modal-footer-actions">
+                <Button type="button" variant="ghost" disabled={!dirtyConfig || configSaving} onClick={() => {
+                  setConfigEditorValue(configData?.config || "");
+                  setConfigError("");
+                }}>{t("还原", "Revert")}</Button>
+                <Button type="button" variant="secondary" disabled={configSaving} onClick={() => void requestCloseConfigModal()}>{t("取消", "Cancel")}</Button>
+                <Button type="button" variant="primary" disabled={!dirtyConfig || configLoading || configSaving} onClick={() => void saveConfig()}>
+                  <Save size={14} />{configSaving ? t("保存中…", "Saving…") : t("保存", "Save")}
+                </Button>
+              </div>
             </div>
           </div>
         </div>
@@ -772,7 +821,7 @@ export function AgentPage() {
             void refreshRuntime();
             void loadSetupSchema();
             void refreshAgents();
-            if (configModalOpen) void loadConfig();
+            if (configModalOpen && !dirtyConfig) void loadConfig();
           }}
         />
       ) : null}
