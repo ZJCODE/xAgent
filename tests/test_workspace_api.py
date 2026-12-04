@@ -9,26 +9,7 @@ from xagent.components.message import MessageStorage
 from xagent.interfaces.server import AgentHTTPServer
 from xagent.schemas import Message, MessageType, RoleType
 
-
-class FakeMessageStorage:
-    def __init__(self, messages=None):
-        self._messages = list(messages or [])
-
-    def get_stream_info(self):
-        return {"path": "messages.sqlite3"}
-
-    async def get_message_count(self):
-        return len(self._messages)
-
-    async def get_messages(self, count: int = 50, offset: int = 0):
-        end = len(self._messages) - offset
-        if end <= 0:
-            return []
-        start = max(0, end - count)
-        return list(self._messages[start:end])
-
-    async def clear_messages(self):
-        return None
+from tests.support.fakes import FakeMessageStorage
 
 
 class WorkspaceAgent:

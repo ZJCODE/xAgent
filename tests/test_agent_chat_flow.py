@@ -34,127 +34,98 @@ from xagent.schemas import Message, MessageType, RoleType
 from xagent.tools.artifact_tool import create_attach_artifact_tool
 from xagent.tools.see_image_tool import create_see_image_tool
 
-
-class InMemoryMessageStorage:
-    def __init__(self, initial_messages=None):
-        self.messages = list(initial_messages or [])
-        self.last_count = None
-        self.last_offset = None
-
-    async def add_messages(self, messages, **kwargs):
-        items = messages if isinstance(messages, list) else [messages]
-        self.messages.extend(items)
-        return list(items)
-
-    async def get_messages(self, count: int = 20, offset: int = 0):
-        self.last_count = count
-        self.last_offset = offset
-        if count <= 0:
-            return []
-        end = len(self.messages) - offset if offset else len(self.messages)
-        start = max(0, end - count)
-        return self.messages[start:end]
-
-    async def clear_messages(self) -> None:
-        self.messages.clear()
+from tests.support.chat_fakes import (
+    FakeAttachmentToolExecutor,
+    FakeObservabilityRuntime,
+    FakeToolCall,
+    FakeToolExecutor,
+)
+from tests.support.fakes import (
+    AsyncChunkStream,
+    FakeAnthropicClient,
+    FakeMemoryHandler,
+    FakeOpenAIClient,
+    FakeToolManager,
+    InMemoryMessageStorage,
+    anthropic_response,
+    chat_response,
+    responses_response,
+)
 
 
-class FakeToolManager:
-    def __init__(self, tools=None):
-        self._tools = dict(tools or {})
-        self.cached_tool_specs = None
-
-    def get_tool(self, name):
-        return self._tools.get(name)
-
-
-class FakeMemoryHandler:
-    def __init__(self):
-        self.experience_messages = None
-        self.maintenance_calls = 0
-        self.maintenance_force = None
-
-    async def get_recent_context(self):
-        return ""
-
-    def schedule_experience_write(self, messages):
-        self.experience_messages = messages
-
-    async def run_maintenance(self, force=False, trigger="count"):
-        self.maintenance_calls += 1
-        self.maintenance_force = force
-        return False
-
-
-class FakeTurnObservation:
-    def __init__(self):
-        self.input = None
-        self.output = None
-        self.error = None
-
-    def set_input(self, messages):
-        self.input = messages
-
-    def set_output(self, content):
-        self.output = content
-
-    def set_error(self, *, error_id, code, message):
-        self.error = {"error_id": error_id, "code": code, "message": message}
-
-
-class _FakeAgentTurnCtx:
-    def __init__(self, parent):
-        self._parent = parent
-
-    def __enter__(self):
-        self._parent.entered = True
-        return self._parent.turn_obs
-
-    def __exit__(self, exc_type, exc, traceback):
-        self._parent.exited = True
-        return False
-
-
-class FakeObservabilityRuntime:
-    enabled = True
-
-    def __init__(self):
-        self.turn_kwargs = None
-        self.tool_calls = []
-        self.entered = False
-        self.exited = False
-        self.flushed = False
-        self.turn_obs = FakeTurnObservation()
-
-    def create_client(self, client_kwargs):
-        return None
-
-    def agent_turn(self, **kwargs):
-        self.turn_kwargs = kwargs
-        self.turn_obs = FakeTurnObservation()
-        return _FakeAgentTurnCtx(self)
-
-    def tool_call(self, **kwargs):
-        self.tool_calls.append(kwargs)
-
-        class _ToolObs:
-            def set_output(self, content):
-                return None
-
-            def set_error(self, message):
-                return None
-
-        class _Ctx:
-            def __enter__(self_inner):
-                return _ToolObs()
-
-            def __exit__(self_inner, exc_type, exc, tb):
-                return False
-
-        return _Ctx()
-
-    async def flush(self):
-        self.flushed = True
+_PROVIDER_CHAT_COMPLETION_LIMIT_CASES = (
+    {
+        "label": "deepseek_max_reasoning",
+        "model_kwargs": {
+            "model": "deepseek-v4-pro",
+            "provider_name": PROVIDER_DEEPSEEK,
+            "max_tokens": 6000,
+            "reasoning": ReasoningConfig(enabled=True, effort="max"),
+        },
+        "present": {
+            "max_tokens": 6000,
+            "reasoning_effort": "max",
+            "extra_body": {"thinking": {"type": "enabled"}},
+        },
+        "absent": ("max_completion_tokens",),
+    },
+    {
+        "label": "deepseek_low_reasoning",
+        "model_kwargs": {
+            "model": "deepseek-v4-flash",
+            "provider_name": PROVIDER_DEEPSEEK,
+            "reasoning": ReasoningConfig(enabled=True, effort="low"),
+        },
+        "present": {
+            "reasoning_effort": "low",
+            "extra_body": {"thinking": {"type": "enabled"}},
+        },
+        "absent": (),
+    },
+    {
+        "label": "deepseek_maintenance",
+        "model_kwargs": {
+            "model": "deepseek-v4-flash",
+            "provider_name": PROVIDER_DEEPSEEK,
+            "max_tokens": AgentConfig.WORKING_CONTEXT_SUMMARY_MAX_TOKENS,
+            "reasoning": ReasoningConfig(enabled=False),
+        },
+        "message": "summarize",
+        "present": {
+            "max_tokens": AgentConfig.WORKING_CONTEXT_SUMMARY_MAX_TOKENS,
+            "extra_body": {"thinking": {"type": "disabled"}},
+        },
+        "absent": ("reasoning_effort",),
+    },
+    {
+        "label": "qwen_budget",
+        "model_kwargs": {
+            "model": "qwen3.7-max",
+            "provider_name": PROVIDER_QWEN,
+            "max_tokens": 7000,
+            "reasoning": ReasoningConfig(enabled=True, budget_tokens=4096),
+        },
+        "present": {
+            "max_tokens": 7000,
+            "extra_body": {"enable_thinking": True, "thinking_budget": 4096},
+        },
+        "absent": ("reasoning_effort",),
+    },
+    {
+        "label": "custom_openai_compatible",
+        "model_kwargs": {
+            "model": "custom-model",
+            "provider_name": PROVIDER_CUSTOM,
+            "max_tokens": 5000,
+            "reasoning": ReasoningConfig(enabled=False),
+        },
+        "present": {
+            "max_completion_tokens": 5000,
+            "reasoning_effort": "none",
+        },
+        "absent": (),
+    },
+)
 
 
 class CapturingModelClient:
@@ -240,136 +211,6 @@ class PausingStreamingModelClient(CapturingModelClient):
         yield ModelStreamEvent(type="delta", delta="lo")
 
 
-class FakeToolExecutor:
-    def __init__(self):
-        self.seen_input_messages = []
-
-    async def handle_tool_calls(self, tool_calls, input_messages, max_concurrent_tools, **kwargs):
-        self.seen_input_messages.append(list(input_messages))
-        input_messages.extend([
-            {
-                "role": "assistant",
-                "content": None,
-                "tool_calls": [{
-                    "id": "call-1",
-                    "type": "function",
-                    "function": {"name": "lookup", "arguments": "{}"},
-                }],
-            },
-            {"role": "tool", "tool_call_id": "call-1", "content": "lookup result"},
-        ])
-        return None
-
-
-class FakeAttachmentToolExecutor:
-    def __init__(self, display_result):
-        self.display_result = display_result
-
-    async def handle_tool_calls(self, tool_calls, input_messages, max_concurrent_tools, **kwargs):
-        input_messages.extend([
-            {
-                "role": "assistant",
-                "content": None,
-                "tool_calls": [{
-                    "id": "call-1",
-                    "type": "function",
-                    "function": {"name": "attach_artifact", "arguments": "{}"},
-                }],
-            },
-            {"role": "tool", "tool_call_id": "call-1", "content": self.display_result.description},
-        ])
-        return self.display_result
-
-
-class FakeToolCall:
-    def __init__(self, name="lookup", arguments="{}", call_id="call-1"):
-        self.type = "function"
-        self.name = name
-        self.arguments = arguments
-        self.call_id = call_id
-
-
-class FakeChatCompletions:
-    def __init__(self, responses):
-        self.responses = list(responses)
-        self.calls = []
-
-    async def create(self, **kwargs):
-        self.calls.append(kwargs)
-        item = self.responses.pop(0)
-        if isinstance(item, BaseException):
-            raise item
-        return item
-
-
-class FakeResponses:
-    def __init__(self, responses):
-        self.responses = list(responses)
-        self.calls = []
-
-    async def create(self, **kwargs):
-        self.calls.append(kwargs)
-        item = self.responses.pop(0)
-        if isinstance(item, BaseException):
-            raise item
-        return item
-
-
-class FakeOpenAIClient:
-    def __init__(self, responses=None, response_api_responses=None):
-        responses = responses or []
-        self.chat_completions = FakeChatCompletions(responses)
-        self.chat = SimpleNamespace(completions=self.chat_completions)
-        self.responses_api = FakeResponses(response_api_responses or [])
-        self.responses = self.responses_api
-
-
-class FakeAnthropicMessages:
-    def __init__(self, responses):
-        self.responses = list(responses)
-        self.calls = []
-
-    async def create(self, **kwargs):
-        self.calls.append(kwargs)
-        return self.responses.pop(0)
-
-
-class FakeAnthropicClient:
-    def __init__(self, responses):
-        self.messages = FakeAnthropicMessages(responses)
-
-
-class AsyncChunkStream:
-    def __init__(self, chunks):
-        self._chunks = iter(chunks)
-
-    def __aiter__(self):
-        return self
-
-    async def __anext__(self):
-        try:
-            return next(self._chunks)
-        except StopIteration:
-            raise StopAsyncIteration
-
-
-def _chat_response(content=None, tool_calls=None, reasoning_content=None):
-    message = SimpleNamespace(
-        content=content,
-        tool_calls=tool_calls or [],
-        reasoning_content=reasoning_content,
-    )
-    return SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason="stop")])
-
-
-def _anthropic_response(content):
-    return SimpleNamespace(content=content, stop_reason="end_turn")
-
-
-def _responses_response(output_text=None, output=None):
-    return SimpleNamespace(output_text=output_text, output=output or [])
-
-
 class ModelClientResponseTests(unittest.IsolatedAsyncioTestCase):
     def test_non_stream_response_preserves_text_on_tool_calls(self):
         raw_tool_call = SimpleNamespace(
@@ -377,7 +218,7 @@ class ModelClientResponseTests(unittest.IsolatedAsyncioTestCase):
             type="function",
             function=SimpleNamespace(name="lookup", arguments="{}"),
         )
-        response = _chat_response(content="I will look that up first.", tool_calls=[raw_tool_call])
+        response = chat_response(content="I will look that up first.", tool_calls=[raw_tool_call])
 
         reply_type, payload = ModelClient._handle_non_stream(response)
 
@@ -393,7 +234,7 @@ class ModelClientResponseTests(unittest.IsolatedAsyncioTestCase):
             type="function",
             function=SimpleNamespace(name="lookup", arguments="{}"),
         )
-        response = _chat_response(
+        response = chat_response(
             tool_calls=[raw_tool_call],
             reasoning_content="I need to inspect local state before answering.",
         )
@@ -410,7 +251,7 @@ class ModelClientResponseTests(unittest.IsolatedAsyncioTestCase):
             function=SimpleNamespace(name="lookup", arguments="{}"),
         )
         client = FakeOpenAIClient([
-            _chat_response(content="I will look that up first.", tool_calls=[raw_tool_call])
+            chat_response(content="I will look that up first.", tool_calls=[raw_tool_call])
         ])
         model = ModelClient(client=client, model="test-model")
 
@@ -428,7 +269,7 @@ class ModelClientResponseTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(client.chat_completions.calls[0]["stream"])
 
     async def test_call_uses_chat_completions_with_system_message(self):
-        client = FakeOpenAIClient([_chat_response(content="ok")])
+        client = FakeOpenAIClient([chat_response(content="ok")])
         model = ModelClient(client=client, model="test-model")
 
         reply_type, payload = await model.call(
@@ -455,7 +296,7 @@ class ModelClientResponseTests(unittest.IsolatedAsyncioTestCase):
 
         client = FakeOpenAIClient([
             ConnectionError("temporary network blip"),
-            _chat_response(content="recovered"),
+            chat_response(content="recovered"),
         ])
         model = ModelClient(client=client, model="test-model")
 
@@ -482,88 +323,23 @@ class ModelClientResponseTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(auth_client.chat_completions.calls), 1)
 
     async def test_chat_reasoning_and_output_limits_map_by_provider(self):
-        deepseek_client = FakeOpenAIClient([_chat_response(content="ok")])
-        deepseek = ModelClient(
-            client=deepseek_client,
-            model="deepseek-v4-pro",
-            provider_name=PROVIDER_DEEPSEEK,
-            max_tokens=6000,
-            reasoning=ReasoningConfig(enabled=True, effort="max"),
-        )
-        await deepseek.call(messages=[{"role": "user", "content": "hello"}], tool_specs=None)
-        deepseek_call = deepseek_client.chat_completions.calls[0]
-        self.assertEqual(deepseek_call["max_tokens"], 6000)
-        self.assertEqual(deepseek_call["reasoning_effort"], "max")
-        self.assertEqual(deepseek_call["extra_body"], {"thinking": {"type": "enabled"}})
-        self.assertNotIn("max_completion_tokens", deepseek_call)
-
-        deepseek_low_client = FakeOpenAIClient([_chat_response(content="ok")])
-        deepseek_low = ModelClient(
-            client=deepseek_low_client,
-            model="deepseek-v4-flash",
-            provider_name=PROVIDER_DEEPSEEK,
-            reasoning=ReasoningConfig(enabled=True, effort="low"),
-        )
-        await deepseek_low.call(messages=[{"role": "user", "content": "hello"}], tool_specs=None)
-        deepseek_low_call = deepseek_low_client.chat_completions.calls[0]
-        self.assertEqual(deepseek_low_call["reasoning_effort"], "low")
-        self.assertEqual(deepseek_low_call["extra_body"], {"thinking": {"type": "enabled"}})
-
-        deepseek_maintenance_client = FakeOpenAIClient([_chat_response(content="ok")])
-        deepseek_maintenance = ModelClient(
-            client=deepseek_maintenance_client,
-            model="deepseek-v4-flash",
-            provider_name=PROVIDER_DEEPSEEK,
-            max_tokens=AgentConfig.WORKING_CONTEXT_SUMMARY_MAX_TOKENS,
-            reasoning=ReasoningConfig(enabled=False),
-        )
-        await deepseek_maintenance.call(
-            messages=[{"role": "user", "content": "summarize"}],
-            tool_specs=None,
-        )
-        maintenance_call = deepseek_maintenance_client.chat_completions.calls[0]
-        self.assertEqual(
-            maintenance_call["max_tokens"],
-            AgentConfig.WORKING_CONTEXT_SUMMARY_MAX_TOKENS,
-        )
-        self.assertEqual(
-            maintenance_call["extra_body"],
-            {"thinking": {"type": "disabled"}},
-        )
-        self.assertNotIn("reasoning_effort", maintenance_call)
-
-        qwen_client = FakeOpenAIClient([_chat_response(content="ok")])
-        qwen = ModelClient(
-            client=qwen_client,
-            model="qwen3.7-max",
-            provider_name=PROVIDER_QWEN,
-            max_tokens=7000,
-            reasoning=ReasoningConfig(enabled=True, budget_tokens=4096),
-        )
-        await qwen.call(messages=[{"role": "user", "content": "hello"}], tool_specs=None)
-        qwen_call = qwen_client.chat_completions.calls[0]
-        self.assertEqual(qwen_call["max_tokens"], 7000)
-        self.assertEqual(
-            qwen_call["extra_body"],
-            {"enable_thinking": True, "thinking_budget": 4096},
-        )
-        self.assertNotIn("reasoning_effort", qwen_call)
-
-        custom_client = FakeOpenAIClient([_chat_response(content="ok")])
-        custom = ModelClient(
-            client=custom_client,
-            model="custom-model",
-            provider_name=PROVIDER_CUSTOM,
-            max_tokens=5000,
-            reasoning=ReasoningConfig(enabled=False),
-        )
-        await custom.call(messages=[{"role": "user", "content": "hello"}], tool_specs=None)
-        custom_call = custom_client.chat_completions.calls[0]
-        self.assertEqual(custom_call["max_completion_tokens"], 5000)
-        self.assertEqual(custom_call["reasoning_effort"], "none")
+        for case in _PROVIDER_CHAT_COMPLETION_LIMIT_CASES:
+            with self.subTest(case=case["label"]):
+                client = FakeOpenAIClient([chat_response(content="ok")])
+                model = ModelClient(client=client, **case["model_kwargs"])
+                user_message = case.get("message", "hello")
+                await model.call(
+                    messages=[{"role": "user", "content": user_message}],
+                    tool_specs=None,
+                )
+                call = client.chat_completions.calls[0]
+                for key, value in case["present"].items():
+                    self.assertEqual(call[key], value)
+                for key in case.get("absent", ()):
+                    self.assertNotIn(key, call)
 
     async def test_call_uses_responses_api_when_selected(self):
-        client = FakeOpenAIClient(response_api_responses=[_responses_response(output_text="ok")])
+        client = FakeOpenAIClient(response_api_responses=[responses_response(output_text="ok")])
         model = ModelClient(
             client=client,
             model="test-model",
@@ -604,30 +380,31 @@ class ModelClientResponseTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_responses_reasoning_and_output_limit_mapping(self):
-        client = FakeOpenAIClient(response_api_responses=[_responses_response(output_text="ok")])
-        model = ModelClient(
-            client=client,
-            model="gpt-5.6-sol",
-            model_api=MODEL_API_OPENAI_RESPONSES,
-            max_tokens=12000,
-            reasoning=ReasoningConfig(enabled=True, effort="high"),
+        cases = (
+            (
+                "high",
+                {"max_tokens": 12000, "reasoning": ReasoningConfig(enabled=True, effort="high")},
+                {"max_output_tokens": 12000, "reasoning": {"effort": "high"}},
+            ),
+            (
+                "max",
+                {"reasoning": ReasoningConfig(enabled=True, effort="max")},
+                {"reasoning": {"effort": "max"}},
+            ),
         )
-
-        await model.call(messages=[{"role": "user", "content": "hello"}], tool_specs=None)
-
-        call = client.responses_api.calls[0]
-        self.assertEqual(call["max_output_tokens"], 12000)
-        self.assertEqual(call["reasoning"], {"effort": "high"})
-
-        max_client = FakeOpenAIClient(response_api_responses=[_responses_response(output_text="ok")])
-        max_model = ModelClient(
-            client=max_client,
-            model="gpt-5.6-sol",
-            model_api=MODEL_API_OPENAI_RESPONSES,
-            reasoning=ReasoningConfig(enabled=True, effort="max"),
-        )
-        await max_model.call(messages=[{"role": "user", "content": "hello"}], tool_specs=None)
-        self.assertEqual(max_client.responses_api.calls[0]["reasoning"], {"effort": "max"})
+        for label, model_extra, expected in cases:
+            with self.subTest(effort=label):
+                client = FakeOpenAIClient(response_api_responses=[responses_response(output_text="ok")])
+                model = ModelClient(
+                    client=client,
+                    model="gpt-5.6-sol",
+                    model_api=MODEL_API_OPENAI_RESPONSES,
+                    **model_extra,
+                )
+                await model.call(messages=[{"role": "user", "content": "hello"}], tool_specs=None)
+                call = client.responses_api.calls[0]
+                for key, value in expected.items():
+                    self.assertEqual(call[key], value)
 
     async def test_responses_tool_call_preserves_replay_items(self):
         response_items = [
@@ -640,7 +417,7 @@ class ModelClientResponseTests(unittest.IsolatedAsyncioTestCase):
             },
         ]
         client = FakeOpenAIClient(response_api_responses=[
-            _responses_response(output=response_items)
+            responses_response(output=response_items)
         ])
         model = ModelClient(
             client=client,
@@ -661,7 +438,7 @@ class ModelClientResponseTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_call_uses_anthropic_messages_backend(self):
         client = FakeAnthropicClient([
-            _anthropic_response([{"type": "text", "text": "ok"}])
+            anthropic_response([{"type": "text", "text": "ok"}])
         ])
         model = ModelClient(
             client=client,
@@ -701,7 +478,7 @@ class ModelClientResponseTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(call["tool_choice"], {"type": "auto"})
 
     async def test_anthropic_reasoning_modes_map_to_messages_api(self):
-        adaptive_client = FakeAnthropicClient([_anthropic_response([{"type": "text", "text": "ok"}])])
+        adaptive_client = FakeAnthropicClient([anthropic_response([{"type": "text", "text": "ok"}])])
         adaptive = ModelClient(
             client=adaptive_client,
             model="claude-opus-4-6",
@@ -715,7 +492,7 @@ class ModelClientResponseTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(adaptive_call["thinking"], {"type": "adaptive", "display": "omitted"})
         self.assertEqual(adaptive_call["output_config"], {"effort": "high"})
 
-        budget_client = FakeAnthropicClient([_anthropic_response([{"type": "text", "text": "ok"}])])
+        budget_client = FakeAnthropicClient([anthropic_response([{"type": "text", "text": "ok"}])])
         budget = ModelClient(
             client=budget_client,
             model="claude-sonnet-4-20250514",
@@ -729,7 +506,7 @@ class ModelClientResponseTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(budget_call["thinking"], {"type": "enabled", "budget_tokens": 4096})
         self.assertNotIn("output_config", budget_call)
 
-        disabled_client = FakeAnthropicClient([_anthropic_response([{"type": "text", "text": "ok"}])])
+        disabled_client = FakeAnthropicClient([anthropic_response([{"type": "text", "text": "ok"}])])
         disabled = ModelClient(
             client=disabled_client,
             model="claude-opus-4-6",
@@ -841,7 +618,7 @@ class ModelClientResponseTests(unittest.IsolatedAsyncioTestCase):
             {"type": "thinking", "thinking": "Need a lookup.", "signature": "sig"},
             {"type": "tool_use", "id": "toolu_1", "name": "lookup", "input": {"query": "x"}},
         ]
-        client = FakeAnthropicClient([_anthropic_response(response_blocks)])
+        client = FakeAnthropicClient([anthropic_response(response_blocks)])
         model = ModelClient(client=client, model="claude-test", model_api=MODEL_API_ANTHROPIC_MESSAGES)
 
         reply_type, payload = await model.call(
@@ -864,7 +641,7 @@ class ModelClientResponseTests(unittest.IsolatedAsyncioTestCase):
             {"type": "tool_use", "id": "toolu_1", "name": "lookup", "input": {"query": "x"}},
         ]
         client = FakeAnthropicClient([
-            _anthropic_response([{"type": "text", "text": "done"}])
+            anthropic_response([{"type": "text", "text": "done"}])
         ])
         model = ModelClient(client=client, model="claude-test", model_api=MODEL_API_ANTHROPIC_MESSAGES)
 
@@ -900,7 +677,7 @@ class ModelClientResponseTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_call_strips_top_level_message_names(self):
-        client = FakeOpenAIClient([_chat_response(content="ok")])
+        client = FakeOpenAIClient([chat_response(content="ok")])
         model = ModelClient(client=client, model="test-model")
         instruction_messages = [
             {
@@ -942,7 +719,7 @@ class ModelClientResponseTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(user_messages[0]["name"], AgentConfig.CURRENT_TASK_NAME)
 
     async def test_call_coalesces_system_layers_for_multimodal_chat_messages(self):
-        client = FakeOpenAIClient([_chat_response(content="ok")])
+        client = FakeOpenAIClient([chat_response(content="ok")])
         model = ModelClient(client=client, model="test-model")
 
         reply_type, payload = await model.call(
@@ -1050,7 +827,7 @@ class ModelClientResponseTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(call["stream_options"], {"include_usage": True})
 
     async def test_chat_non_stream_omits_stream_options(self):
-        client = FakeOpenAIClient([_chat_response(content="ok")])
+        client = FakeOpenAIClient([chat_response(content="ok")])
         model = ModelClient(client=client, model="test-model")
 
         await model.call(

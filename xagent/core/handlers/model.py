@@ -160,14 +160,23 @@ class ModelClient:
             raise ValueError("Model request timeout must be positive")
         # SDK copies share the transport and preserve tracing wrappers. Feature
         # clients (search/images) retain their own independent request policies.
-        self.client = (
-            client.with_options(
+        connect_timeout = min(5.0, self.request_timeout)
+        request_timeout = self.request_timeout
+        if isinstance(client, AsyncAnthropic):
+            try:
+                import httpx2
+            except ImportError:
+                timeout = request_timeout
+            else:
+                timeout = httpx2.Timeout(request_timeout, connect=connect_timeout)
+            self.client = client.with_options(max_retries=0, timeout=timeout)
+        elif isinstance(client, AsyncOpenAI):
+            self.client = client.with_options(
                 max_retries=0,
-                timeout=httpx.Timeout(self.request_timeout, connect=min(5.0, self.request_timeout)),
+                timeout=httpx.Timeout(request_timeout, connect=connect_timeout),
             )
-            if isinstance(client, (AsyncOpenAI, AsyncAnthropic))
-            else client
-        )
+        else:
+            self.client = client
         self.model = model
         self.provider_name = normalize_provider_name(provider_name) or PROVIDER_OPENAI
         self.model_api = self._normalize_model_api(model_api)

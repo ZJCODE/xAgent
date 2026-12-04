@@ -1,13 +1,22 @@
+import pytest
+
+pytestmark = pytest.mark.channel_voice
+
 import asyncio
 import os
 import queue
+import struct
 import tempfile
 import threading
 import unittest
 from datetime import datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
+from tests.test_agent_chat_flow import CapturingModelClient
+from xagent.core.agent import Agent
+from xagent.core.config import ReplyType
 from xagent.core.runtime import (
     ContactEntry,
     SubconsciousDelivery,
@@ -25,8 +34,17 @@ from xagent.interfaces.voice.config import (
     VoiceRuntimeProfile,
     VoiceSpeechStyle,
 )
+from xagent.interfaces.voice.attention import VoiceAttentionConfig, VoiceAttentionGate
 from xagent.interfaces.voice.floor import FloorState
-from xagent.interfaces.voice.presence import SttLifecycleController, VoicePresenceConfig
+from xagent.interfaces.voice.preemptive import (
+    PreemptiveGenerationConfig,
+    PreemptiveGenerationController,
+    transcripts_compatible,
+)
+from xagent.interfaces.voice.presence import SttLifecycleController, VoicePresenceConfig, pcm16_rms
+from xagent.interfaces.voice.proactive import ProactiveSpeechLimiter
+from xagent.interfaces.voice.speakers import SpeakerBindingStore
+from xagent.schemas import ParticipationDecision, RoleType
 from xagent.interfaces.voice.spoken_ledger import SpokenLedger
 from xagent.interfaces.voice.runtime import VoiceRuntime, VoiceRuntimeOptions
 from xagent.interfaces.voice.types import VoiceUtterance
@@ -379,6 +397,7 @@ def event(*tokens, finished=False, error_code=None, error_type=None):
     )
 
 
+@pytest.mark.slow
 class SonioxSDKAdapterTests(unittest.TestCase):
     def test_stt_close_releases_sdk_socket_and_blocked_audio_sender(self):
         from soniox.realtime.stt import RealtimeSTTSession
@@ -1183,3 +1202,336 @@ class VoiceRuntimeTests(unittest.TestCase):
                 await runtime._deliver_proactive_speech('again', label='test')
             self.assertEqual(len(runtime._proactive_limiter._timestamps), 1)
         asyncio.run(run())
+
+
+# --- merged from test_voice_stage4.py ---
+
+class AttentionTests(unittest.TestCase):
+    def test_open_window_then_wake_term(self):
+        gate = VoiceAttentionGate(
+            config=VoiceAttentionConfig(open_window_seconds=30.0, wake_terms=["xBot"]),
+            wake_terms=["xBot"],
+        )
+        with patch("xagent.interfaces.voice.attention.time.monotonic", return_value=100.0):
+            gate._window_open_until = 130.0
+            self.assertEqual(gate.attention_tier("hello"), 1)
+        with patch("xagent.interfaces.voice.attention.time.monotonic", return_value=200.0):
+            gate._window_open_until = 130.0
+            self.assertEqual(gate.attention_tier("hey xBot"), 2)
+            self.assertEqual(gate.attention_tier("tv noise"), 3)
+
+
+class SpeakerBindingTests(unittest.TestCase):
+    def test_persist_and_resolve(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "bindings.json"
+            store = SpeakerBindingStore(path)
+            first = store.resolve(speaker_label="2", fallback_user_id="local_voice", confidence=0.8)
+            self.assertEqual(first.user_id, "local_voice#2")
+            self.assertFalse(first.bound)
+            store.bind("2", "alice")
+            second = store.resolve(speaker_label="2", fallback_user_id="local_voice")
+            self.assertEqual(second.user_id, "alice")
+            self.assertTrue(second.bound)
+
+
+class PresenceTests(unittest.TestCase):
+    def test_rms_pcm16_boundaries(self):
+        cases = [
+            (b"", 0.0),
+            (b"\xff", 0.0),
+            (b"\x00\x00" * 100, 0.0),
+            (b"\x00\x01", 256.0),
+            (struct.pack("<hh", -450, 450), 450.0),
+            (struct.pack("<hh", -32768, 32767), 32767.0),
+            (struct.pack("<h", -32768), 32768.0),
+            (struct.pack("<hh", 1, 2), 1.0),
+            (struct.pack("<h", 450) + b"\xff", 450.0),
+        ]
+        for chunk, expected in cases:
+            with self.subTest(chunk=chunk):
+                self.assertEqual(pcm16_rms(chunk), expected)
+
+    def test_rms_wake_threshold(self):
+        lifecycle = SttLifecycleController(VoicePresenceConfig(wake_energy_rms=450.0))
+        lifecycle.enter_sleep()
+        lifecycle.observe_audio(struct.pack("<h", 449))
+        self.assertTrue(lifecycle.is_sleeping())
+        lifecycle.observe_audio(struct.pack("<h", -450))
+        self.assertFalse(lifecycle.is_sleeping())
+
+    def test_rms_and_idle_close(self):
+        chunk = (b"\x00\x10" * 100)
+        self.assertGreater(pcm16_rms(chunk), 0.0)
+        cfg = VoicePresenceConfig(close_stt_after_idle_seconds=5.0, wake_energy_rms=10.0)
+        lifecycle = SttLifecycleController(cfg)
+        lifecycle.observe_audio(chunk)
+        with patch("xagent.interfaces.voice.presence.time.monotonic", return_value=100.0):
+            lifecycle._last_activity = 90.0
+            self.assertTrue(lifecycle.should_close_session())
+        lifecycle.note_endpoint()
+        self.assertTrue(lifecycle.heard_recently())
+
+
+class ProactivePolicyTests(unittest.TestCase):
+    def test_rate_limiter(self):
+        limiter = ProactiveSpeechLimiter(max_per_hour=2)
+        self.assertTrue(limiter.allow())
+        limiter.record()
+        self.assertTrue(limiter.allow())
+        limiter.record()
+        self.assertFalse(limiter.allow())
+
+
+class ProactiveGateTests(unittest.TestCase):
+    def _runtime(self, lifecycle):
+        return VoiceRuntime(
+            agent=FakeAgent(),
+            config=voice_config(),
+            microphone=FakeMicrophone(),
+            recognizer=FakeRecognizer([]),
+            synthesizer=FakeSynthesizer(),
+            player=FakePlayer(),
+            options=VoiceRuntimeOptions(user_id="alice", allow_proactive_output=True),
+            output=lambda *args, **kwargs: None,
+            stt_lifecycle=lifecycle,
+        )
+
+    def test_silent_room_blocks_proactive_speech(self):
+        lifecycle = SttLifecycleController(VoicePresenceConfig(recent_speech_hours=6.0))
+        runtime = self._runtime(lifecycle)
+        with patch("xagent.interfaces.voice.presence.time.monotonic", return_value=100_000.0):
+            self.assertFalse(runtime._proactive_speech_allowed())
+
+    def test_recent_speech_allows_proactive_speech(self):
+        lifecycle = SttLifecycleController(VoicePresenceConfig(recent_speech_hours=6.0))
+        runtime = self._runtime(lifecycle)
+        lifecycle.note_endpoint()
+        self.assertTrue(runtime._proactive_speech_allowed())
+
+
+class ObservingAgent(FakeAgent):
+    async def observe(self, **kwargs):
+        self.observed = kwargs
+        return SimpleNamespace()
+
+
+class VoiceAttentionRuntimeTests(unittest.TestCase):
+    def test_sleep_term_closes_window_and_wake_reopens_it(self):
+        config = voice_config()
+        config.wake_terms = ["xBot"]
+        config.sleep_terms = ["休息吧"]
+        runtime = VoiceRuntime(
+            agent=FakeAgent(), config=config, microphone=FakeMicrophone(),
+            recognizer=FakeRecognizer([]), synthesizer=FakeSynthesizer(), player=FakePlayer(),
+            options=VoiceRuntimeOptions(user_id="alice"), output=lambda *args, **kwargs: None,
+        )
+        runtime._reply_to_utterance = AsyncMock()
+        async def exercise():
+            await runtime._handle_utterance(VoiceUtterance("xBot 休息吧"))
+            self.assertEqual(runtime._attention.attention_tier("ordinary speech"), 3)
+            runtime._reply_to_utterance.assert_not_awaited()
+            await runtime._handle_utterance(VoiceUtterance("hey xBot"))
+            self.assertEqual(runtime._attention.attention_tier("ordinary speech"), 1)
+            runtime._reply_to_utterance.assert_awaited_once()
+        asyncio.run(exercise())
+
+    def test_empty_wake_terms_dispatch_outside_window(self):
+        agent = ObservingAgent()
+        runtime = VoiceRuntime(
+            agent=agent, config=voice_config(), microphone=FakeMicrophone(),
+            recognizer=FakeRecognizer([VoiceUtterance("background chatter")]),
+            synthesizer=FakeSynthesizer(), player=FakePlayer(),
+            options=VoiceRuntimeOptions(user_id="alice"), output=lambda *args, **kwargs: None,
+            attention_gate=VoiceAttentionGate(config=VoiceAttentionConfig(open_window_seconds=0)),
+        )
+        with patch("xagent.interfaces.voice.runtime._PLAYBACK_MICROPHONE_COOLDOWN_SECONDS", 0.0):
+            asyncio.run(runtime.run_forever())
+        self.assertEqual(agent.kwargs["user_message"], "background chatter")
+        self.assertFalse(hasattr(agent, "observed"))
+
+    def test_room_participation_decider_receives_supported_arguments(self):
+        class DecidingAgent(ObservingAgent):
+            async def decide_participation(self, context, source, event_type):
+                self.decision_context = context
+                return ParticipationDecision(should_reply=True)
+
+        agent = DecidingAgent()
+        runtime = VoiceRuntime(
+            agent=agent, config=voice_config(), microphone=FakeMicrophone(),
+            recognizer=FakeRecognizer([VoiceUtterance("hello there")]),
+            synthesizer=FakeSynthesizer(), player=FakePlayer(),
+            options=VoiceRuntimeOptions(user_id="alice"), output=lambda *args, **kwargs: None,
+            attention_gate=VoiceAttentionGate(config=VoiceAttentionConfig(open_window_seconds=0, wake_terms=["xBot"])),
+        )
+        with patch("xagent.interfaces.voice.runtime._PLAYBACK_MICROPHONE_COOLDOWN_SECONDS", 0.0):
+            asyncio.run(runtime.run_forever())
+        self.assertIn("hello there", agent.decision_context)
+        self.assertEqual(agent.kwargs["user_message"], "hello there")
+
+    def test_tier_three_observes_without_chat(self):
+        agent = ObservingAgent()
+        config = voice_config()
+        attention_gate = VoiceAttentionGate(
+            config=VoiceAttentionConfig(
+                open_window_seconds=0.0,
+                wake_terms=["xBot"],
+                use_decide_participation=False,
+            )
+        )
+        runtime = VoiceRuntime(
+            agent=agent,
+            config=config,
+            microphone=FakeMicrophone(),
+            recognizer=FakeRecognizer([VoiceUtterance("background chatter")]),
+            synthesizer=FakeSynthesizer(),
+            player=FakePlayer(),
+            options=VoiceRuntimeOptions(user_id="alice"),
+            output=lambda *args, **kwargs: None,
+            attention_gate=attention_gate,
+        )
+        asyncio.run(runtime.run_forever())
+        self.assertFalse(hasattr(agent, "kwargs"))
+        self.assertTrue(hasattr(agent, "observed"))
+
+    def test_tier_one_dispatches(self):
+        agent = FakeAgent()
+        attention_gate = VoiceAttentionGate(
+            config=VoiceAttentionConfig(open_window_seconds=60.0),
+        )
+        runtime = VoiceRuntime(
+            agent=agent,
+            config=voice_config(),
+            microphone=FakeMicrophone(),
+            recognizer=FakeRecognizer([VoiceUtterance("hello")]),
+            synthesizer=FakeSynthesizer(),
+            player=FakePlayer(),
+            options=VoiceRuntimeOptions(user_id="alice"),
+            output=lambda *args, **kwargs: None,
+            attention_gate=attention_gate,
+        )
+        with patch("xagent.interfaces.voice.runtime._PLAYBACK_MICROPHONE_COOLDOWN_SECONDS", 0.0):
+            asyncio.run(runtime.run_forever())
+        self.assertEqual(agent.kwargs["room_name"], runtime.config.room_name)
+        self.assertEqual(agent.kwargs["user_message"], "hello")
+
+
+# --- merged from test_voice_stage5.py ---
+
+class PreemptiveTests(unittest.TestCase):
+    def test_transcript_match_is_exact(self):
+        self.assertTrue(transcripts_compatible("hello there", "hello there"))
+        self.assertFalse(transcripts_compatible("hello", "hello there"))
+
+    def test_adopt_replays_buffered_events(self):
+        async def run_case():
+            async def chat_events(**kwargs):
+                del kwargs
+                yield {"type": "message_delta", "message_id": "1", "delta": "hi"}
+                yield {"type": "message_done", "message_id": "1", "content": "hi"}
+
+            controller = PreemptiveGenerationController(
+                PreemptiveGenerationConfig(enabled=True, min_chars=3)
+            )
+            controller.configure(chat_events, stream=True)
+            await controller.note_partial("ready")
+            await asyncio.sleep(0.05)
+            stream = await controller.adopt_events("ready")
+            self.assertIsNotNone(stream)
+            assert stream is not None
+            events = [event async for event in stream]
+            self.assertEqual(events[0]["type"], "message_delta")
+
+        asyncio.run(run_case())
+
+
+
+
+class PreemptiveRuntimeTests(unittest.TestCase):
+    def test_default_partials_do_not_start_turns_and_final_speech_keeps_its_user(self):
+        async def run_case():
+            with tempfile.TemporaryDirectory() as root:
+                agent = Agent(client=object(), workspace=root)
+                model = CapturingModelClient([(ReplyType.SIMPLE_REPLY, "Hello Alice.")])
+                agent.model_client = model
+                runtime = VoiceRuntime(
+                    agent=agent, config=voice_config(), microphone=FakeMicrophone(),
+                    recognizer=FakeRecognizer([]), synthesizer=FakeSynthesizer(), player=FakePlayer(),
+                    options=VoiceRuntimeOptions(user_id="alice"), output=lambda *a, **kw: None,
+                )
+                try:
+                    for partial in ("please do this", "please do this later", "please do this later today"):
+                        await runtime._preemptive.note_partial(partial)
+                    self.assertEqual(model.calls, [])
+                    self.assertEqual(await agent.message_storage.get_latest_message_cursor(), 0)
+                    with patch("xagent.interfaces.voice.runtime._PLAYBACK_MICROPHONE_COOLDOWN_SECONDS", 0):
+                        await runtime._reply_to_utterance(
+                            VoiceUtterance("please do this later today"), endpoint_at=0, user_id="alice",
+                        )
+                    users = [message for message in await agent.message_storage.get_messages(10)
+                             if message.role == RoleType.USER]
+                    self.assertEqual([(message.sender_id, message.content) for message in users],
+                                     [("alice", "please do this later today")])
+                    self.assertEqual(len(model.calls), 1)
+                finally:
+                    await agent.working_context_compactor.cancel_refresh()
+                    task = agent.memory_handler._maintenance_task
+                    if task is not None:
+                        await asyncio.gather(task, return_exceptions=True)
+
+        asyncio.run(run_case())
+
+    def test_adopted_partial_skips_second_chat(self):
+        class CountingAgent(FakeAgent):
+            def __init__(self):
+                self.chat_calls = 0
+
+            async def chat_events(self, **kwargs):
+                self.chat_calls += 1
+                async for event in super().chat_events(**kwargs):
+                    yield event
+
+        async def run_case():
+            from xagent.interfaces.voice.preemptive import (
+                PreemptiveGenerationConfig,
+                PreemptiveGenerationController,
+            )
+
+            agent = CountingAgent()
+            config = voice_config()
+            runtime = VoiceRuntime(
+                agent=agent,
+                config=config,
+                microphone=FakeMicrophone(),
+                recognizer=FakeRecognizer([VoiceUtterance("hello")]),
+                synthesizer=FakeSynthesizer(),
+                player=FakePlayer(),
+                options=VoiceRuntimeOptions(user_id="alice"),
+                output=lambda *args, **kwargs: None,
+            )
+            abort_turn = getattr(agent, "abort", None)
+            runtime._preemptive = PreemptiveGenerationController(
+                PreemptiveGenerationConfig(enabled=True, min_chars=3),
+                on_abort=abort_turn if callable(abort_turn) else None,
+            )
+            from xagent.interfaces.voice.speech_text import VOICE_CHANNEL_INSTRUCTIONS
+
+            runtime._preemptive.configure(
+                agent.chat_events,
+                stream=True,
+                channel="voice",
+                inbox_kind="user_turn",
+                channel_instructions=VOICE_CHANNEL_INSTRUCTIONS,
+                room_name=config.room_name,
+                max_agent_loops=config.performance.max_agent_loops,
+            )
+            await runtime._preemptive.note_partial("hello")
+            await asyncio.sleep(0.05)
+            with patch("xagent.interfaces.voice.runtime._PLAYBACK_MICROPHONE_COOLDOWN_SECONDS", 0.0):
+                await runtime._reply_to_utterance(
+                    VoiceUtterance("hello"),
+                    endpoint_at=0.0,
+                )
+            self.assertEqual(agent.chat_calls, 1)
+
+        asyncio.run(run_case())

@@ -49,6 +49,10 @@ xagent
 
 The interactive launcher will guide you through creating and managing your agents.
 
+## Development
+
+Contributing or running from a git checkout? See [docs/local-dev-and-release.md](docs/local-dev-and-release.md) for install, tests, frontend build, and local wheel release.
+
 ## Updating
 
 Update xAgent without changing how it was installed:

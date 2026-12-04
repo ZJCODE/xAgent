@@ -1,3 +1,7 @@
+import pytest
+
+pytestmark = pytest.mark.channel_weixin
+
 import asyncio
 import tempfile
 import unittest

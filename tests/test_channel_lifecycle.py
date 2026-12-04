@@ -1,4 +1,8 @@
 """Isolation, admission, resource acknowledgement and session-only connections."""
+import pytest
+
+pytestmark = [pytest.mark.integration, pytest.mark.slow]
+
 import asyncio
 import tempfile
 import threading

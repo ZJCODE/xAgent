@@ -29,6 +29,9 @@ env/
 # macOS
 .DS_Store
 
+# Built-in web UI (Vite output from `cd frontend && npm run build`)
+xagent/interfaces/static/**
+
 # Frontend
 frontend/node_modules/
 frontend/.vite/

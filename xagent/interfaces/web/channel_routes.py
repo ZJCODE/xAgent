@@ -9,27 +9,17 @@ from typing import Any, Callable
 from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from ..base import BaseAgentConfig
 from ..cli.channels import (
     CHANNEL_API,
     CHANNEL_VOICE,
     CHANNEL_WEIXIN,
-    api_config,
     load_config_file,
-    weixin_config,
 )
-from ..cli.processes import (
-    managed_paths,
-    running_pid,
-    tail_text,
-)
+from ..channel_status import build_managed_channel_status
+from ..cli.processes import running_pid, tail_text
 from .qr_sessions import get_qr_session_manager
 from .session import WebAgentSession
 
-CHANNEL_LABELS: dict[str, str] = {
-    CHANNEL_API: "API",
-    CHANNEL_WEIXIN: "Weixin",
-}
 MANAGED_CHANNELS: tuple[str, ...] = (CHANNEL_API, CHANNEL_WEIXIN)
 SETUP_CHANNELS: tuple[str, ...] = (CHANNEL_WEIXIN,)
 
@@ -55,7 +45,10 @@ def register_channel_routes(
         config = _safe_load_config(config_dir)
         from ..cli.agent_runtime import runtime_status
         runtime = await runtime_status(config_dir)
-        rows = [_channel_status(config_dir, config, channel) for channel in MANAGED_CHANNELS]
+        rows = [
+            build_managed_channel_status(config_dir, config, channel).as_dict()
+            for channel in MANAGED_CHANNELS
+        ]
         states = runtime.get("channels", {})
         for row in rows:
             state = states.get(row["id"], {})
@@ -128,7 +121,7 @@ def register_channel_routes(
             return {
                 "status": "ok",
                 "setup": result,
-                "channel": _channel_status(config_dir, config, normalized),
+                "channel": build_managed_channel_status(config_dir, config, normalized).as_dict(),
             }
 
         @app.post("/api/channels/{channel}/qr/start", tags=["Channels"])
@@ -226,52 +219,3 @@ def _safe_load_config(config_dir: Path) -> dict[str, Any]:
         return {}
 
 
-def _channel_status(config_dir: Path, config: dict[str, Any], channel: str) -> dict[str, Any]:
-    paths = managed_paths(config_dir, "runtime")
-    pid = running_pid(paths.pid_path)
-    configured, ready, detail, _ = _readiness(config, channel)
-    runtime_status = "running" if pid is not None else "stopped"
-    if not ready:
-        runtime_status = "disabled" if not configured else "error"
-    if pid is not None and ready:
-        detail = f"{detail} pid {pid}".strip()
-
-    return {
-        "id": channel,
-        "label": CHANNEL_LABELS[channel],
-        "status": runtime_status,
-        "configured": configured,
-        "ready": ready,
-        "pid": pid,
-        "detail": detail,
-        "pid_path": str(paths.pid_path),
-        "log_path": str(paths.log_path),
-        "can_start": ready and pid is None,
-        "can_stop": pid is not None,
-        "can_restart": ready,
-        "setup_hint": "",
-    }
-
-
-def _readiness(config: dict[str, Any], channel: str) -> tuple[bool, bool, str, str]:
-    if channel == CHANNEL_API:
-        data = api_config(config)
-        detail = _api_target(data)
-        return True, True, detail, ""
-
-    if channel == CHANNEL_WEIXIN:
-        data = weixin_config(config)
-        configured = bool(data.get("account_id"))
-        detail = f"account {data.get('account_id')}" if data.get("account_id") else ""
-        return configured, configured, detail, ""
-
-    return False, False, "", ""
-
-
-def _api_target(data: dict[str, Any]) -> str:
-    host = str(data.get("host") or BaseAgentConfig.DEFAULT_HOST).strip() or BaseAgentConfig.DEFAULT_HOST
-    port = str(data.get("port") or BaseAgentConfig.DEFAULT_PORT).strip() or str(BaseAgentConfig.DEFAULT_PORT)
-    browse_host = "127.0.0.1" if host == "0.0.0.0" else host
-    if ":" in browse_host and not browse_host.startswith("["):
-        browse_host = f"[{browse_host}]"
-    return f"http://{browse_host}:{port}"

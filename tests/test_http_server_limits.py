@@ -8,10 +8,7 @@ from fastapi.testclient import TestClient
 from xagent.interfaces.server import AgentHTTPServer
 from xagent.schemas import AgentTurnResult
 
-
-class FakeMessageStorage:
-    async def clear_messages(self):
-        return None
+from tests.support.fakes import FakeMessageStorage
 
 
 class BlockingAgent:

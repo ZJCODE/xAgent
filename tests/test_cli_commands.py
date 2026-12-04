@@ -84,6 +84,12 @@ from xagent.interfaces.cli.setup import SETUP_EXIT_CANCELLED
 from xagent.interfaces.cli.web_client import DEFAULT_WEB_CLIENT_PORT, web_client_config
 from xagent.schemas import Message, RoleType
 
+from tests.support.fakes import (
+    FakeCLIChatEventsAgent,
+    FakeCLIMinimalAgent,
+    LauncherFakeUIBase,
+)
+
 
 def _selection(**overrides) -> InitSelection:
     values = {
@@ -163,7 +169,7 @@ class CLICommandTests(unittest.TestCase):
         self.assertEqual(formatted, f"Attachments:\n- {workspace / 'assets' / 'generated' / 'images' / 'result.png'}")
 
     def test_inspect_launcher_message_list_accepts_custom_count(self):
-        class FakeUI:
+        class FakeUI(LauncherFakeUIBase):
             def __init__(self):
                 self.inspect_choices = iter([
                     SimpleNamespace(key="message"),
@@ -197,16 +203,6 @@ class CLICommandTests(unittest.TestCase):
                 if label != "Recent message count":
                     raise AssertionError(f"Unexpected text prompt: {label}")
                 return "7"
-
-            def clear(self):
-                return None
-
-            def pause(self, message="Press Enter to continue"):
-                del message
-                return None
-
-            def print_panel(self, *args, **kwargs):
-                raise AssertionError("No error panel expected")
 
         fake_ui = FakeUI()
 
@@ -248,25 +244,15 @@ class CLICommandTests(unittest.TestCase):
         self.assertNotIn("\\u4e2d\\u6587", output)
 
     def test_chat_events_print_structured_attachment_paths(self):
-        class FakeAgent:
-            async def chat_events(self, **kwargs):
-                yield {"type": "message_start"}
-                yield {
-                    "type": "message_done",
-                    "content": "",
-                    "attachments": [{
-                        "kind": "image",
-                        "path": "assets/generated/images/result.png",
-                        "blob_url": "/api/workspace/blob?path=assets%2Fgenerated%2Fimages%2Fresult.png",
-                        "mime_type": "image/png",
-                    }],
-                }
-                yield {"type": "done"}
-
         with tempfile.TemporaryDirectory() as tmpdir:
             workspace = Path(tmpdir).resolve() / "workspace"
             cli = AgentCLI.__new__(AgentCLI)
-            cli.agent = FakeAgent()
+            cli.agent = FakeCLIChatEventsAgent(attachments=[{
+                "kind": "image",
+                "path": "assets/generated/images/result.png",
+                "blob_url": "/api/workspace/blob?path=assets%2Fgenerated%2Fimages%2Fresult.png",
+                "mime_type": "image/png",
+            }])
             cli.workspace_dir = workspace
 
             with patch("sys.stdout", new_callable=io.StringIO) as stdout:
@@ -564,20 +550,7 @@ class CLICommandTests(unittest.TestCase):
         self.assertIn("Voice page", output.getvalue())
 
     def test_interactive_chat_exit_does_not_flush_memory(self):
-        class FakeAgent:
-            model = "gpt-test"
-            tools = {}
-
-            async def _client(self):
-                pass
-
-            def __init__(self):
-                self.flush_count = 0
-
-            async def flush_memory(self):
-                self.flush_count += 1
-
-        fake_agent = FakeAgent()
+        fake_agent = FakeCLIMinimalAgent()
 
         def init_runner(self, config_dir=None, **kwargs):
             self.agent = fake_agent
@@ -650,15 +623,8 @@ class CLICommandTests(unittest.TestCase):
                 self.assertEqual(raised.exception.code, 2)
 
     def test_interactive_chat_uses_simple_you_prompt(self):
-        class FakeAgent:
-            model = "gpt-test"
-            tools = {}
-
-            async def _client(self):
-                pass
-
         cli = AgentCLI.__new__(AgentCLI)
-        cli.agent = FakeAgent()
+        cli.agent = FakeCLIMinimalAgent()
         cli.message_storage = SimpleNamespace()
         cli.config_dir = Path("/tmp/xagent")
         cli.config_path = cli.config_dir / "config.yaml"
@@ -746,22 +712,7 @@ class CLICommandTests(unittest.TestCase):
         self.assertEqual(interactive.await_args.kwargs["user_id"], "cli_user")
 
     def test_single_chat_does_not_flush_memory(self):
-        class FakeAgent:
-            model = "gpt-test"
-            tools = {}
-
-            def __init__(self):
-                self.flush_count = 0
-                self.call_kwargs = None
-
-            async def __call__(self, **kwargs):
-                self.call_kwargs = kwargs
-                return "single reply"
-
-            async def flush_memory(self):
-                self.flush_count += 1
-
-        fake_agent = FakeAgent()
+        fake_agent = FakeCLIMinimalAgent()
 
         def init_runner(self, config_dir=None, **kwargs):
             self.agent = fake_agent
@@ -1012,7 +963,7 @@ class CLICommandTests(unittest.TestCase):
         self.assertTrue(actions[0].disabled)
 
     def test_web_launcher_start_runs_directly(self):
-        class FakeUI:
+        class FakeUI(LauncherFakeUIBase):
             def __init__(self):
                 self.action_choices = iter([SimpleNamespace(key="start"), SimpleNamespace(key="back")])
                 self.action_option_titles = []
@@ -1023,16 +974,6 @@ class CLICommandTests(unittest.TestCase):
                     self.action_option_titles = [option.title for option in options]
                     return next(self.action_choices)
                 raise AssertionError(f"Unexpected menu: {title}")
-
-            def clear(self):
-                return None
-
-            def pause(self, message="Press Enter to continue"):
-                del message
-                return None
-
-            def print_panel(self, *args, **kwargs):
-                raise AssertionError("No error panel expected")
 
         fake_ui = FakeUI()
 
@@ -1047,19 +988,23 @@ class CLICommandTests(unittest.TestCase):
         args = starter.call_args.args[0]
         self.assertEqual(args.config_dir, "/tmp/xagent")
 
-    def test_runtime_overview_flags_search_missing_key(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            _write_runtime(tmpdir)
-            config_path = Path(tmpdir) / "config.yaml"
-            config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
-            config["search"] = {"provider": "deepseek"}
-            config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
-
-            overview = build_runtime_overview(Path(tmpdir))
-
-        search = next(item for item in overview.items if item.name == "Search")
-        self.assertEqual(search.status, STATUS_ERROR)
-        self.assertEqual(search.detail, "API key")
+    def test_runtime_overview_flags_feature_missing_api_key(self):
+        cases = (
+            ("search", {"provider": "deepseek"}, "Search"),
+            ("image_generation", {"provider": "qwen"}, "Image"),
+        )
+        for config_key, feature_patch, item_name in cases:
+            with self.subTest(feature=config_key):
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    _write_runtime(tmpdir)
+                    config_path = Path(tmpdir) / "config.yaml"
+                    config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+                    config[config_key] = feature_patch
+                    config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
+                    overview = build_runtime_overview(Path(tmpdir))
+                item = next(row for row in overview.items if row.name == item_name)
+                self.assertEqual(item.status, STATUS_ERROR)
+                self.assertEqual(item.detail, "API key")
 
     def test_runtime_overview_uses_friendly_idle_copy_for_stopped_api_and_web_client(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1083,20 +1028,6 @@ class CLICommandTests(unittest.TestCase):
         voice = next(item for item in overview.items if item.name == "Voice")
         self.assertEqual(voice.value, "not set")
         self.assertEqual(voice.detail, "")
-
-    def test_runtime_overview_flags_image_generation_missing_key(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            _write_runtime(tmpdir)
-            config_path = Path(tmpdir) / "config.yaml"
-            config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
-            config["image_generation"] = {"provider": "qwen"}
-            config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
-
-            overview = build_runtime_overview(Path(tmpdir))
-
-        image = next(item for item in overview.items if item.name == "Image")
-        self.assertEqual(image.status, STATUS_ERROR)
-        self.assertEqual(image.detail, "API key")
 
     def test_runtime_overview_shows_api_and_web_client_when_running(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1313,7 +1244,7 @@ class CLICommandTests(unittest.TestCase):
         self.assertNotIn("image_generation", search_update.data)
 
     def test_model_launcher_preserves_copyable_feature_keys_without_extra_prompt(self):
-        class FakeUI:
+        class FakeUI(LauncherFakeUIBase):
             def select_menu(self, *, title, subtitle="", options, footer="", default_index=0):
                 del subtitle, options, footer, default_index
                 if title == "xAgent Setup / Model":
@@ -1437,7 +1368,7 @@ class CLICommandTests(unittest.TestCase):
         self.assertNotIn("provider", saved["channels"]["voice"])
 
     def test_partial_update_launcher_includes_observability_and_routes(self):
-        class FakeUI:
+        class FakeUI(LauncherFakeUIBase):
             def __init__(self):
                 self.choices = iter([
                     SimpleNamespace(key="observability"),
@@ -1478,7 +1409,7 @@ class CLICommandTests(unittest.TestCase):
         observability_launcher.assert_called_once_with(fake_ui, config_dir)
 
     def test_partial_update_launcher_disables_observability_for_incompatible_model_api(self):
-        class FakeUI:
+        class FakeUI(LauncherFakeUIBase):
             def __init__(self):
                 self.options_by_key = {}
 
@@ -1519,7 +1450,7 @@ class CLICommandTests(unittest.TestCase):
         self.assertTrue(fake_ui.options_by_key["observability"].disabled)
 
     def test_observability_launcher_disables_disable_when_already_off(self):
-        class FakeUI:
+        class FakeUI(LauncherFakeUIBase):
             def __init__(self):
                 self.options_by_key = {}
 
@@ -1549,7 +1480,7 @@ class CLICommandTests(unittest.TestCase):
         self.assertTrue(fake_ui.options_by_key["disable"].disabled)
 
     def test_partial_update_launcher_skips_pause_when_submenu_returns_back(self):
-        class FakeUI:
+        class FakeUI(LauncherFakeUIBase):
             def __init__(self):
                 self.choices = iter([
                     SimpleNamespace(key="model"),
@@ -1586,7 +1517,7 @@ class CLICommandTests(unittest.TestCase):
         self.assertEqual(fake_ui.pause_calls, [])
 
     def test_resetup_partial_update_success_returns_to_home(self):
-        class FakeUI:
+        class FakeUI(LauncherFakeUIBase):
             def __init__(self):
                 self.choices = iter([
                     SimpleNamespace(key="partial"),
@@ -1623,7 +1554,7 @@ class CLICommandTests(unittest.TestCase):
         self.assertEqual(fake_ui.pause_calls, [])
 
     def test_partial_update_launcher_excludes_channel_setup(self):
-        class FakeUI:
+        class FakeUI(LauncherFakeUIBase):
             def __init__(self):
                 self.option_keys = []
 
@@ -1654,7 +1585,7 @@ class CLICommandTests(unittest.TestCase):
         self.assertNotIn("weixin", fake_ui.option_keys)
 
     def test_voice_config_launcher_disables_dependent_actions_when_voice_not_enabled(self):
-        class FakeUI:
+        class FakeUI(LauncherFakeUIBase):
             def __init__(self):
                 self.options_by_key = {}
 
@@ -1771,7 +1702,7 @@ class CLICommandTests(unittest.TestCase):
         browser_open.assert_called_once_with(f"http://127.0.0.1:{DEFAULT_WEB_CLIENT_PORT}")
 
     def test_interactive_launcher_setup_opens_setup_menu(self):
-        class FakeUI:
+        class FakeUI(LauncherFakeUIBase):
             def __init__(self):
                 self.choices = iter([
                     SimpleNamespace(key="setup", disabled=False),
@@ -1809,7 +1740,7 @@ class CLICommandTests(unittest.TestCase):
         resetup_launcher.assert_called_once()
 
     def test_interactive_launcher_hides_setup_when_no_agents_exist(self):
-        class FakeUI:
+        class FakeUI(LauncherFakeUIBase):
             def __init__(self):
                 self.choices = iter([
                     SimpleNamespace(key="exit", disabled=False),
@@ -1851,7 +1782,7 @@ class CLICommandTests(unittest.TestCase):
         handle_init_mock.assert_not_called()
 
     def test_interactive_launcher_help_prints_command_guide(self):
-        class FakeUI:
+        class FakeUI(LauncherFakeUIBase):
             def __init__(self):
                 self.choices = iter([
                     SimpleNamespace(key="help", disabled=False),
@@ -1895,7 +1826,7 @@ class CLICommandTests(unittest.TestCase):
         self.assertNotIn("starts the API channel in the foreground", fake_ui.panels[0][1])
 
     def test_interactive_launcher_setup_success_returns_home_without_pause(self):
-        class FakeUI:
+        class FakeUI(LauncherFakeUIBase):
             def __init__(self):
                 self.choices = iter([
                     SimpleNamespace(key="setup", disabled=False),
@@ -2199,7 +2130,7 @@ class CLICommandTests(unittest.TestCase):
         self.assertEqual(config["channels"]["voice"]["api_key"], "soniox-key")
 
     def test_channel_setup_intro_shows_runtime_and_config(self):
-        class FakeUI:
+        class FakeUI(LauncherFakeUIBase):
             interactive = True
 
             def __init__(self):
