@@ -36,6 +36,7 @@ from ...tools.image_generation_tool import (
 )
 from ...tools.search_tool import is_placeholder_api_key, normalize_search_provider
 from ..base import BaseAgentConfig, BaseAgentRunner
+from .config_loader import load_agent_config
 from ..voice.config import (
     SONIOX_KEY_PLACEHOLDER,
     VoiceChannelConfig,
@@ -76,14 +77,7 @@ def config_path(config_dir: Path) -> Path:
 
 
 def load_config(config_dir: Path) -> dict[str, Any]:
-    path = config_path(config_dir)
-    if not path.is_file():
-        raise FileNotFoundError(f"Config not found: {path}")
-    with path.open("r", encoding="utf-8") as handle:
-        data = yaml.safe_load(handle) or {}
-    if not isinstance(data, dict):
-        raise ValueError(f"Configuration must be a mapping: {path}")
-    return data
+    return load_agent_config(config_dir, require_file=True)
 
 
 def validate_config(data: dict[str, Any]) -> None:

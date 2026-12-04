@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
-import yaml
+from .config_loader import load_agent_config
 
 
 CHANNEL_API = "api"
@@ -25,14 +25,10 @@ class ChannelSelectionError(ValueError):
 
 def load_config_file(config_dir: Path) -> dict[str, Any]:
     """Load config.yaml if present; return an empty dict when absent."""
-    path = config_dir / "config.yaml"
-    if not path.is_file():
-        return {}
-    with path.open("r", encoding="utf-8") as handle:
-        data = yaml.safe_load(handle) or {}
-    if not isinstance(data, dict):
-        raise ChannelSelectionError(f"Configuration must be a mapping: {path}")
-    return data
+    try:
+        return load_agent_config(config_dir, require_file=False)
+    except ValueError as exc:
+        raise ChannelSelectionError(str(exc)) from exc
 
 
 def default_runtime_channels(config: Mapping[str, Any]) -> list[str]:

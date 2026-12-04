@@ -1,0 +1,54 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+jobs:
+  build-wheel:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build frontend static assets
+        run: |
+          cd frontend
+          npm ci
+          npm run build
+
+      - uses: astral-sh/setup-uv@v5
+
+      - name: Build Python wheel
+        run: uv build --wheel
+
+      - name: Assert wheel contains built-in web UI
+        run: |
+          python <<'PY'
+          import zipfile
+          from pathlib import Path
+
+          wheels = sorted(Path("dist").glob("*.whl"))
+          if not wheels:
+              raise SystemExit("No wheel produced in dist/")
+          wheel = wheels[-1]
+          with zipfile.ZipFile(wheel) as archive:
+              names = archive.namelist()
+          target = "xagent/interfaces/static/index.html"
+          if not any(name.endswith(target) for name in names):
+              raise SystemExit(f"Missing {target} in {wheel.name}; found static entries: "
+                                 f"{[n for n in names if 'interfaces/static' in n][:20]}")
+          print(f"OK: {wheel.name} includes {target}")
+          PY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-wheel
+          path: dist/*.whl
