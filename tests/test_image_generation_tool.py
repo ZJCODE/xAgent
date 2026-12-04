@@ -10,20 +10,7 @@ from xagent.tools.image_generation_tool import (
     normalize_image_generation_provider,
 )
 
-
-class FakeImages:
-    def __init__(self, response):
-        self.response = response
-        self.calls = []
-
-    async def generate(self, **kwargs):
-        self.calls.append(kwargs)
-        return self.response
-
-
-class FakeOpenAIClient:
-    def __init__(self, response):
-        self.images = FakeImages(response)
+from tests.support.fakes import FakeOpenAIClient
 
 
 class FakeHTTPResponse:
@@ -65,7 +52,7 @@ class ImageGenerationToolTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             tool = create_image_generation_tool(
                 {"provider": "openai"},
-                client=FakeOpenAIClient(SimpleNamespace(data=[])),
+                client=FakeOpenAIClient(images_response=SimpleNamespace(data=[])),
                 workspace_dir=tmpdir,
             )
 
@@ -132,7 +119,7 @@ class ImageGenerationToolTests(unittest.IsolatedAsyncioTestCase):
                 )
             ]
         )
-        client = FakeOpenAIClient(response)
+        client = FakeOpenAIClient(images_response=response)
 
         with tempfile.TemporaryDirectory() as tmpdir:
             tool = create_image_generation_tool(
@@ -169,7 +156,7 @@ class ImageGenerationToolTests(unittest.IsolatedAsyncioTestCase):
                 )
             ]
         )
-        client = FakeOpenAIClient(response)
+        client = FakeOpenAIClient(images_response=response)
 
         with tempfile.TemporaryDirectory() as tmpdir:
             tool = create_image_generation_tool(
@@ -283,7 +270,7 @@ class ImageGenerationToolTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             tool = create_image_generation_tool(
                 {"provider": "openai"},
-                client=FakeOpenAIClient(SimpleNamespace(data=[])),
+                client=FakeOpenAIClient(images_response=SimpleNamespace(data=[])),
                 workspace_dir=tmpdir,
             )
 

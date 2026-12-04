@@ -100,64 +100,35 @@ from .setup import (
 )
 from .terminal_ui import MenuOption, ReturnToLauncherHome, TerminalUI
 from .web_client import web_client_config, web_client_paths
+from .launcher_menus import (
+    AGENT_MENU_ROWS,
+    INSPECT_CONFIG_ROWS,
+    INSPECT_IDENTITY_ROWS,
+    INSPECT_MEMORY_ROWS,
+    INSPECT_MESSAGE_ROWS,
+    INSPECT_SKILLS_ROWS,
+    INSPECT_TASKS_ROWS,
+    INSPECT_TOP_LEVEL_ROWS,
+    MAIN_LAUNCHER_ROWS,
+    PARTIAL_UPDATE_ROWS,
+    SETUP_MENU_ROW,
+    SETUP_MENU_ROW_INITIAL,
+    VOICE_RESETUP_ROWS,
+    menu_options,
+)
 from .wizard_prompts import prompt_positive_int_terminal_ui
 
 
 def _launcher_options(*, initialized: bool, has_agents: bool = True) -> list[MenuOption]:
-    setup_title = "Setup"
-    setup_description = (
-        "Review and update your current setup."
-        if initialized
-        else "Create config, identity, workspace, memory, and tasks."
-    )
-    options = [
-        MenuOption(
-            key="agent",
-            title="Agents",
-            description="Create, switch, or inspect managed agents.",
-        ),
-        MenuOption(
-            key="runtime",
-            title="Runtime",
-            description="Start, stop, or inspect the Agent; other channels connect on demand.",
-            disabled=not initialized,
-        ),
-        MenuOption(
-            key="channel",
-            title="Channel",
-            description="Open chat; connect, disconnect, or configure individual channels.",
-            disabled=not initialized,
-        ),
-        MenuOption(
-            key="web",
-            title="Web UI",
-            description="Manage the browser web client.",
-        ),
-        MenuOption(
-            key="inspect",
-            title="Inspect",
-            description="Read config, identity, memory, and message state.",
-            disabled=not initialized,
-        ),
-        MenuOption(
-            key="help",
-            title="Help",
-            description="Learn the common xAgent commands and when to use them.",
-        ),
-        MenuOption(
-            key="exit",
-            title="Exit",
-            description="Close the launcher.",
-        ),
-    ]
+    disabled = frozenset()
+    if not initialized:
+        disabled = frozenset({"runtime", "channel", "inspect"})
+    options = menu_options(MAIN_LAUNCHER_ROWS, disabled_keys=disabled)
     if has_agents:
+        setup_row = SETUP_MENU_ROW if initialized else SETUP_MENU_ROW_INITIAL
         options.insert(
             5,
-            MenuOption(
-                key="setup",
-                title=setup_title,
-                description=setup_description,
-            ),
+            MenuOption(setup_row.key, setup_row.title, setup_row.description),
         )
     return options
 
@@ -357,12 +328,12 @@ def _voice_is_configured(config: dict[str, Any]) -> bool:
 def _voice_resetup_options(config: dict[str, Any]) -> list[MenuOption]:
     voice_configured = _voice_is_configured(config)
     disable_description = "Remove channels.voice from config." if voice_configured else "Voice is already disabled."
+    disabled_keys = frozenset() if voice_configured else frozenset({"voice", "interruptions", "disable"})
+    options = menu_options(VOICE_RESETUP_ROWS, disabled_keys=disabled_keys)
     return [
-        MenuOption("api_key", "Configure Voice", "Set the Soniox API key; other settings keep their defaults."),
-        MenuOption("voice", "Speaking voice", "Choose the voice used for spoken replies.", disabled=not voice_configured),
-        MenuOption("interruptions", "Allow interruptions", "Enable or disable interruption during replies.", disabled=not voice_configured),
-        MenuOption("disable", "Disable", disable_description, disabled=not voice_configured),
-        MenuOption("back", "Back", "Return to Voice."),
+        MenuOption(option.key, option.title, disable_description if option.key == "disable" else option.description,
+                   disabled=option.disabled)
+        for option in options
     ]
 
 
@@ -392,18 +363,16 @@ def _partial_update_options(config_dir: Path) -> list[MenuOption]:
         if observability_available
         else "Requires an OpenAI-compatible model API. Update Model first."
     )
+    observability_disabled = frozenset() if observability_available else frozenset({"observability"})
+    options = menu_options(PARTIAL_UPDATE_ROWS, disabled_keys=observability_disabled)
     return [
-        MenuOption("model", "Model", "Update the main model provider, model, API key, or custom endpoint."),
-        MenuOption("search", "Search", "Change provider-native web search."),
-        MenuOption("image_generation", "Image", "Enable or update image generation provider settings."),
         MenuOption(
-            "observability",
-            "Observability",
-            observability_description,
-            disabled=not observability_available,
-        ),
-        MenuOption("voice", "Voice", "Configure shared Soniox voice and interruption preferences."),
-        MenuOption("back", "Back", "Return to Setup. Agent controls live under Runtime."),
+            option.key,
+            option.title,
+            observability_description if option.key == "observability" else option.description,
+            disabled=option.disabled,
+        )
+        for option in options
     ]
 
 
@@ -1608,12 +1577,7 @@ def _run_inspect_section(
 
 
 def _run_config_inspect_launcher(ui: TerminalUI, config_dir: Path) -> None:
-    actions = [
-        MenuOption("show", "Show", "Print config.yaml."),
-        MenuOption("validate", "Validate", "Parse and validate config.yaml."),
-        MenuOption("path", "Path", "Print the config file path."),
-        MenuOption("back", "Back", "Return to Inspect."),
-    ]
+    actions = menu_options(INSPECT_CONFIG_ROWS)
     _run_inspect_section(
         ui,
         config_dir,
@@ -1624,11 +1588,7 @@ def _run_config_inspect_launcher(ui: TerminalUI, config_dir: Path) -> None:
 
 
 def _run_identity_inspect_launcher(ui: TerminalUI, config_dir: Path) -> None:
-    actions = [
-        MenuOption("show", "Show", "Print identity.md."),
-        MenuOption("path", "Path", "Print the identity file path."),
-        MenuOption("back", "Back", "Return to Inspect."),
-    ]
+    actions = menu_options(INSPECT_IDENTITY_ROWS)
     _run_inspect_section(
         ui,
         config_dir,
@@ -1641,12 +1601,7 @@ def _run_identity_inspect_launcher(ui: TerminalUI, config_dir: Path) -> None:
 def _run_memory_inspect_launcher(ui: TerminalUI, config_dir: Path) -> None:
     from .runtime import handle_memory
 
-    actions = [
-        MenuOption("stats", "Stats", "Show memory file counts and bytes."),
-        MenuOption("list", "List", "Choose how many recent daily journal days to print."),
-        MenuOption("search", "Search", "Search memory markdown files."),
-        MenuOption("back", "Back", "Return to Inspect."),
-    ]
+    actions = menu_options(INSPECT_MEMORY_ROWS)
 
     def run_action(key: str) -> Optional[int]:
         if key == "stats":
@@ -1673,11 +1628,7 @@ def _run_memory_inspect_launcher(ui: TerminalUI, config_dir: Path) -> None:
 
 
 def _run_message_inspect_launcher(ui: TerminalUI, config_dir: Path) -> None:
-    actions = [
-        MenuOption("stats", "Stats", "Show message stream storage stats."),
-        MenuOption("list", "List", "Choose how many recent stored messages to print."),
-        MenuOption("back", "Back", "Return to Inspect."),
-    ]
+    actions = menu_options(INSPECT_MESSAGE_ROWS)
 
     def run_action(key: str) -> Optional[int]:
         if key == "stats":
@@ -1691,13 +1642,7 @@ def _run_message_inspect_launcher(ui: TerminalUI, config_dir: Path) -> None:
 
 
 def _run_skills_inspect_launcher(ui: TerminalUI, config_dir: Path) -> None:
-    actions = [
-        MenuOption("summary", "Summary", "Show skill counts and validation totals."),
-        MenuOption("list", "List", "List skill packages."),
-        MenuOption("search", "Search", "Search skill files."),
-        MenuOption("validate", "Validate", "Validate all skills."),
-        MenuOption("back", "Back", "Return to Inspect."),
-    ]
+    actions = menu_options(INSPECT_SKILLS_ROWS)
 
     def run_action(key: str) -> Optional[int]:
         if key == "summary":
@@ -1715,14 +1660,7 @@ def _run_skills_inspect_launcher(ui: TerminalUI, config_dir: Path) -> None:
 
 
 def _run_tasks_inspect_launcher(ui: TerminalUI, config_dir: Path) -> None:
-    actions = [
-        MenuOption("summary", "Summary", "Show scheduled task counts."),
-        MenuOption("scheduled", "Scheduled", "List active and paused tasks."),
-        MenuOption("attention", "Needs attention", "List failed tasks."),
-        MenuOption("archive", "Archive", "List completed tasks."),
-        MenuOption("all", "All", "List every task lifecycle state."),
-        MenuOption("back", "Back", "Return to Inspect."),
-    ]
+    actions = menu_options(INSPECT_TASKS_ROWS)
     _run_inspect_section(
         ui,
         config_dir,
@@ -1735,13 +1673,8 @@ def _run_tasks_inspect_launcher(ui: TerminalUI, config_dir: Path) -> None:
 
 
 def _agent_launcher_options(*, has_agents: bool) -> list[MenuOption]:
-    return [
-        MenuOption("create", "Create Agent", "Create a new managed agent."),
-        MenuOption("switch", "Switch Agent", "Choose the active agent.", disabled=not has_agents),
-        MenuOption("list", "List Agents", "Show registered agents.", disabled=not has_agents),
-        MenuOption("delete", "Delete Agent", "Delete an agent and all of its local data.", disabled=not has_agents),
-        MenuOption("back", "Back", "Return to the main launcher."),
-    ]
+    disabled = frozenset() if has_agents else frozenset({"switch", "list", "delete"})
+    return menu_options(AGENT_MENU_ROWS, disabled_keys=disabled)
 
 
 def _agent_selection_options(registry, *, include_back: bool = False) -> list[MenuOption]:
@@ -1904,15 +1837,7 @@ def _run_agent_launcher() -> int:
 
 def _run_inspect_launcher(config_dir: Path) -> int:
     ui = TerminalUI()
-    sections = [
-        MenuOption("config", "Config", "Inspect config.yaml."),
-        MenuOption("identity", "Identity", "Inspect identity.md."),
-        MenuOption("memory", "Memory", "Inspect long-term memory files."),
-        MenuOption("message", "Message", "Inspect stored conversation messages."),
-        MenuOption("skills", "Skills", "Inspect Agent Skills packages."),
-        MenuOption("tasks", "Tasks", "Inspect scheduled task files."),
-        MenuOption("back", "Back", "Return to the main launcher."),
-    ]
+    sections = menu_options(INSPECT_TOP_LEVEL_ROWS)
 
     launchers = {
         "config": _run_config_inspect_launcher,

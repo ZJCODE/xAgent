@@ -988,19 +988,23 @@ class CLICommandTests(unittest.TestCase):
         args = starter.call_args.args[0]
         self.assertEqual(args.config_dir, "/tmp/xagent")
 
-    def test_runtime_overview_flags_search_missing_key(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            _write_runtime(tmpdir)
-            config_path = Path(tmpdir) / "config.yaml"
-            config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
-            config["search"] = {"provider": "deepseek"}
-            config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
-
-            overview = build_runtime_overview(Path(tmpdir))
-
-        search = next(item for item in overview.items if item.name == "Search")
-        self.assertEqual(search.status, STATUS_ERROR)
-        self.assertEqual(search.detail, "API key")
+    def test_runtime_overview_flags_feature_missing_api_key(self):
+        cases = (
+            ("search", {"provider": "deepseek"}, "Search"),
+            ("image_generation", {"provider": "qwen"}, "Image"),
+        )
+        for config_key, feature_patch, item_name in cases:
+            with self.subTest(feature=config_key):
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    _write_runtime(tmpdir)
+                    config_path = Path(tmpdir) / "config.yaml"
+                    config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+                    config[config_key] = feature_patch
+                    config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
+                    overview = build_runtime_overview(Path(tmpdir))
+                item = next(row for row in overview.items if row.name == item_name)
+                self.assertEqual(item.status, STATUS_ERROR)
+                self.assertEqual(item.detail, "API key")
 
     def test_runtime_overview_uses_friendly_idle_copy_for_stopped_api_and_web_client(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1024,20 +1028,6 @@ class CLICommandTests(unittest.TestCase):
         voice = next(item for item in overview.items if item.name == "Voice")
         self.assertEqual(voice.value, "not set")
         self.assertEqual(voice.detail, "")
-
-    def test_runtime_overview_flags_image_generation_missing_key(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            _write_runtime(tmpdir)
-            config_path = Path(tmpdir) / "config.yaml"
-            config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
-            config["image_generation"] = {"provider": "qwen"}
-            config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
-
-            overview = build_runtime_overview(Path(tmpdir))
-
-        image = next(item for item in overview.items if item.name == "Image")
-        self.assertEqual(image.status, STATUS_ERROR)
-        self.assertEqual(image.detail, "API key")
 
     def test_runtime_overview_shows_api_and_web_client_when_running(self):
         with tempfile.TemporaryDirectory() as tmpdir:

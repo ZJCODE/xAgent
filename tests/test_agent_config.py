@@ -97,6 +97,37 @@ class AgentConfigPromptTests(unittest.TestCase):
 _PROVIDER_DEFAULT_8192 = ("openai", "qwen", "anthropic", "custom")
 _DEEPSEEK_OVERRIDE_BUDGETS = (1024, 8192, 65536)
 
+_PROVIDER_MODEL_API_CASES = (
+    ({"name": "openai"}, MODEL_API_OPENAI_RESPONSES),
+    ({"name": "deepseek"}, MODEL_API_OPENAI_CHAT_COMPLETIONS),
+    ({"name": "qwen"}, MODEL_API_OPENAI_CHAT_COMPLETIONS),
+    ({"name": "custom", "model_api": MODEL_API_ANTHROPIC_MESSAGES}, MODEL_API_ANTHROPIC_MESSAGES),
+    ({"name": "anthropic"}, MODEL_API_ANTHROPIC_MESSAGES),
+)
+
+_VISION_SUPPORT_CASES = (
+    ({"name": "openai"}, True),
+    ({"name": "openai", "model": "gpt-6-astra"}, True),
+    ({"name": "openai", "model": "gpt-5.6-terra"}, True),
+    ({"name": "openai", "model": "gpt-5.6-sol"}, True),
+    ({"name": "openai", "model": "gpt-5.4-mini"}, True),
+    ({"name": PROVIDER_QWEN}, True),
+    ({"name": PROVIDER_CUSTOM, "supports_vision": True}, True),
+    ({"name": PROVIDER_CUSTOM}, False),
+    ({"name": PROVIDER_CUSTOM, "supports_vision": False}, False),
+    ({"name": "anthropic"}, False),
+    ({"name": "deepseek"}, True),
+    ({"name": "deepseek", "model": "deepseek-flash"}, True),
+    ({"name": "deepseek", "model": "deepseek-v4-flash"}, True),
+    ({"name": "deepseek", "model": "deepseek-v4-pro"}, False),
+    ({"name": "deepseek", "model": "deepseek-chat"}, False),
+    ({"name": "deepseek", "model": "deepseek-reasoner"}, False),
+    ({"name": "deepseek", "model": "deepseek-v4-flash-vision-exp"}, True),
+    ({"name": "deepseek", "model": "deepseek-v5-unknown"}, True),
+    ({"name": "deepseek", "model": "deepseek-flash", "supports_vision": False}, False),
+    ({"name": "deepseek", "model": "deepseek-v4-pro", "supports_vision": True}, True),
+)
+
 _REASONING_NORMALIZE_SUCCESS = (
     (
         {"name": "openai", "reasoning": {"enabled": True, "effort": "HIGH"}},
@@ -251,26 +282,9 @@ provider:
         )
 
     def test_provider_config_determines_model_api_protocol(self):
-        self.assertEqual(
-            provider_model_api({"name": "openai"}),
-            MODEL_API_OPENAI_RESPONSES,
-        )
-        self.assertEqual(
-            provider_model_api({"name": "deepseek"}),
-            MODEL_API_OPENAI_CHAT_COMPLETIONS,
-        )
-        self.assertEqual(
-            provider_model_api({"name": "qwen"}),
-            MODEL_API_OPENAI_CHAT_COMPLETIONS,
-        )
-        self.assertEqual(
-            provider_model_api({"name": "custom", "model_api": MODEL_API_ANTHROPIC_MESSAGES}),
-            MODEL_API_ANTHROPIC_MESSAGES,
-        )
-        self.assertEqual(
-            provider_model_api({"name": "anthropic"}),
-            MODEL_API_ANTHROPIC_MESSAGES,
-        )
+        for provider_cfg, expected in _PROVIDER_MODEL_API_CASES:
+            with self.subTest(provider=provider_cfg.get("name")):
+                self.assertEqual(provider_model_api(provider_cfg), expected)
 
     def test_provider_capability_detects_vision_providers(self):
         self.assertEqual(
@@ -285,68 +299,9 @@ provider:
                 (PROVIDER_DEEPSEEK, "deepseek-reasoner"): False,
             },
         )
-        self.assertTrue(provider_supports_vision({"name": "openai"}))
-        self.assertTrue(
-            provider_supports_vision({"name": "openai", "model": "gpt-6-astra"})
-        )
-        self.assertTrue(
-            provider_supports_vision({"name": "openai", "model": "gpt-5.6-terra"})
-        )
-        self.assertTrue(
-            provider_supports_vision({"name": "openai", "model": "gpt-5.6-sol"})
-        )
-        self.assertTrue(
-            provider_supports_vision({"name": "openai", "model": "gpt-5.4-mini"})
-        )
-        self.assertTrue(provider_supports_vision({"name": PROVIDER_QWEN}))
-        self.assertTrue(provider_supports_vision({"name": PROVIDER_CUSTOM, "supports_vision": True}))
-        self.assertFalse(provider_supports_vision({"name": PROVIDER_CUSTOM}))
-        self.assertFalse(provider_supports_vision({"name": PROVIDER_CUSTOM, "supports_vision": False}))
-        self.assertFalse(provider_supports_vision({"name": "anthropic"}))
-
-        # DeepSeek: provider-capable with deletable per-model overrides.
-        self.assertTrue(provider_supports_vision({"name": "deepseek"}))
-        self.assertTrue(
-            provider_supports_vision({"name": "deepseek", "model": "deepseek-flash"})
-        )
-        self.assertTrue(
-            provider_supports_vision({"name": "deepseek", "model": "deepseek-v4-flash"})
-        )
-        self.assertFalse(
-            provider_supports_vision({"name": "deepseek", "model": "deepseek-v4-pro"})
-        )
-        self.assertFalse(
-            provider_supports_vision({"name": "deepseek", "model": "deepseek-chat"})
-        )
-        self.assertFalse(
-            provider_supports_vision({"name": "deepseek", "model": "deepseek-reasoner"})
-        )
-        self.assertTrue(
-            provider_supports_vision(
-                {"name": "deepseek", "model": "deepseek-v4-flash-vision-exp"}
-            )
-        )
-        self.assertTrue(
-            provider_supports_vision({"name": "deepseek", "model": "deepseek-v5-unknown"})
-        )
-        self.assertFalse(
-            provider_supports_vision(
-                {
-                    "name": "deepseek",
-                    "model": "deepseek-flash",
-                    "supports_vision": False,
-                }
-            )
-        )
-        self.assertTrue(
-            provider_supports_vision(
-                {
-                    "name": "deepseek",
-                    "model": "deepseek-v4-pro",
-                    "supports_vision": True,
-                }
-            )
-        )
+        for provider_cfg, expected in _VISION_SUPPORT_CASES:
+            with self.subTest(provider=provider_cfg):
+                self.assertEqual(provider_supports_vision(provider_cfg), expected)
 
     def test_provider_config_builds_openai_compatible_client(self):
         with tempfile.TemporaryDirectory() as tmpdir:

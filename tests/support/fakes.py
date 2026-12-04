@@ -30,13 +30,25 @@ class FakeResponses:
         return item
 
 
+class FakeImages:
+    def __init__(self, response):
+        self.response = response
+        self.calls = []
+
+    async def generate(self, **kwargs):
+        self.calls.append(kwargs)
+        return self.response
+
+
 class FakeOpenAIClient:
-    def __init__(self, responses=None, response_api_responses=None):
+    def __init__(self, responses=None, response_api_responses=None, images_response=None):
         responses = responses or []
         self.chat_completions = FakeChatCompletions(responses)
         self.chat = SimpleNamespace(completions=self.chat_completions)
         self.responses_api = FakeResponses(response_api_responses or [])
         self.responses = self.responses_api
+        if images_response is not None:
+            self.images = FakeImages(images_response)
 
 
 class FakeAnthropicMessages:

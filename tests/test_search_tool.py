@@ -7,30 +7,22 @@ from xagent.tools.search_tool import (
     normalize_search_provider,
 )
 
-
-class FakeResponses:
-    def __init__(self, response):
-        self.response = response
-        self.calls = []
-
-    async def create(self, **kwargs):
-        self.calls.append(kwargs)
-        return self.response
-
-
-class FakeOpenAIClient:
-    def __init__(self, response):
-        self.responses = FakeResponses(response)
+from tests.support.fakes import FakeOpenAIClient
 
 
 class SearchToolTests(unittest.IsolatedAsyncioTestCase):
     def test_normalize_search_provider_aliases(self):
-        self.assertEqual(normalize_search_provider("openai_builtin"), "openai")
-        self.assertEqual(normalize_search_provider("deepseek"), "deepseek")
-        self.assertEqual(normalize_search_provider("deepseek_search"), "deepseek")
-        self.assertEqual(normalize_search_provider("deepseek_web_search"), "deepseek")
-        self.assertEqual(normalize_search_provider("deepseek_search_api"), "deepseek")
-        self.assertEqual(normalize_search_provider("off"), "none")
+        aliases = (
+            ("openai_builtin", "openai"),
+            ("deepseek", "deepseek"),
+            ("deepseek_search", "deepseek"),
+            ("deepseek_web_search", "deepseek"),
+            ("deepseek_search_api", "deepseek"),
+            ("off", "none"),
+        )
+        for raw, expected in aliases:
+            with self.subTest(raw=raw):
+                self.assertEqual(normalize_search_provider(raw), expected)
 
     def test_removed_search_provider_and_aliases_are_rejected(self):
         for provider in ("qwen", "dashscope", "qwen_search", "qwen_web_search", "qwen-search", "qwen-web-search", "unsupported_search"):
@@ -58,7 +50,10 @@ class SearchToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("freshness", properties)
 
     async def test_openai_search_rejects_unsupported_parameters(self):
-        tool = create_web_search_tool({"provider": "openai"}, client=FakeOpenAIClient(SimpleNamespace()))
+        tool = create_web_search_tool(
+            {"provider": "openai"},
+            client=FakeOpenAIClient(response_api_responses=[SimpleNamespace()]),
+        )
 
         result = await tool(query="python docs", freshness="day")
 
@@ -91,7 +86,7 @@ class SearchToolTests(unittest.IsolatedAsyncioTestCase):
                 },
             ],
         )
-        client = FakeOpenAIClient(response)
+        client = FakeOpenAIClient(response_api_responses=[response])
         tool = create_web_search_tool(
             {
                 "provider": "openai",
