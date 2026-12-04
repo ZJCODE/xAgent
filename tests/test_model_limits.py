@@ -35,8 +35,23 @@ APIS = (MODEL_API_OPENAI_RESPONSES, MODEL_API_OPENAI_CHAT_COMPLETIONS, MODEL_API
 
 
 def sdk_client(api, handler):
-    client_type = AsyncAnthropic if api == MODEL_API_ANTHROPIC_MESSAGES else AsyncOpenAI
-    return client_type(api_key="local-test-key", http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    if api == MODEL_API_ANTHROPIC_MESSAGES:
+        import httpx2
+
+        async def async_handler(request):
+            result = handler(request)
+            if asyncio.iscoroutine(result):
+                return await result
+            return result
+
+        return AsyncAnthropic(
+            api_key="local-test-key",
+            http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(async_handler)),
+        )
+    return AsyncOpenAI(
+        api_key="local-test-key",
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
 
 
 def success_response(api, text="ok"):
@@ -57,6 +72,10 @@ def success_response(api, text="ok"):
             "id": "chat_test", "object": "chat.completion", "created": 1, "model": "test",
             "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": text}}],
         }
+    if api == MODEL_API_ANTHROPIC_MESSAGES:
+        import httpx2
+
+        return httpx2.Response(200, json=payload)
     return httpx.Response(200, json=payload)
 
 
@@ -110,7 +129,12 @@ class ModelLimitsTests(unittest.IsolatedAsyncioTestCase):
 
                         def handle(request):
                             requests.append(request)
-                            return httpx.Response(status, json={"error": {"type": "api_error", "message": "simulated"}})
+                            payload = {"error": {"type": "api_error", "message": "simulated"}}
+                            if api == MODEL_API_ANTHROPIC_MESSAGES:
+                                import httpx2
+
+                                return httpx2.Response(status, json=payload)
+                            return httpx.Response(status, json=payload)
 
                         async with sdk_client(api, handle) as client:
                             model = ModelClient(client=client, model="test", model_api=api)

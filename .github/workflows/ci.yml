@@ -32,11 +32,29 @@ jobs:
 
       - name: Install package and test dependencies
         run: |
-          uv pip install --system -e .
-          uv pip install --system pytest pytest-asyncio
+          uv sync --frozen
+          uv pip install pytest pytest-asyncio
 
-      - name: pytest
-        run: pytest
+      - name: pytest (fast path)
+        run: uv run pytest -m "not integration and not slow"
+
+  test-full:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install package and test dependencies
+        run: |
+          uv sync --frozen
+          uv pip install pytest pytest-asyncio
+
+      - name: pytest (full suite)
+        run: uv run pytest
 
   frontend-build-smoke:
     runs-on: ubuntu-latest

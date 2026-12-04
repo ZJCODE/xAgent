@@ -28,7 +28,7 @@ dependencies = [
     
     # AI/ML and agents
     "openai>=1.98.0",
-    "anthropic>=0.116.0",
+    "anthropic>=2.0.0",
     "langfuse>=4.14.2,<5",
     "cryptography>=42.0.0",
     
@@ -64,3 +64,15 @@ packages = {find = {include = ["xagent*"], exclude = ["examples*", "tests*", "do
 
 [tool.setuptools.package-data]
 xagent = ["interfaces/static/**", "components/skills/builtin/**"]
+
+[tool.pytest.ini_options]
+markers = [
+    "integration: exercises multi-component runtime flows (excluded from PR fast path)",
+    "slow: long-running or timing-sensitive tests (excluded from PR fast path)",
+    "channel_voice: voice channel and Soniox/WebSocket voice tests",
+    "channel_weixin: WeChat/Weixin adapter tests",
+]
+asyncio_default_fixture_loop_scope = "function"
+filterwarnings = [
+    "ignore:SOCKS support in urllib3 requires:urllib3.exceptions.DependencyWarning",
+]

@@ -13,6 +13,7 @@ from ...tools.image_generation_tool import normalize_image_generation_provider
 from ...tools.search_tool import is_placeholder_api_key, normalize_search_provider
 from ..base import BaseAgentConfig, BaseAgentRunner
 from ..voice.config import VoiceChannelConfig
+from ..channel_status import CHANNEL_LABELS, api_service_target, channel_readiness
 from .channels import (
     CHANNEL_API,
     CHANNEL_WEIXIN,
@@ -45,7 +46,7 @@ def _friendly_overview_error(message: str, *, fallback: str = "Check settings") 
 
 
 def _api_service_target(config: dict[str, Any]) -> str:
-    return _api_service_url(config).removeprefix("http://")
+    return api_service_target(api_config(config)).removeprefix("http://")
 
 
 @dataclass(frozen=True)
@@ -98,8 +99,8 @@ def build_runtime_overview(config_dir: Path) -> RuntimeOverview:
             (
                 _runtime_item(runtime),
                 _web_client_item(config_dir, config),
-                _service_item(config_dir, CHANNEL_API, api_config(config), runtime=runtime),
-                _service_item(config_dir, CHANNEL_WEIXIN, weixin_config(config), runtime=runtime),
+                _service_item(config_dir, CHANNEL_API, config, runtime=runtime),
+                _service_item(config_dir, CHANNEL_WEIXIN, config, runtime=runtime),
                 _voice_item(config_dir, config, runtime=runtime),
                 _model_item(config),
                 _search_item(config),
@@ -251,30 +252,29 @@ def _voice_item(config_dir: Path, config: dict[str, Any], *, runtime: dict[str, 
     return OverviewItem("Voice", "configured", STATUS_OK, "Browser / WebSocket devices")
 
 
-def _api_service_url(config: dict[str, Any]) -> str:
-    host = str(config.get("host") or BaseAgentConfig.DEFAULT_HOST).strip() or BaseAgentConfig.DEFAULT_HOST
-    port = str(config.get("port") or BaseAgentConfig.DEFAULT_PORT).strip() or str(BaseAgentConfig.DEFAULT_PORT)
-    browse_host = host
-    if browse_host == "0.0.0.0":
-        browse_host = "127.0.0.1"
-    if ":" in browse_host and not browse_host.startswith("["):
-        browse_host = f"[{browse_host}]"
-    return f"http://{browse_host}:{port}"
-
-
-def _service_item(config_dir: Path, channel: str, config: dict[str, Any], *, runtime: dict[str, Any] | None = None) -> OverviewItem:
+def _service_item(
+    config_dir: Path,
+    channel: str,
+    agent_config: dict[str, Any],
+    *,
+    runtime: dict[str, Any] | None = None,
+) -> OverviewItem:
     runtime = runtime or runtime_snapshot(config_dir)
-    title = {CHANNEL_API: "API", CHANNEL_WEIXIN: "Weixin"}.get(channel, channel)
+    title = CHANNEL_LABELS.get(channel, channel)
+    readiness = channel_readiness(agent_config, channel)
+    channel_cfg = api_config(agent_config) if channel == CHANNEL_API else weixin_config(agent_config)
     active = runtime.get("channels", {}).get(channel)
     if isinstance(active, dict):
         state, status, error = _channel_state(runtime, channel)
-        return OverviewItem(title, state, status, error or (_api_service_target(config) if channel == CHANNEL_API else ""))
-    if channel == CHANNEL_WEIXIN and not config.get("account_id"):
+        fallback_detail = readiness.detail.removeprefix("http://") if channel == CHANNEL_API else readiness.detail
+        return OverviewItem(title, state, status, error or fallback_detail)
+    if channel == CHANNEL_WEIXIN and not readiness.configured:
         return OverviewItem("Weixin", "not set", STATUS_DISABLED, "Setup")
-    if channel == CHANNEL_API and config.get("enabled", True) is False:
+    if channel == CHANNEL_API and channel_cfg.get("enabled", True) is False:
         return OverviewItem("API", "off", STATUS_DISABLED, "Resetup")
     state, status, error = _channel_state(runtime or runtime_snapshot(config_dir), channel)
-    return OverviewItem(title, state, status, error or (_api_service_target(config) if channel == CHANNEL_API else ""))
+    fallback_detail = readiness.detail.removeprefix("http://") if channel == CHANNEL_API else readiness.detail
+    return OverviewItem(title, state, status, error or fallback_detail)
 
 
 def _web_client_item(config_dir: Path, config: dict[str, Any]) -> OverviewItem:

@@ -1,4 +1,8 @@
 """WS voice replaces host capture without reviving old startup or routing paths."""
+import pytest
+
+pytestmark = [pytest.mark.channel_voice, pytest.mark.integration]
+
 import argparse
 import io
 import tempfile

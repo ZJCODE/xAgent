@@ -1,4 +1,8 @@
 """Authority, private transport, queue admission, and restart receipts."""
+import pytest
+
+pytestmark = pytest.mark.integration
+
 import asyncio
 import json
 import os
