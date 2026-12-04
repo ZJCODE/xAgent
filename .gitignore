@@ -29,9 +29,8 @@ env/
 # macOS
 .DS_Store
 
-# Built-in web UI (Vite output; built in Release CI and local `npm run build`)
+# Built-in web UI (Vite output from `cd frontend && npm run build`)
 xagent/interfaces/static/**
-!xagent/interfaces/static/README.md
 
 # Frontend
 frontend/node_modules/

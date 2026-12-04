@@ -16,11 +16,11 @@ cd xAgent
 uv sync
 ```
 
-开发依赖（含 pytest）通过 `uv sync` 一并安装；锁文件为 `uv.lock`，CI 外本地也可用 `uv sync --frozen` 复现相同依赖集。
+开发依赖（含 pytest）通过 `uv sync` 一并安装；锁文件为 `uv.lock`，本地也可用 `uv sync --frozen` 复现相同依赖集。
 
 ## 测试前：构建前端静态资源 / Build frontend before tests
 
-产物写入 `xagent/interfaces/static/`（见该目录下 `README.md`），默认被 `.gitignore` 忽略。
+产物写入 `xagent/interfaces/static/`（由 `frontend` 构建生成，不在 git 中，见 `.gitignore`）。
 
 ```bash
 cd frontend
@@ -33,7 +33,7 @@ cd ..
 
 ### pytest
 
-**日常快速路径**（跳过 `integration` 与 `slow` 标记，与已移除的 PR CI 快速 job 一致）：
+**日常快速路径**（跳过 `integration` 与 `slow` 标记）：
 
 ```bash
 uv run pytest -m "not integration and not slow"
@@ -53,8 +53,6 @@ uv run pytest
 - 仅需嵌入式静态服务时，执行一次 `npm run build` 即可。
 
 ## 发布 wheel / Release build
-
-与 [`.github/workflows/release.yml`](../.github/workflows/release.yml) 中的步骤一致：
 
 ```bash
 cd frontend
@@ -86,12 +84,3 @@ if not any(name.endswith(target) for name in names):
 print(f"OK: {wheel.name} includes {target}")
 PY
 ```
-
-## GitHub Actions 发布工作流（可选）/ Optional GitHub release workflow
-
-仓库**不再**在 PR 或 `main` 上跑日常 CI（`ci.yml` 已移除）。仅在需要发布构件时：
-
-- 推送匹配 `v*` 的 **tag** 会触发 `Release` 工作流：构建前端 → `uv build --wheel` → 校验 `index.html` → 上传 `dist/*.whl` 为 workflow artifact。
-- 也可在 GitHub 上对 `Release` 工作流使用 **workflow_dispatch** 手动运行。
-
-工作流当前**不会**自动创建 GitHub Release 页面或上传 release 资产；从 Actions 下载 artifact 后，可按项目习惯手动发布或扩展 `release.yml`。

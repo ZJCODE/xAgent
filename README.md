@@ -51,7 +51,7 @@ The interactive launcher will guide you through creating and managing your agent
 
 ## Development
 
-Contributing or running from a git checkout? Install with `uv sync`, build the frontend before tests (`cd frontend && npm ci && npm run build` — static assets are not in git), then use `uv run pytest -m "not integration and not slow"` for the usual fast path. Wheel builds and optional tag-based Release CI are documented in [docs/local-dev-and-release.md](docs/local-dev-and-release.md).
+Contributing or running from a git checkout? See [docs/local-dev-and-release.md](docs/local-dev-and-release.md) for install, tests, frontend build, and local wheel release.
 
 ## Updating
 
