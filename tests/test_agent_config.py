@@ -94,64 +94,67 @@ class AgentConfigPromptTests(unittest.TestCase):
         self.assertEqual(AgentConfig.MEMORY_RECENT_MAX_CHARS, 8000)
         self.assertEqual(AgentConfig.MEMORY_WINDOW_OVERLAP_RATIO, 0.2)
 
+_PROVIDER_DEFAULT_8192 = ("openai", "qwen", "anthropic", "custom")
+_DEEPSEEK_OVERRIDE_BUDGETS = (1024, 8192, 65536)
+
+_REASONING_NORMALIZE_SUCCESS = (
+    (
+        {"name": "openai", "reasoning": {"enabled": True, "effort": "HIGH"}},
+        ReasoningConfig(enabled=True, effort="high"),
+    ),
+    (
+        {"name": "openai", "reasoning": {"enabled": True, "effort": "MAX"}},
+        ReasoningConfig(enabled=True, effort="max"),
+    ),
+    (
+        {"name": "deepseek", "reasoning": {"enabled": True, "effort": "LOW"}},
+        ReasoningConfig(enabled=True, effort="low"),
+    ),
+    (
+        {"name": "deepseek", "reasoning": {"enabled": True, "effort": "xhigh"}},
+        ReasoningConfig(enabled=True, effort="xhigh"),
+    ),
+    (
+        {"name": "qwen", "reasoning": {"enabled": True, "budget_tokens": 4096}},
+        ReasoningConfig(enabled=True, budget_tokens=4096),
+    ),
+    (
+        {
+            "name": "anthropic",
+            "max_tokens": 16000,
+            "reasoning": {"enabled": True, "budget_tokens": 8000},
+        },
+        ReasoningConfig(enabled=True, budget_tokens=8000),
+    ),
+)
+
+
 class ProviderConfigTests(unittest.TestCase):
     def test_provider_output_budget_defaults_and_explicit_override(self):
         runner = BaseAgentRunner.__new__(BaseAgentRunner)
         self.assertEqual(runner._get_provider_max_tokens({"provider": {"name": "deepseek"}}), 32768)
-        for provider in ("openai", "qwen", "anthropic", "custom"):
-            self.assertEqual(runner._get_provider_max_tokens({"provider": {"name": provider}}), 8192)
-        for budget in (1024, 8192, 65536):
-            self.assertEqual(runner._get_provider_max_tokens({
-                "provider": {"name": "deepseek", "max_tokens": budget},
-            }), budget)
+        for provider in _PROVIDER_DEFAULT_8192:
+            with self.subTest(provider=provider):
+                self.assertEqual(
+                    runner._get_provider_max_tokens({"provider": {"name": provider}}),
+                    8192,
+                )
+        for budget in _DEEPSEEK_OVERRIDE_BUDGETS:
+            with self.subTest(budget=budget):
+                self.assertEqual(
+                    runner._get_provider_max_tokens({
+                        "provider": {"name": "deepseek", "max_tokens": budget},
+                    }),
+                    budget,
+                )
 
     def test_reasoning_config_normalizes_supported_provider_controls(self):
-        self.assertEqual(
-            normalize_reasoning_config({
-                "name": "openai",
-                "reasoning": {"enabled": True, "effort": "HIGH"},
-            }),
-            ReasoningConfig(enabled=True, effort="high"),
-        )
-        self.assertEqual(
-            normalize_reasoning_config({
-                "name": "openai",
-                "reasoning": {"enabled": True, "effort": "MAX"},
-            }),
-            ReasoningConfig(enabled=True, effort="max"),
-        )
+        for provider_cfg, expected in _REASONING_NORMALIZE_SUCCESS:
+            with self.subTest(provider=provider_cfg.get("name")):
+                self.assertEqual(normalize_reasoning_config(provider_cfg), expected)
         self.assertEqual(
             reasoning_capability("openai").effort_values,
             ("minimal", "low", "medium", "high", "xhigh", "max"),
-        )
-        self.assertEqual(
-            normalize_reasoning_config({
-                "name": "deepseek",
-                "reasoning": {"enabled": True, "effort": "LOW"},
-            }),
-            ReasoningConfig(enabled=True, effort="low"),
-        )
-        self.assertEqual(
-            normalize_reasoning_config({
-                "name": "deepseek",
-                "reasoning": {"enabled": True, "effort": "xhigh"},
-            }),
-            ReasoningConfig(enabled=True, effort="xhigh"),
-        )
-        self.assertEqual(
-            normalize_reasoning_config({
-                "name": "qwen",
-                "reasoning": {"enabled": True, "budget_tokens": 4096},
-            }),
-            ReasoningConfig(enabled=True, budget_tokens=4096),
-        )
-        self.assertEqual(
-            normalize_reasoning_config({
-                "name": "anthropic",
-                "max_tokens": 16000,
-                "reasoning": {"enabled": True, "budget_tokens": 8000},
-            }),
-            ReasoningConfig(enabled=True, budget_tokens=8000),
         )
         self.assertEqual(
             reasoning_capability("deepseek").effort_values,

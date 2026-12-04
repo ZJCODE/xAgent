@@ -100,6 +100,7 @@ from .setup import (
 )
 from .terminal_ui import MenuOption, ReturnToLauncherHome, TerminalUI
 from .web_client import web_client_config, web_client_paths
+from .wizard_prompts import prompt_positive_int_terminal_ui
 
 
 def _launcher_options(*, initialized: bool, has_agents: bool = True) -> list[MenuOption]:
@@ -1557,57 +1558,26 @@ def _print_tasks_list(config_dir: Path, *, scope: str) -> int:
 
 
 def _prompt_message_list_count_terminal_ui(ui: TerminalUI) -> Optional[int]:
-    choice = ui.select(
+    return prompt_positive_int_terminal_ui(
+        ui,
         label="Recent message count",
         subtitle="Choose how many recent stored messages to print.",
-        options=[
-            MenuOption(str(count), str(count), f"Show the latest {count} stored messages.")
-            for count in MESSAGE_LIST_COUNT_CHOICES
-        ]
-        + [MenuOption("custom", "Custom", "Enter a custom number.")],
-        default_index=0,
+        choices=MESSAGE_LIST_COUNT_CHOICES,
+        default=DEFAULT_MESSAGE_LIST_COUNT,
+        option_description=lambda count: f"Show the latest {count} stored messages.",
     )
-    if choice is None:
-        return None
-    if choice.key != "custom":
-        return int(choice.key)
-
-    while True:
-        raw_value = ui.ask_text(
-            "Recent message count",
-            default=str(DEFAULT_MESSAGE_LIST_COUNT),
-            subtitle="Enter a positive whole number.",
-        ).strip()
-        if raw_value.isdigit() and int(raw_value) > 0:
-            return int(raw_value)
-        ui.print_panel("Please enter a positive whole number.", title="Input Required")
 
 
 def _prompt_memory_list_days_terminal_ui(ui: TerminalUI) -> Optional[int]:
-    choice = ui.select(
+    return prompt_positive_int_terminal_ui(
+        ui,
         label="Recent daily journal days",
         subtitle="Choose how many natural days to scan for daily journals.",
-        options=[
-            MenuOption(str(days), str(days), f"Show existing daily journals from the last {days} day(s).")
-            for days in MEMORY_LIST_DAY_CHOICES
-        ]
-        + [MenuOption("custom", "Custom", "Enter a custom number of days.")],
+        choices=MEMORY_LIST_DAY_CHOICES,
+        default=DEFAULT_MEMORY_LIST_DAYS,
         default_index=1,
+        option_description=lambda days: f"Show existing daily journals from the last {days} day(s).",
     )
-    if choice is None:
-        return None
-    if choice.key != "custom":
-        return int(choice.key)
-
-    while True:
-        raw_value = ui.ask_text(
-            "Recent daily journal days",
-            default=str(DEFAULT_MEMORY_LIST_DAYS),
-            subtitle="Enter a positive whole number.",
-        ).strip()
-        if raw_value.isdigit() and int(raw_value) > 0:
-            return int(raw_value)
-        ui.print_panel("Please enter a positive whole number.", title="Input Required")
 
 
 def _run_inspect_section(

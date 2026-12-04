@@ -7,16 +7,7 @@ import httpx
 
 from xagent.interfaces.server import AgentHTTPServer
 
-
-class FakeMessageStorage:
-    def get_stream_info(self):
-        return {"path": "messages.sqlite3"}
-
-    async def get_message_count(self):
-        return 0
-
-    async def clear_messages(self):
-        return None
+from tests.support.fakes import FakeMessageStorage
 
 
 class IdentityAgent:

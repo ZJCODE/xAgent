@@ -37,6 +37,13 @@ from .paths import config_path as _config_path
 from .paths import runtime_dir as _runtime_dir
 from .paths import setup_runtime_dir as _setup_runtime_dir
 from .terminal_ui import MenuOption, ReturnToLauncherHome, SetupCancelled, TerminalUI
+from .wizard_prompts import (
+    prompt_text as _prompt_text,
+    prompt_yes_no as _prompt_yes_no,
+    select_option as _select_option,
+    terminal_prompt_text as _terminal_prompt_text,
+    terminal_prompt_yes_no as _terminal_prompt_yes_no,
+)
 
 SETUP_EXIT_CANCELLED = 130
 
@@ -619,57 +626,6 @@ def _format_identity_markdown(identity: str) -> str:
     return f"# Identity\n\n{identity}\n"
 
 
-def _prompt_text(
-    prompt: str,
-    *,
-    default: Optional[str] = None,
-    input_func: Callable[[str], str] = input,
-) -> str:
-    suffix = f" [{default}]" if default else ""
-    value = input_func(f"{prompt}{suffix}: ").strip()
-    if not value and default is not None:
-        return default
-    return value
-
-
-def _prompt_yes_no(
-    prompt: str,
-    *,
-    default: bool = False,
-    input_func: Callable[[str], str] = input,
-) -> bool:
-    suffix = " [Y/n]" if default else " [y/N]"
-    while True:
-        value = input_func(f"{prompt}{suffix}: ").strip().lower()
-        if not value:
-            return default
-        if value in {"y", "yes"}:
-            return True
-        if value in {"n", "no"}:
-            return False
-        print("Please answer y or n.")
-
-
-def _select_option(
-    title: str,
-    options: Sequence[str],
-    *,
-    default_index: int = 0,
-    input_func: Callable[[str], str] = input,
-) -> str:
-    print(f"\n{title}")
-    for index, option in enumerate(options, 1):
-        print(f"  {index}. {option}")
-
-    while True:
-        raw_choice = input_func("Choose an option number: ").strip()
-        if not raw_choice:
-            return options[default_index]
-        if raw_choice.isdigit():
-            choice = int(raw_choice)
-            if 1 <= choice <= len(options):
-                return options[choice - 1]
-        print(f"Please enter a number from 1 to {len(options)}.")
 
 
 def _model_options(options: Sequence[str]) -> tuple[str, ...]:
@@ -815,17 +771,6 @@ def _terminal_select_model_option(
         choice.key,
         prompt_text=lambda prompt, default: _terminal_prompt_text(ui, prompt, default=default),
     )
-
-
-def _terminal_prompt_text(ui: TerminalUI, prompt: str, *, default: Optional[str] = None) -> str:
-    return ui.ask_text(prompt, default=default)
-
-
-def _terminal_prompt_yes_no(ui: TerminalUI, prompt: str, *, default: bool = False) -> bool:
-    result = ui.confirm(prompt, default=default)
-    if result is None:
-        raise KeyboardInterrupt()
-    return result
 
 
 def _terminal_prompt_multiline_identity(ui: TerminalUI) -> str:

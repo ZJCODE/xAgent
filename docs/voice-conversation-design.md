@@ -3,6 +3,9 @@
 > Historical design notes. Host audio capture has since been retired. See
 > [current voice configuration and WS sessions](voice-config-surface.md).
 
+The staged implementation plan that accompanied this analysis is archived at
+[archive/voice-conversation-plan.md](archive/voice-conversation-plan.md).
+
 Status: analysis and proposal. Nothing here is implemented yet. Written after
 running the current voice channel on a physical device in a real room.
 

@@ -5,10 +5,7 @@ from fastapi import HTTPException
 
 from xagent.interfaces.server import AgentHTTPServer, ChatInput
 
-
-class FakeMessageStorage:
-    async def clear_messages(self):
-        return None
+from tests.support.fakes import FakeMessageStorage
 
 
 class FakeAgent:
