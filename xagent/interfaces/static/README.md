@@ -1,10 +1,3 @@
-# Built-in Web UI static assets
+# Web UI static assets (build output)
 
-This directory is populated by the frontend build (`cd frontend && npm run build`). Files here are **not** tracked in git.
-
-Release CI runs the same build before `uv build --wheel`, so published wheels still ship `index.html` and hashed assets under this tree.
-
-For local development:
-
-- Use `npm run dev` in `frontend/` with `xagent web start`, or
-- Run `npm run build` once when you need the embedded static server without the Vite dev server.
+Populated by `cd frontend && npm run build`. **Not tracked in git.** Release CI builds before `uv build --wheel` so wheels still ship these files. Locally, use `npm run dev` in `frontend/` with `xagent web start`, or run `npm run build` when you need the embedded static server.
