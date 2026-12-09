@@ -6,6 +6,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import List, Literal, Optional, Tuple, cast
 
+from xagent.utils.file_lock import finish_write
 from xagent.utils.search_terms import normalize_terms, score_text
 
 logger = logging.getLogger(__name__)
@@ -302,30 +303,12 @@ class MarkdownMemory:
     @staticmethod
     async def _append_file(path: Path, content: str) -> None:
         """Append *content* to *path*."""
-        await MarkdownMemory._finish_file_write(MarkdownMemory._append_file_sync, path, content)
+        await finish_write(asyncio.to_thread(MarkdownMemory._append_file_sync, path, content), logger=logger)
 
     @staticmethod
     async def _write_file(path: Path, content: str) -> None:
         """Overwrite *path*."""
-        await MarkdownMemory._finish_file_write(MarkdownMemory._write_file_sync, path, content)
-
-    @staticmethod
-    async def _finish_file_write(operation, path: Path, content: str) -> None:
-        """Keep the store write lock held until its worker has really exited."""
-        task = asyncio.create_task(asyncio.to_thread(operation, path, content))
-        try:
-            await asyncio.shield(task)
-        except asyncio.CancelledError:
-            while not task.done():
-                try:
-                    await asyncio.shield(task)
-                except asyncio.CancelledError:
-                    continue
-            try:
-                task.result()
-            except Exception:
-                logger.exception("Memory file write failed during shutdown")
-            raise
+        await finish_write(asyncio.to_thread(MarkdownMemory._write_file_sync, path, content), logger=logger)
 
     @staticmethod
     def _read_text_sync(path: Path) -> str:

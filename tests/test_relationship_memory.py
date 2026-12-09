@@ -12,6 +12,7 @@ from xagent.components.memory import (
     human_display_name,
 )
 from xagent.core.config import AgentConfig
+from xagent.core.experience import participants as experience_participants
 from xagent.core.handlers.memory import MemoryHandler
 from xagent.core.handlers.message import MessageHandler
 from xagent.core.journal import JournalLLMService
@@ -277,7 +278,7 @@ class MemoryHandlerRelationshipTests(unittest.IsolatedAsyncioTestCase):
         for message in messages:
             message.channel = "weixin"
 
-        participants = MemoryHandler._extract_participants(messages)
+        participants = experience_participants(messages)
         keys = {p["key"] for p in participants}
         self.assertEqual(keys, {"weixin:alice", "weixin:bob"})
         self.assertEqual({p["display_name"] for p in participants}, {""})
@@ -290,7 +291,7 @@ class MemoryHandlerRelationshipTests(unittest.IsolatedAsyncioTestCase):
         unnamed.channel = "weixin"
         unnamed.metadata = {"sender_name": "wx_new"}
 
-        participants = MemoryHandler._extract_participants([unnamed, named])
+        participants = experience_participants([unnamed, named])
         self.assertEqual(participants[0]["display_name"], "Alice")
         self.assertEqual(participants[0]["user_id"], "wx_new")
 
@@ -299,7 +300,7 @@ class MemoryHandlerRelationshipTests(unittest.IsolatedAsyncioTestCase):
         with_channel.channel = "api"
         missing_channel = Message.create(content="later", role=RoleType.USER, sender_id="web_user")
 
-        participants = MemoryHandler._extract_participants([with_channel, missing_channel])
+        participants = experience_participants([with_channel, missing_channel])
         self.assertEqual([p["key"] for p in participants], ["api:web_user"])
 
     def test_extract_participants_skips_scheduled_task_source(self):
@@ -313,7 +314,7 @@ class MemoryHandlerRelationshipTests(unittest.IsolatedAsyncioTestCase):
         work_order.channel = "api"
         work_order.metadata = {"source": "scheduled_task"}
 
-        participants = MemoryHandler._extract_participants([human, work_order])
+        participants = experience_participants([human, work_order])
         self.assertEqual([p["key"] for p in participants], ["api:web_user"])
 
     def test_extract_participants_skips_scheduled_inbox_kind(self):
@@ -327,7 +328,7 @@ class MemoryHandlerRelationshipTests(unittest.IsolatedAsyncioTestCase):
         work_order.channel = "api"
         work_order.metadata = {"inbox_kind": "scheduled_turn"}
 
-        participants = MemoryHandler._extract_participants([human, work_order])
+        participants = experience_participants([human, work_order])
         self.assertEqual([p["key"] for p in participants], ["api:web_user"])
 
     async def test_get_relationship_context_respects_card_budget(self):

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -362,6 +363,46 @@ class WorkingContextCompactorTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(snapshot.summary, "stable summary")
             self.assertEqual(store.read().summary, "stable summary")
             self.assertEqual(store.read().covers_through_cursor, 0)
+
+    async def test_cancelling_a_refresh_holds_the_lock_until_its_write_finishes(self):
+        writing, finish = threading.Event(), threading.Event()
+
+        class SlowStore(WorkingContextStore):
+            def write(self, state):
+                writing.set()
+                if not finish.wait(3):
+                    raise TimeoutError("test did not release the write")
+                super().write(state)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / ".working_context.json"
+            storage = _FakeMessageStorage([Message(content="one"), Message(content="two")])
+            first = WorkingContextCompactor(
+                store=SlowStore(path), message_storage=storage,
+                summarizer=_FakeSummarizer(), hot_window=1, roll_slack=0,
+            )
+            second = WorkingContextCompactor(
+                store=WorkingContextStore(path), message_storage=storage,
+                summarizer=_FakeSummarizer(), hot_window=1, roll_slack=0,
+            )
+            writer = asyncio.create_task(first.ensure_fresh())
+            try:
+                self.assertTrue(await asyncio.to_thread(writing.wait, 1))
+                writer.cancel()
+                waiting = asyncio.create_task(second.ensure_fresh())
+                await asyncio.sleep(0.05)
+                self.assertFalse(writer.done())
+                self.assertFalse(waiting.done())
+                waiting.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await asyncio.wait_for(waiting, 1)
+            finally:
+                finish.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await writer
+            view = await asyncio.wait_for(second.ensure_fresh(), 1)
+            self.assertEqual(view.covers_through_cursor, 1)
+            self.assertEqual(second.summarizer.calls, [])
 
     async def test_background_refresh_exception_is_consumed_and_deferred(self):
         class BrokenLockStore(WorkingContextStore):

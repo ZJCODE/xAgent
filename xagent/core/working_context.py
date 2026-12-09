@@ -16,19 +16,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Any, Callable, List, Optional, Protocol
 
-try:
-    import fcntl
-except ImportError:  # pragma: no cover - Windows fallback
-    fcntl = None
-
-try:
-    import msvcrt
-except ImportError:  # pragma: no cover - POSIX platforms
-    msvcrt = None
-
+from ..utils.file_lock import acquire_file_lock, finish_write, hold_file_lock, release_file_lock
 from ..schemas import Message, MessageType, RoleType
 from .config import AgentConfig
+from .experience import is_routine_event
 from .journal import JournalLLMService
+from .outbound import accepts_kwarg
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +33,9 @@ class WorkingContextState:
     covers_through_cursor: int = 0
     updated_at: float = 0.0
     summary: str = ""
+
+    def view(self) -> "WorkingContextView":
+        return WorkingContextView(self.summary.strip(), max(0, int(self.covers_through_cursor)))
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -107,40 +103,11 @@ class WorkingContextStore:
         tmp_path.write_text(payload + "\n", encoding="utf-8")
         tmp_path.replace(self.path)
 
-    def acquire_lock(self) -> IO[str]:
-        self.lock_path.parent.mkdir(parents=True, exist_ok=True)
-        lock_file = self.lock_path.open("a+", encoding="utf-8")
-        try:
-            self._lock_file(lock_file)
-        except Exception:
-            lock_file.close()
-            raise
-        return lock_file
+    def acquire_lock(self, cancelled=None):
+        return acquire_file_lock(self.lock_path, cancelled)
 
     def release_lock(self, lock_file: IO[str]) -> None:
-        try:
-            if fcntl is not None:
-                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
-            elif msvcrt is not None:
-                lock_file.seek(0)
-                msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
-        finally:
-            lock_file.close()
-
-    @staticmethod
-    def _lock_file(lock_file: IO[str]) -> None:
-        if fcntl is not None:
-            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
-            return
-        if msvcrt is not None:
-            lock_file.seek(0)
-            if not lock_file.read(1):
-                lock_file.write("\0")
-                lock_file.flush()
-            lock_file.seek(0)
-            msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
-            return
-        raise RuntimeError("No supported file locking implementation is available")
+        release_file_lock(lock_file)
 
 
 class WorkingContextSummarizer:
@@ -263,11 +230,14 @@ class WorkingContextCompactor:
         async with self._lock:
             if not self._retry_ready():
                 return await self.current_view()
-            lock_file = await asyncio.to_thread(self.store.acquire_lock)
-            try:
+            acquire = self.store.acquire_lock
+            if not accepts_kwarg(acquire, "cancelled"):
+                # Older stores provide a blocking, zero-argument acquisition.
+                def acquire(cancelled):
+                    return self.store.acquire_lock()
+
+            async with hold_file_lock(acquire, self.store.release_lock):
                 return await self._ensure_fresh_locked()
-            finally:
-                await asyncio.to_thread(self.store.release_lock, lock_file)
 
     async def view_for_turn(self) -> WorkingContextView:
         """Return one consistent snapshot and request a non-blocking refresh."""
@@ -305,96 +275,59 @@ class WorkingContextCompactor:
 
     async def current_view(self) -> WorkingContextView:
         state = await asyncio.to_thread(self.store.read)
-        return WorkingContextView(
-            summary=state.summary.strip(),
-            covers_through_cursor=max(0, int(state.covers_through_cursor)),
-        )
+        return state.view()
 
     async def _ensure_fresh_locked(self) -> WorkingContextView:
         state = await asyncio.to_thread(self.store.read)
+        view = state.view()
         try:
             latest = int(await self.message_storage.get_latest_message_cursor())
         except Exception as exc:
             self._defer_retry("cursor read", exc)
-            return WorkingContextView(
-                summary=state.summary.strip(),
-                covers_through_cursor=max(0, int(state.covers_through_cursor)),
-            )
+            return view
 
-        latest = max(0, latest)
-        covers = max(0, int(state.covers_through_cursor))
-        pending = latest - covers
-        threshold = self.hot_window + self.roll_slack
-        if pending <= threshold:
+        roll_end = max(0, latest) - self.hot_window
+        if roll_end <= view.covers_through_cursor + self.roll_slack:
             self._clear_retry()
-            return WorkingContextView(
-                summary=state.summary.strip(),
-                covers_through_cursor=covers,
-            )
-
-        roll_end = latest - self.hot_window
-        if roll_end <= covers:
-            self._clear_retry()
-            return WorkingContextView(
-                summary=state.summary.strip(),
-                covers_through_cursor=covers,
-            )
+            return view
 
         try:
             messages = await self.message_storage.get_messages_in_cursor_range(
-                start_exclusive=covers,
+                start_exclusive=view.covers_through_cursor,
                 end_inclusive=roll_end,
             )
         except Exception as exc:
             self._defer_retry("message load", exc)
-            return WorkingContextView(
-                summary=state.summary.strip(),
-                covers_through_cursor=covers,
-            )
+            return view
 
         records = [
             message.to_experience_record()
             for message in messages
             if self._is_summarizable(message)
         ]
-        if not records and not state.summary.strip():
-            # Advance coverage even when the rolled window had nothing useful,
-            # so we do not keep re-scanning empty gaps.
-            new_state = WorkingContextState(
-                covers_through_cursor=roll_end,
-                updated_at=time.time(),
-                summary=state.summary,
-            )
-            await asyncio.to_thread(self.store.write, new_state)
-            self._clear_retry()
-            return WorkingContextView(summary="", covers_through_cursor=roll_end)
-
-        try:
-            summary = await self.summarizer.summarize(
-                previous_summary=state.summary,
-                records=records,
-            )
-            summary = str(summary or "").strip()
-            if not summary:
-                raise ValueError("Working context summarizer returned empty text")
-        except Exception as exc:
-            self._defer_retry("summarize", exc)
-            return WorkingContextView(
-                summary=state.summary.strip(),
-                covers_through_cursor=covers,
-            )
+        # Empty gaps advance coverage without making a model call.
+        summary = state.summary
+        if records or view.summary:
+            try:
+                summary = await self.summarizer.summarize(
+                    previous_summary=state.summary,
+                    records=records,
+                )
+                summary = str(summary or "").strip()
+                if not summary:
+                    raise ValueError("Working context summarizer returned empty text")
+            except Exception as exc:
+                self._defer_retry("summarize", exc)
+                return view
 
         new_state = WorkingContextState(
             covers_through_cursor=roll_end,
             updated_at=time.time(),
             summary=summary,
         )
-        await asyncio.to_thread(self.store.write, new_state)
+        await finish_write(asyncio.to_thread(self.store.write, new_state))
         self._clear_retry()
-        return WorkingContextView(
-            summary=new_state.summary,
-            covers_through_cursor=roll_end,
-        )
+        return new_state.view()
 
     def _retry_ready(self) -> bool:
         return self._clock() >= self._retry_not_before
@@ -432,5 +365,4 @@ class WorkingContextCompactor:
         if message.type != MessageType.CONTEXT_EVENT:
             return False
         metadata = message.metadata or {}
-        event_type = str(metadata.get("event_type", "observation")).lower()
-        return event_type not in {"heartbeat", "ping", "sensor_tick", "presence_tick"}
+        return not is_routine_event(metadata)

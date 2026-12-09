@@ -16,6 +16,8 @@ from typing import Optional
 
 from xagent.components.memory import Note, NoteStore, RelationshipCard, RelationshipStore
 from xagent.components.memory.note_memory import MAX_BODY_CHARS, MIN_KEY_CHARS
+from xagent.utils.file_lock import finish_write
+from xagent.core.experience import is_memory_worthy, participant
 from xagent.core.config import AgentConfig
 from xagent.core.inbox import is_scheduled_work
 from xagent.core.journal_commits import atomic_write_bytes, read_bytes
@@ -44,21 +46,6 @@ _CONTEXT_CHARS = 6000
 _MAX_SEARCH_TERMS = 24
 _SEARCH_NOTE_LIMIT = 8
 _RECENT_RELATED_LIMIT = 8
-
-
-async def _finish_write(operation):
-    """Keep the caller's lock until cancelled disk workers have stopped."""
-    task = asyncio.create_task(operation)
-    try:
-        return await asyncio.shield(task)
-    except asyncio.CancelledError:
-        while not task.done():
-            try:
-                await asyncio.shield(task)
-            except asyncio.CancelledError:
-                continue
-        task.result()
-        raise
 
 
 def _extract_search_terms(text: str) -> list[str]:
@@ -135,7 +122,7 @@ class MemoryProjector:
 
     async def _save(self, state: dict) -> None:
         content = (json.dumps(state, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-        await _finish_write(asyncio.to_thread(atomic_write_bytes, self.path, content))
+        await finish_write(asyncio.to_thread(atomic_write_bytes, self.path, content))
 
     def projection_files_exist(self) -> bool:
         """True when notes or relationship cards already exist on disk."""
@@ -228,24 +215,24 @@ class MemoryProjector:
 
         return kept_people, cards, existing, related, allowed
 
-    async def project_messages(self, handler, processed: int) -> bool:
+    async def project_messages(self, processed: int, storage, batch_size: int, status: dict) -> bool:
         state = await asyncio.to_thread(self._load)
         if state["cursor"] is None:
             await self.ensure_initialized(processed)
             state = await asyncio.to_thread(self._load)
         if state["pending"] is not None:
-            await _finish_write(self._apply_pending(state))
+            await finish_write(self._apply_pending(state))
         start = state["cursor"]
-        end = min(processed, start + handler.diary_write_batch)
+        end = min(processed, start + batch_size)
         if start >= end:
             return False
 
-        messages = await handler.message_storage.get_messages_in_cursor_range(start, end)
+        messages = await storage.get_messages_in_cursor_range(start, end)
         records: list[dict] = []
         people: dict[str, dict] = {}
         size = 0
         for message in messages:
-            if not handler._is_memory_worthy_experience(message):
+            if not is_memory_worthy(message):
                 continue
             record_id = message.metadata[AgentConfig.MESSAGE_STORAGE_CURSOR_KEY]
             metadata = message.metadata or {}
@@ -265,9 +252,8 @@ class MemoryProjector:
                 "timestamp": message.timestamp,
                 "content": message.content,
             }
-            speakers = handler._extract_participants([message])
-            if speakers:
-                speaker = speakers[0]
+            speaker = participant(message)
+            if speaker:
                 key = self.relationships.primary_key(speaker["key"])
                 record["person"] = key
                 record["sender"] = speaker["key"]
@@ -277,7 +263,7 @@ class MemoryProjector:
             if records and size + cost > self.source_chars:
                 end = record_id - 1
                 break
-            if speakers:
+            if speaker:
                 existing_person = people.get(key)
                 if existing_person and not speaker.get("display_name"):
                     speaker["display_name"] = existing_person.get("display_name", "")
@@ -315,12 +301,11 @@ class MemoryProjector:
             else:
                 summary = "; ".join(issues)
                 logger.warning("Dropped invalid projection items after retry: %s", summary)
-                if hasattr(handler, "_last_maintenance") and isinstance(handler._last_maintenance, dict):
-                    handler._last_maintenance["projection_error"] = summary
+                status["projection_error"] = summary
 
         state["pending"] = pending
         await self._save(state)
-        await _finish_write(self._apply_pending(state))
+        await finish_write(self._apply_pending(state))
         return end < processed
 
     async def _prepare(

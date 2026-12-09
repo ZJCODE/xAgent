@@ -14,17 +14,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, Iterable, List, Optional
 
-try:
-    import fcntl
-except ImportError:  # pragma: no cover - Windows fallback
-    fcntl = None
-
-try:
-    import msvcrt
-except ImportError:  # pragma: no cover - POSIX platforms
-    msvcrt = None
-
+from ...utils.file_lock import acquire_file_lock, release_file_lock
 from ..config import AgentConfig
+from ..experience import participants
 from ..inbox import is_scheduled_work
 from ..providers import maintenance_reasoning_config
 from .task_receipts import DeliveryRejectedError, DeliveryUncertainError, sync_task_directory as _fsync_directory
@@ -134,29 +126,11 @@ def save_contacts(contacts_file: Path, contacts: List[ContactEntry]) -> None:
 def _file_process_lock(target_file: Path):
     """Cross-process exclusive lock protecting JSON read-modify-write."""
     lock_path = target_file.with_name(target_file.name + ".lock")
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    lock_handle = lock_path.open("a+", encoding="utf-8")
+    handle = acquire_file_lock(lock_path)
     try:
-        if fcntl is not None:
-            fcntl.flock(lock_handle.fileno(), fcntl.LOCK_EX)
-        else:
-            lock_handle.seek(0)
-            if not lock_handle.read(1):
-                lock_handle.write("\0")
-                lock_handle.flush()
-            lock_handle.seek(0)
-            msvcrt.locking(lock_handle.fileno(), msvcrt.LK_LOCK, 1)
         yield
     finally:
-        if fcntl is not None:
-            fcntl.flock(lock_handle.fileno(), fcntl.LOCK_UN)
-        else:
-            lock_handle.seek(0)
-            msvcrt.locking(lock_handle.fileno(), msvcrt.LK_UNLCK, 1)
-        lock_handle.close()
-
-
-_contacts_process_lock = _file_process_lock
+        release_file_lock(handle)
 
 
 def upsert_contact(
@@ -166,7 +140,7 @@ def upsert_contact(
     target: Dict[str, Any],
 ) -> None:
     """Record or update a contact after a user interaction."""
-    with _contacts_process_lock(contacts_file):
+    with _file_process_lock(contacts_file):
         contacts = load_contacts(contacts_file)
         now_iso = datetime.now().replace(microsecond=0).isoformat(sep=" ")
         incoming_target = {k: v for k, v in dict(target).items() if v is not None and v != ""}
@@ -1479,9 +1453,7 @@ class SubconsciousLoop:
         handler = getattr(self._agent, "memory_handler", None)
         if not callable(getattr(handler, "get_relationship_context", None)):
             return ""
-        from ..handlers.memory import MemoryHandler
-
-        people = MemoryHandler._extract_participants(list(reversed(recent_messages)))
+        people = participants(reversed(recent_messages))
         keys = list(dict.fromkeys([p["key"] for p in people] +
                                   [self._contact_key(c.channel, c.user_id) for c in contacts]))
         if not keys:

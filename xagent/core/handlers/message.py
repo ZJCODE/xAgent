@@ -3,8 +3,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
+from ..experience import storage_cursor
 from ..config import AgentConfig
-from ..inbox import INBOX_KIND_METADATA_KEY, is_scheduled_work
+from ..formatters.context import format_experience_header
+from ..inbox import INBOX_KIND_METADATA_KEY
 from ...components import MessageStorage
 from ...schemas import Message, RoleType, MessageType
 from ...schemas.attachment import (
@@ -455,13 +457,9 @@ class MessageHandler:
         message: Message,
         content: str,
     ) -> List[str]:
+        lines = [MessageHandler._format_transcript_message_header(message), content]
         if entry_type == "observation":
-            return [MessageHandler._format_context_event_header(message), content]
-
-        lines = [
-            MessageHandler._format_transcript_message_header(message),
-            content,
-        ]
+            return lines
         image_count = MessageHandler._count_message_images(message)
         if image_count:
             noun = "image" if image_count == 1 else "images"
@@ -471,16 +469,6 @@ class MessageHandler:
             noun = "file" if attachment_count == 1 else "files"
             lines.append(f"[Attached {noun}: {attachment_count}]")
         return lines
-
-    @staticmethod
-    def _storage_cursor(message: Message) -> Optional[int]:
-        metadata = message.metadata if isinstance(message.metadata, dict) else {}
-        raw = metadata.get(AgentConfig.MESSAGE_STORAGE_CURSOR_KEY)
-        try:
-            cursor = int(raw)
-        except (TypeError, ValueError):
-            return None
-        return cursor if cursor > 0 else None
 
     @staticmethod
     def _budget_context_events(
@@ -505,69 +493,9 @@ class MessageHandler:
         ], omitted_count
 
     @staticmethod
-    def _format_context_event_header(message: Message) -> str:
-        header = f"[ambient context][timestamp={MessageHandler._format_transcript_timestamp(message)}]"
-        metadata = message.metadata or {}
-        if message.role == RoleType.ASSISTANT and metadata.get("source") == "subconscious":
-            return f"[my private reflection][timestamp={MessageHandler._format_transcript_timestamp(message)}]"
-        if metadata.get("source") == "device":
-            for key in ("device_id", "event_type"):
-                value = MessageHandler._sanitize_marker_field(str(metadata.get(key) or ""))
-                if value:
-                    header += f"[{key}={value}]"
-        if message.sender_id or str((message.metadata or {}).get("sender_name") or "").strip():
-            speaker = MessageHandler._sanitize_marker_field(
-                MessageHandler._format_transcript_speaker(message)
-            )
-            if speaker:
-                header += f"[from={speaker}]"
-        if message.channel:
-            header += f"[channel={message.channel}]"
-        if message.room_name:
-            safe_room = MessageHandler._sanitize_marker_field(message.room_name)
-            header += f"[room={safe_room}]"
-        return header
-
-    @staticmethod
     def _format_transcript_message_header(message: Message) -> str:
-        timestamp = MessageHandler._format_transcript_timestamp(message)
-        if is_scheduled_work(message.metadata):
-            header = f"[scheduled task][timestamp={timestamp}]"
-            target = MessageHandler._sanitize_marker_field(message.sender_id)
-            if target:
-                header += f"[for={target}]"
-        else:
-            speaker = MessageHandler._sanitize_marker_field(
-                MessageHandler._format_transcript_speaker(message)
-            )
-            header = f"[speaker={speaker}][timestamp={timestamp}]"
-            recipient = MessageHandler._format_reply_recipient(message)
-            if recipient:
-                header += f"[to={recipient}]"
-        if message.channel:
-            header += f"[channel={message.channel}]"
-        if message.room_name:
-            safe_room = MessageHandler._sanitize_marker_field(message.room_name)
-            header += f"[room={safe_room}]"
-        return header
-
-    @staticmethod
-    def _format_reply_recipient(message: Message) -> str:
-        if message.role != RoleType.ASSISTANT:
-            return ""
-        from ..formatters.context import format_recipient_label
-
-        return MessageHandler._sanitize_marker_field(
-            format_recipient_label(message.recipient_id, message.metadata)
-        )
-
-    @staticmethod
-    def _sanitize_marker_field(value: Optional[str]) -> str:
-        return str(value or "").strip().replace("\n", " ").replace("]", "")
-
-    @staticmethod
-    def _format_transcript_timestamp(message: Message) -> str:
-        return datetime.fromtimestamp(message.timestamp).strftime("%Y-%m-%d %H:%M:%S")
+        timestamp = datetime.fromtimestamp(message.timestamp).strftime("%Y-%m-%d %H:%M:%S")
+        return format_experience_header(message.to_experience_record(), timestamp, live=True)
 
     @staticmethod
     def _budget_by_coverage(
@@ -591,7 +519,7 @@ class MessageHandler:
 
         keep_limit = max(1, int(max_keep or 1))
         covers = max(0, int(covers_through_cursor or 0))
-        cursors = [MessageHandler._storage_cursor(message) for message in messages]
+        cursors = [storage_cursor(message.metadata) for message in messages]
         if any(cursor is not None for cursor in cursors):
             selected = [
                 message
@@ -681,18 +609,6 @@ class MessageHandler:
                 "size_bytes": metadata.get("size_bytes"),
             })
         return dedupe_attachments(attachments)
-
-    @staticmethod
-    def _format_transcript_speaker(message: Message) -> str:
-        if message.role == RoleType.ASSISTANT:
-            return "ME"
-        from ...components.memory import format_speaker_label
-
-        metadata = message.metadata or {}
-        return format_speaker_label(
-            message.sender_id or "",
-            str(metadata.get("sender_name") or ""),
-        ) or message.role.value
 
     @staticmethod
     def _speaker_display_name(

@@ -85,3 +85,57 @@ def format_recipient_label(recipient_id: Optional[str], metadata: Optional[dict]
     target_id = str(recipient.get("user_id") or target.get("user_id") or "").strip()
     name = str(target.get("sender_name") or target.get("display_name") or "") if user_id == target_id else ""
     return format_speaker_label(user_id, name) if user_id else ""
+
+
+def format_experience_header(record: dict, timestamp: str | None, *, live: bool) -> str:
+    """Render the attribution shared by conversational history and diary transcripts."""
+    from ...components.memory import format_speaker_label
+    from ..inbox import is_scheduled_work
+
+    def clean(value) -> str:
+        return sanitize_room_context_field(str(value) if value is not None else "") or ""
+
+    time_marker = f"[timestamp={timestamp}]" if timestamp else ""
+    metadata = record.get("metadata") or {}
+    role = str(record.get("role", "unknown")).strip().lower()
+    source = metadata.get("source")
+    sender = record.get("sender_id")
+    sender_name = str(metadata.get("sender_name") or "")
+    label = format_speaker_label(sender if live else clean(sender), sender_name)
+    speaker = "ME" if role == "assistant" else clean(label or role)
+    if not live and not speaker:
+        speaker = clean(role) or "unknown"
+
+    if str(record.get("type")).strip().lower() == "context_event":
+        if source == "subconscious" and record.get("role") == "assistant":
+            return "[my private reflection]" + time_marker
+        header = "[ambient context]" + time_marker
+        if live and source == "device":
+            for key in ("device_id", "event_type"):
+                value = clean(metadata.get(key) or "")
+                if value:
+                    header += f"[{key}={value}]"
+        show_sender = bool(sender or sender_name.strip()) if live else speaker != "ME"
+        if speaker and show_sender:
+            header += f"[from={speaker}]"
+    elif is_scheduled_work(metadata):
+        header = "[scheduled task]" + time_marker
+        if target := clean(sender):
+            header += f"[for={target}]"
+    else:
+        header = f"[speaker={speaker}]" + time_marker
+        if str(record.get("role", "")).lower() == "assistant":
+            recipient = clean(format_recipient_label(record.get("recipient_id"), metadata))
+            if recipient:
+                header += f"[to={recipient}]"
+
+    channel = record.get("channel")
+    if not live:
+        channel = clean(channel)
+    if channel:
+        header += f"[channel={channel}]"
+    room = record.get("room_name")
+    safe_room = clean(room)
+    if safe_room or (live and room):
+        header += f"[room={safe_room}]"
+    return header

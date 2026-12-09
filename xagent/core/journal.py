@@ -16,7 +16,7 @@ from .providers import (
     ReasoningConfig,
     maintenance_reasoning_config,
 )
-from .inbox import is_scheduled_work
+from .formatters.context import format_experience_header, sanitize_room_context_field
 
 DEFAULT_OPENAI_CHAT_MODEL_API = "openai_chat_completions"
 
@@ -309,7 +309,8 @@ Return only the summary text."""
             content = str(message.get("content", "")).strip()
             if not content:
                 continue
-            header = JournalLLMService._format_transcript_header(message)
+            timestamp = JournalLLMService._normalize_timestamp(message.get("timestamp"))
+            header = format_experience_header(message, timestamp, live=False)
             block = f"{header}\n{content}" if header else content
             if message.get("already_journaled"):
                 already_blocks.append(block)
@@ -326,81 +327,6 @@ Return only the summary text."""
             header = "New experience:\n\n" if already_blocks else ""
             parts.append(header + "\n\n".join(new_blocks))
         return "\n\n".join(parts)
-
-    @staticmethod
-    def _format_transcript_header(message: dict) -> str:
-        message_type = str(message.get("type", "message")).strip().lower()
-        timestamp = JournalLLMService._normalize_timestamp(message.get("timestamp"))
-        room_name = JournalLLMService._sanitize_marker_field(message.get("room_name"))
-        channel = JournalLLMService._sanitize_marker_field(message.get("channel"))
-
-        if message_type == "context_event":
-            metadata = message.get("metadata") or {}
-            if metadata.get("source") == "subconscious" and message.get("role") == "assistant":
-                return JournalLLMService._append_timestamp_marker("[my private reflection]", timestamp)
-            header = JournalLLMService._append_timestamp_marker("[ambient context]", timestamp)
-            speaker = JournalLLMService._sanitize_marker_field(
-                JournalLLMService._normalize_transcript_speaker(message)
-            )
-            if speaker and speaker != "ME":
-                header += f"[from={speaker}]"
-            if channel:
-                header += f"[channel={channel}]"
-            if room_name:
-                header += f"[room={room_name}]"
-            return header
-
-        if is_scheduled_work(message.get("metadata")):
-            header = JournalLLMService._append_timestamp_marker("[scheduled task]", timestamp)
-            target = JournalLLMService._sanitize_marker_field(message.get("sender_id"))
-            if target:
-                header += f"[for={target}]"
-            if channel:
-                header += f"[channel={channel}]"
-            if room_name:
-                header += f"[room={room_name}]"
-            return header
-
-        speaker = JournalLLMService._normalize_transcript_speaker(message)
-        if speaker:
-            header = JournalLLMService._append_timestamp_marker(f"[speaker={speaker}]", timestamp)
-            if str(message.get("role", "")).lower() == "assistant":
-                from .formatters.context import format_recipient_label
-
-                recipient = JournalLLMService._sanitize_marker_field(
-                    format_recipient_label(message.get("recipient_id"), message.get("metadata")))
-                if recipient:
-                    header += f"[to={recipient}]"
-            if channel:
-                header += f"[channel={channel}]"
-            if room_name:
-                header += f"[room={room_name}]"
-            return header
-        if timestamp:
-            return f"[timestamp={timestamp}]"
-        return ""
-
-    @staticmethod
-    def _normalize_transcript_speaker(message: dict) -> str:
-        from ..components.memory import format_speaker_label
-
-        sender = JournalLLMService._sanitize_marker_field(message.get("sender_id"))
-        role = str(message.get("role", "unknown")).strip().lower()
-        if role == "assistant":
-            return "ME"
-        metadata = message.get("metadata") if isinstance(message.get("metadata"), dict) else {}
-        label = format_speaker_label(sender, str((metadata or {}).get("sender_name") or ""))
-        label = JournalLLMService._sanitize_marker_field(label)
-        if label:
-            return label
-        fallback = JournalLLMService._sanitize_marker_field(role)
-        return fallback or "unknown"
-
-    @staticmethod
-    def _append_timestamp_marker(prefix: str, timestamp: str | None) -> str:
-        if not timestamp:
-            return prefix
-        return f"{prefix}[timestamp={timestamp}]"
 
     @staticmethod
     def _normalize_timestamp(raw_timestamp: Any) -> str | None:
@@ -426,17 +352,8 @@ Return only the summary text."""
         try:
             parsed = datetime.fromisoformat(iso_candidate)
         except ValueError:
-            return JournalLLMService._sanitize_marker_field(text)
+            return sanitize_room_context_field(text)
         return parsed.replace(microsecond=0).strftime("%Y-%m-%d %H:%M:%S")
-
-    @staticmethod
-    def _sanitize_marker_field(value: Any) -> str | None:
-        if value is None:
-            return None
-        normalized = str(value).strip()
-        if not normalized:
-            return None
-        return normalized.replace("\n", " ").replace("]", "")
 
     @staticmethod
     def _normalize_content(content: str) -> str:

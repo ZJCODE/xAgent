@@ -9,22 +9,13 @@ import threading
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import IO, TYPE_CHECKING, List, Optional
+from typing import TYPE_CHECKING, List, Optional
 
-try:
-    import fcntl
-except ImportError:  # pragma: no cover - Windows fallback
-    fcntl = None
-
-try:
-    import msvcrt
-except ImportError:  # pragma: no cover - POSIX platforms
-    msvcrt = None
-
+from ...utils.file_lock import acquire_file_lock, finish_write, hold_file_lock
 from ..config import AgentConfig
-from ..inbox import is_scheduled_work
+from ..experience import is_memory_worthy, storage_cursor
 from ..journal_commits import JournalCommitStore, atomic_write_bytes, read_bytes
-from ...schemas import Message, MessageType, RoleType
+from ...schemas import Message
 
 if TYPE_CHECKING:
     from ...components.memory import MarkdownMemory, Note, NoteStore, RelationshipStore
@@ -301,7 +292,7 @@ class MemoryHandler:
         """Schedule a journal maintenance check after meaningful new experience."""
         if not messages:
             return
-        if any(self._is_memory_worthy_experience(message) for message in messages):
+        if any(is_memory_worthy(message) for message in messages):
             self.request_maintenance()
 
     async def run_maintenance(
@@ -343,7 +334,10 @@ class MemoryHandler:
                 try:
                     receipt = await asyncio.to_thread(self._journal_commits.load)
                     if not receipt or receipt["status"] == "completed":
-                        if await self.projector.project_messages(self, self._last_processed_message_id):
+                        if await self.projector.project_messages(
+                            self._last_processed_message_id, self.message_storage,
+                            self.diary_write_batch, self._last_maintenance,
+                        ):
                             self._maintenance_requested = True
                 except Exception as exc:
                     self._last_maintenance["projection_error"] = str(exc)
@@ -388,7 +382,7 @@ class MemoryHandler:
         )
         # Flush a full batch or a small tail that has waited long enough.
         new_messages = [m for m in recent_messages
-                        if (self._storage_cursor_from_metadata(m.metadata) or 0)
+                        if (storage_cursor(m.metadata) or 0)
                         > self._last_processed_message_id]
         if new_messages and not force and latest_message_id - self._last_processed_message_id < self.diary_write_batch - self.window_overlap:
             oldest = min(m.timestamp for m in new_messages)
@@ -410,10 +404,10 @@ class MemoryHandler:
         checkpoint = self._last_processed_message_id
         new_records = []
         for message in recent_messages:
-            if not self._is_memory_worthy_experience(message):
+            if not is_memory_worthy(message):
                 continue
             record = message.to_experience_record()
-            cursor = self._storage_cursor_from_metadata(record.get("metadata"))
+            cursor = storage_cursor(record.get("metadata"))
             if cursor is not None and cursor <= checkpoint:
                 record["already_journaled"] = True
             new_records.append(record)
@@ -455,64 +449,9 @@ class MemoryHandler:
 
         return True
 
-    @staticmethod
-    def _storage_cursor_from_metadata(metadata: object) -> Optional[int]:
-        if not isinstance(metadata, dict):
-            return None
-        raw = metadata.get(AgentConfig.MESSAGE_STORAGE_CURSOR_KEY)
-        try:
-            cursor = int(raw)
-        except (TypeError, ValueError):
-            return None
-        return cursor if cursor > 0 else None
-
     # ------------------------------------------------------------------
     # Relationship cards (derived projection over the diary)
     # ------------------------------------------------------------------
-
-    @staticmethod
-    def _extract_participants(messages: List[Message]) -> List[dict]:
-        """Collect distinct human participants (non-self) from a batch."""
-        from ...components.memory import RelationshipStore, human_display_name
-
-        participants: dict[str, dict] = {}
-        for message in messages:
-            metadata = message.metadata or {}
-            channel = (message.channel or "").strip()
-            if not channel or is_scheduled_work(metadata):
-                continue
-            if message.type == MessageType.MESSAGE and message.role == RoleType.USER:
-                user_id = (message.sender_id or "").strip()
-                raw_name = metadata.get("sender_name")
-            elif (
-                message.type == MessageType.CONTEXT_EVENT
-                and metadata.get("source") not in {"device", "subconscious", "scheduled_task"}
-                and str(metadata.get("speaker_id") or "").strip()
-            ):
-                user_id = str(metadata.get("speaker_id") or "").strip()
-                raw_name = metadata.get("speaker_name") or metadata.get("sender_name")
-            else:
-                continue
-            if not user_id:
-                continue
-            key = RelationshipStore.make_key(channel, user_id)
-            display_name = human_display_name(
-                raw_name,
-                user_id=user_id,
-                key=key,
-            )
-            existing = participants.get(key)
-            if existing is not None:
-                if display_name:
-                    existing["display_name"] = display_name
-                continue
-            participants[key] = {
-                "key": key,
-                "display_name": display_name,
-                "channel": channel,
-                "user_id": user_id,
-            }
-        return list(participants.values())
 
     async def get_relationship_context(
         self,
@@ -631,24 +570,6 @@ class MemoryHandler:
         if len(text) > limit:
             text = text[:limit].rstrip() + "..."
         return f"{header}\n  {text}"
-
-    @staticmethod
-    def _is_memory_worthy_experience(message: Message) -> bool:
-        if message.type == MessageType.MESSAGE:
-            return bool(message.content.strip())
-        if message.type != MessageType.CONTEXT_EVENT:
-            return False
-
-        metadata = message.metadata or {}
-        policy = str(metadata.get("memory_policy", "auto")).lower()
-        if policy == "never":
-            return False
-        if policy == "always" or metadata.get("memory_worthy") is True:
-            return True
-
-        event_type = str(metadata.get("event_type", "observation")).lower()
-        routine_types = {"heartbeat", "ping", "sensor_tick", "presence_tick"}
-        return event_type not in routine_types and bool(message.content.strip())
 
     async def _prepare_journal_entry(
         self,
@@ -939,7 +860,7 @@ class MemoryHandler:
             if receipt["status"] == "needs_review":
                 self._last_maintenance["status"] = "needs_review"
                 return False, False
-            recovered = await self._finish_despite_cancellation(self._apply_prepared_receipt(receipt))
+            recovered = await finish_write(self._apply_prepared_receipt(receipt), logger=logger)
             return recovered, recovered
         except Exception as exc:
             self._receipt_error = str(exc)
@@ -962,7 +883,7 @@ class MemoryHandler:
             return await self._apply_prepared_receipt(receipt)
 
         try:
-            return await self._finish_despite_cancellation(commit())
+            return await finish_write(commit(), logger=logger)
         except Exception as exc:
             self._last_maintenance.update(status="failed", error=str(exc))
             logger.error("Failed to commit diary window: %s", exc, exc_info=True)
@@ -999,56 +920,13 @@ class MemoryHandler:
             )
             return True
 
-    @staticmethod
-    async def _await_completion(task: asyncio.Task):
-        """Drain a shielded task even when shutdown repeats cancellation."""
-        while not task.done():
-            try:
-                await asyncio.shield(task)
-            except asyncio.CancelledError:
-                continue
-        return task.result()
-
-    @classmethod
-    async def _finish_despite_cancellation(cls, operation):
-        task = asyncio.create_task(operation)
-        try:
-            return await asyncio.shield(task)
-        except asyncio.CancelledError:
-            try:
-                await cls._await_completion(task)
-            except Exception:
-                logger.exception("Diary disk operation failed during shutdown")
-            raise
-
     @asynccontextmanager
     async def _maintenance_guard(self, refresh_state: bool = False):
         async with self._maintenance_lock:
-            async with self._maintenance_process_lock():
+            async with hold_file_lock(self._acquire_process_lock_sync):
                 if refresh_state:
                     await self._refresh_state_from_disk()
                 yield
-
-    @asynccontextmanager
-    async def _maintenance_process_lock(self):
-        cancelled = threading.Event()
-        acquisition = asyncio.create_task(asyncio.to_thread(self._acquire_process_lock_sync, cancelled))
-        try:
-            lock_handle = await asyncio.shield(acquisition)
-        except asyncio.CancelledError:
-            cancelled.set()
-            lock_handle = await self._await_completion(acquisition)
-            if lock_handle is not None:
-                await self._finish_despite_cancellation(
-                    asyncio.to_thread(self._release_process_lock_sync, lock_handle)
-                )
-            raise
-        try:
-            yield
-        finally:
-            await self._finish_despite_cancellation(
-                asyncio.to_thread(self._release_process_lock_sync, lock_handle)
-            )
 
     async def _refresh_state_from_disk(self) -> None:
         cursor = await asyncio.to_thread(self._read_state_sync)
@@ -1128,57 +1006,11 @@ class MemoryHandler:
     def _write_state_sync(self, cursor: int) -> None:
         atomic_write_bytes(self._state_path(), str(int(cursor)).encode("utf-8"))
 
-    def _acquire_process_lock_sync(self, cancelled: Optional[threading.Event] = None) -> Optional[IO[str]]:
-        path = self._lock_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        lock_file = path.open("a+", encoding="utf-8")
-        try:
-            while cancelled is None or not cancelled.is_set():
-                try:
-                    self._lock_file(lock_file, nonblocking=cancelled is not None)
-                    return lock_file
-                except BlockingIOError:
-                    if cancelled is None:
-                        raise
-                    cancelled.wait(0.05)
-            lock_file.close()
-            return None
-        except Exception:
-            lock_file.close()
-            raise
-
-    @staticmethod
-    def _lock_file(lock_file: IO[str], nonblocking: bool = False) -> None:
-        if fcntl is not None:
-            flags = fcntl.LOCK_EX | (fcntl.LOCK_NB if nonblocking else 0)
-            fcntl.flock(lock_file.fileno(), flags)
-            return
-        if msvcrt is not None:
-            lock_file.seek(0)
-            if not lock_file.read(1):
-                lock_file.write("\0")
-                lock_file.flush()
-            lock_file.seek(0)
-            mode = msvcrt.LK_NBLCK if nonblocking else msvcrt.LK_LOCK
-            msvcrt.locking(lock_file.fileno(), mode, 1)
-            return
-        raise RuntimeError("No supported file locking implementation is available")
-
-    def _release_process_lock_sync(self, lock_file: IO[str]) -> None:
-        try:
-            if fcntl is not None:
-                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
-            elif msvcrt is not None:
-                lock_file.seek(0)
-                msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
-        finally:
-            lock_file.close()
+    def _acquire_process_lock_sync(self, cancelled: threading.Event):
+        return acquire_file_lock(self.memory.root / ".journal_maintenance.lock", cancelled)
 
     def _state_path(self) -> Path:
         return self.memory.root / ".journal_cursor"
-
-    def _lock_path(self) -> Path:
-        return self.memory.root / ".journal_maintenance.lock"
 
     @staticmethod
     def _positive_int(value: Optional[int], default: int) -> int:
