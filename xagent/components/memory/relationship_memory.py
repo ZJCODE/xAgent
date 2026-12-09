@@ -26,7 +26,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import yaml
 
-from xagent.core.journal_commits import atomic_write_bytes, sync_directory
+from .markdown_files import delete_markdown, split_frontmatter, write_markdown
 
 logger = logging.getLogger(__name__)
 
@@ -165,7 +165,7 @@ class RelationshipStore:
         text = self._read_text_sync(path)
         if not text:
             return ""
-        meta, _ = self._split_frontmatter(text)
+        meta, _ = split_frontmatter(text, "Relationship")
         return text if meta.get("key") == primary else ""
 
     async def read_card(self, key: str) -> Optional[RelationshipCard]:
@@ -193,7 +193,7 @@ class RelationshipStore:
         keys: List[str] = []
         for path in paths:
             text = await asyncio.to_thread(self._read_text_sync, path)
-            meta, _ = self._split_frontmatter(text)
+            meta, _ = split_frontmatter(text, "Relationship")
             key = str(meta.get("key") or "").strip()
             if key:
                 keys.append(key)
@@ -213,7 +213,7 @@ class RelationshipStore:
             card = replace(card, key=key, channel=channel, user_id=user_id)
         rendered = self._render(card)
         async with self._write_lock:
-            await asyncio.to_thread(self._write_atomic_sync, path, rendered)
+            await asyncio.to_thread(write_markdown, path, rendered)
         logger.debug("Wrote relationship card: %s (%d chars)", path, len(card.body))
         return path
 
@@ -222,7 +222,7 @@ class RelationshipStore:
             primary = self.primary_key(key)
             path = self.card_path(primary)
             if await asyncio.to_thread(self._owned_text, path, primary):
-                await asyncio.to_thread(self._delete_sync, path)
+                await asyncio.to_thread(delete_markdown, path)
 
     # ------------------------------------------------------------------
     # Render / parse
@@ -246,7 +246,7 @@ class RelationshipStore:
         return f"---\n{header}\n---\n\n{card.body.strip()}\n"
 
     def _parse(self, key: str, text: str) -> RelationshipCard:
-        meta, body = self._split_frontmatter(text)
+        meta, body = split_frontmatter(text, "Relationship")
         resolved_key = str(meta.get("key") or key).strip() or key
         channel, user_id = self.split_key(resolved_key)
         raw_source = meta.get("source") if isinstance(meta.get("source"), dict) else {}
@@ -266,32 +266,6 @@ class RelationshipStore:
             source=source,
         )
 
-    @staticmethod
-    def _split_frontmatter(text: str) -> Tuple[Dict[str, Any], str]:
-        lines = str(text or "").splitlines(keepends=True)
-        if not lines or lines[0].strip() != "---":
-            return {}, str(text or "").strip()
-        closing_index = None
-        for index, line in enumerate(lines[1:], start=1):
-            if line.strip() == "---":
-                closing_index = index
-                break
-        if closing_index is None:
-            return {}, str(text or "").strip()
-        raw = "".join(lines[1:closing_index])
-        body = "".join(lines[closing_index + 1:]).strip()
-        try:
-            loaded = yaml.safe_load(raw) or {}
-        except yaml.YAMLError as exc:
-            logger.warning(
-                "Relationship frontmatter is not valid YAML, falling back to body only: %s",
-                exc,
-            )
-            return {}, body
-        if not isinstance(loaded, dict):
-            return {}, body
-        return loaded, body
-
     # ------------------------------------------------------------------
     # Sync I/O primitives
     # ------------------------------------------------------------------
@@ -304,17 +278,7 @@ class RelationshipStore:
             return ""
 
     @staticmethod
-    def _write_atomic_sync(path: Path, content: str) -> None:
-        atomic_write_bytes(path, content.encode("utf-8"))
-
-    @staticmethod
     def _list_paths_sync(search_dir: Path) -> List[Path]:
         if not search_dir.exists():
             return []
         return sorted(path for path in search_dir.rglob("*.md") if path.is_file())
-
-    @staticmethod
-    def _delete_sync(path: Path) -> None:
-        if path.exists():
-            path.unlink()
-            sync_directory(path.parent)

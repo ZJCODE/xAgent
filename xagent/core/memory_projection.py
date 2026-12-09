@@ -137,7 +137,7 @@ class MemoryProjector:
         content = (json.dumps(state, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
         await _finish_write(asyncio.to_thread(atomic_write_bytes, self.path, content))
 
-    def _projection_files_exist(self) -> bool:
+    def projection_files_exist(self) -> bool:
         """True when notes or relationship cards already exist on disk."""
         for dirname in (AgentConfig.NOTES_DIRNAME, AgentConfig.RELATIONSHIPS_DIRNAME):
             directory = self.root / dirname
@@ -153,7 +153,7 @@ class MemoryProjector:
         state = await asyncio.to_thread(self._load)
         if type(state["cursor"]) is int:
             return
-        if adopt_existing or self._projection_files_exist():
+        if adopt_existing or self.projection_files_exist():
             logger.warning(
                 "Projection cursor missing while established memory exists; "
                 "seeding cursor to %d without rebuilding projections",

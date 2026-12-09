@@ -233,7 +233,7 @@ class MemoryHandlerTests(unittest.IsolatedAsyncioTestCase):
             timestamp=1710000000.0,
         )
 
-        record = MemoryHandler._experience_record(message)
+        record = message.to_experience_record()
 
         self.assertEqual(record["timestamp"], 1710000000.0)
 
@@ -243,7 +243,7 @@ class MemoryHandlerTests(unittest.IsolatedAsyncioTestCase):
         message.room_name = "Eng"
         message.timestamp = 1710000000.0
 
-        record = MemoryHandler._experience_record(message)
+        record = message.to_experience_record()
 
         self.assertEqual(record["channel"], "weixin")
         self.assertEqual(record["room_name"], "Eng")

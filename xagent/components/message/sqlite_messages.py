@@ -238,15 +238,7 @@ class MessageStorage:
                 (count, offset),
             ).fetchall()
 
-        messages: List[Message] = []
-        for row in reversed(rows):
-            try:
-                message = Message.model_validate_json(row["message_json"])
-            except Exception as exception:
-                self.logger.warning("Skipping invalid local message: %s", exception)
-                continue
-            messages.append(_message_with_storage_cursor(message, int(row["id"])))
-        return messages
+        return self._messages_from_rows(reversed(rows))
 
     async def patch_latest_assistant_metadata(
         self,
@@ -523,9 +515,6 @@ class MessageStorage:
         }
 
     def __repr__(self) -> str:
-        return f"MessageStorage(path='{self.path}')"
-
-    def __str__(self) -> str:
         return f"MessageStorage(path='{self.path}')"
 
     @staticmethod

@@ -412,7 +412,7 @@ class MemoryHandler:
         for message in recent_messages:
             if not self._is_memory_worthy_experience(message):
                 continue
-            record = self._experience_record(message)
+            record = message.to_experience_record()
             cursor = self._storage_cursor_from_metadata(record.get("metadata"))
             if cursor is not None and cursor <= checkpoint:
                 record["already_journaled"] = True
@@ -465,21 +465,6 @@ class MemoryHandler:
         except (TypeError, ValueError):
             return None
         return cursor if cursor > 0 else None
-
-    @staticmethod
-    def _experience_record(message: Message) -> dict:
-        metadata = dict(message.metadata or {})
-        return {
-            "role": message.role.value,
-            "type": message.type.value,
-            "sender_id": message.sender_id,
-            "recipient_id": message.recipient_id,
-            "content": message.content,
-            "timestamp": message.timestamp,
-            "channel": message.channel,
-            "room_name": message.room_name,
-            "metadata": metadata,
-        }
 
     # ------------------------------------------------------------------
     # Relationship cards (derived projection over the diary)
@@ -757,23 +742,17 @@ class MemoryHandler:
     ) -> bool:
         """Generate the previous completed week's summary if it is missing."""
         async with self._maintenance_guard():
-            return await self._generate_previous_weekly_summary_if_missing_locked(today=today)
+            current_day = today or date.today()
+            last_week_day = current_day - timedelta(days=7)
+            week_start, week_end = self.memory.week_range_for(last_week_day)
+            if week_end >= current_day:
+                return False
 
-    async def _generate_previous_weekly_summary_if_missing_locked(
-        self,
-        today: Optional[date] = None,
-    ) -> bool:
-        current_day = today or date.today()
-        last_week_day = current_day - timedelta(days=7)
-        week_start, week_end = self.memory.week_range_for(last_week_day)
-        if week_end >= current_day:
-            return False
+            weekly_path = self.memory.weekly_path(week_start, week_end)
+            if weekly_path.exists():
+                return False
 
-        weekly_path = self.memory.weekly_path(week_start, week_end)
-        if weekly_path.exists():
-            return False
-
-        return await self._generate_weekly(week_start, week_end)
+            return await self._generate_weekly(week_start, week_end)
 
     async def generate_previous_monthly_summary_if_missing(
         self,
@@ -781,17 +760,11 @@ class MemoryHandler:
     ) -> bool:
         """Generate the previous completed month's summary if it is missing."""
         async with self._maintenance_guard():
-            return await self._generate_previous_monthly_summary_if_missing_locked(today=today)
-
-    async def _generate_previous_monthly_summary_if_missing_locked(
-        self,
-        today: Optional[date] = None,
-    ) -> bool:
-        last_year, last_month = self._previous_month(today or date.today())
-        monthly_path = self.memory.monthly_path(last_year, last_month)
-        if monthly_path.exists():
-            return False
-        return await self._generate_monthly(last_year, last_month)
+            last_year, last_month = self._previous_month(today or date.today())
+            monthly_path = self.memory.monthly_path(last_year, last_month)
+            if monthly_path.exists():
+                return False
+            return await self._generate_monthly(last_year, last_month)
 
     async def generate_previous_yearly_summary_if_missing(
         self,
@@ -799,17 +772,11 @@ class MemoryHandler:
     ) -> bool:
         """Generate the previous completed year's summary if it is missing."""
         async with self._maintenance_guard():
-            return await self._generate_previous_yearly_summary_if_missing_locked(today=today)
-
-    async def _generate_previous_yearly_summary_if_missing_locked(
-        self,
-        today: Optional[date] = None,
-    ) -> bool:
-        target_year = (today or date.today()).year - 1
-        yearly_path = self.memory.yearly_path(target_year)
-        if yearly_path.exists():
-            return False
-        return await self._generate_yearly(target_year)
+            target_year = (today or date.today()).year - 1
+            yearly_path = self.memory.yearly_path(target_year)
+            if yearly_path.exists():
+                return False
+            return await self._generate_yearly(target_year)
 
     @staticmethod
     def _previous_month(current_day: date) -> tuple[int, int]:
@@ -822,15 +789,10 @@ class MemoryHandler:
             start=week_start.isoformat(),
             end=week_end.isoformat(),
         )
-        if not source.strip():
-            return False
-        label = f"{week_start.isoformat()} to {week_end.isoformat()}"
-        summary = await self.llm_service.generate_summary(source, "weekly", label)
-        if summary:
-            await self.memory.write_summary(self.memory.weekly_path(week_start, week_end), summary)
-            logger.info("Generated weekly summary: %s", label)
-            return True
-        return False
+        return await self._write_summary(
+            source, "weekly", f"{week_start.isoformat()} to {week_end.isoformat()}",
+            self.memory.weekly_path(week_start, week_end),
+        )
 
     async def _generate_monthly(self, year: int, month: int) -> bool:
         import calendar
@@ -841,15 +803,7 @@ class MemoryHandler:
             start=first.isoformat(),
             end=last.isoformat(),
         )
-        if not source.strip():
-            return False
-        label = f"{year}-{month:02d}"
-        summary = await self.llm_service.generate_summary(source, "monthly", label)
-        if summary:
-            await self.memory.write_summary(self.memory.monthly_path(year, month), summary)
-            logger.info("Generated monthly summary: %s", label)
-            return True
-        return False
+        return await self._write_summary(source, "monthly", f"{year}-{month:02d}", self.memory.monthly_path(year, month))
 
     async def _generate_yearly(self, year: int) -> bool:
         parts: list[str] = []
@@ -858,15 +812,17 @@ class MemoryHandler:
             if text.strip():
                 parts.append(f"# {year}-{month:02d}\n\n{text}")
         source = "\n\n".join(parts)
+        return await self._write_summary(source, "yearly", str(year), self.memory.yearly_path(year))
+
+    async def _write_summary(self, source: str, period: str, label: str, path: Path) -> bool:
         if not source.strip():
             return False
-        label = str(year)
-        summary = await self.llm_service.generate_summary(source, "yearly", label)
-        if summary:
-            await self.memory.write_summary(self.memory.yearly_path(year), summary)
-            logger.info("Generated yearly summary: %s", label)
-            return True
-        return False
+        summary = await self.llm_service.generate_summary(source, period, label)
+        if not summary:
+            return False
+        await self.memory.write_summary(path, summary)
+        logger.info("Generated %s summary: %s", period, label)
+        return True
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -1137,16 +1093,6 @@ class MemoryHandler:
                 return True
         return False
 
-    def _projection_files_exist(self) -> bool:
-        for dirname in (AgentConfig.NOTES_DIRNAME, AgentConfig.RELATIONSHIPS_DIRNAME):
-            directory = self.memory.root / dirname
-            if directory.exists() and any(
-                path.is_file() and path.stat().st_size > 0
-                for path in directory.rglob("*.md")
-            ):
-                return True
-        return False
-
     async def _bootstrap_missing_journal_cursor_locked(self) -> bool:
         """Adopt the latest message cursor when copied memory lacks journal state.
 
@@ -1164,7 +1110,7 @@ class MemoryHandler:
         if latest_message_id <= 0:
             return False
         historical = self._diary_has_historical_days()
-        projected = self._projection_files_exist()
+        projected = self.projector.projection_files_exist()
         if not historical and not (
             projected and latest_message_id >= self.diary_write_batch
         ):

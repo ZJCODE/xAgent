@@ -8,12 +8,11 @@ from unittest.mock import patch
 from xagent.components.memory import RelationshipCard
 from xagent.core.agent import Agent
 from xagent.core.config import AgentConfig
-from xagent.core.handlers.memory import MemoryHandler
 from xagent.core.handlers.message import MessageHandler
 from xagent.core.handlers.model import ModelStreamEvent
 from xagent.core.journal import JournalLLMService
 from xagent.core.runtime.subconscious import SubconsciousLoop, load_contacts
-from xagent.core.working_context import WorkingContextCompactor, WorkingContextSummarizer
+from xagent.core.working_context import WorkingContextSummarizer
 from xagent.schemas import Message, MessageType, RoleType
 
 
@@ -44,22 +43,20 @@ class ExperiencePerspectiveTests(unittest.IsolatedAsyncioTestCase):
             for message in loaded:
                 live_header = MessageHandler._format_transcript_message_header(message)
                 self.assertIn(f'[to={message.recipient_id}]', live_header)
-                for record in (MemoryHandler._experience_record(message),
-                               WorkingContextCompactor._experience_record(message)):
-                    transcript = JournalLLMService._format_transcript([record])
-                    self.assertIn(f'[to={message.recipient_id}]', transcript)
-                    if message.room_name:
-                        self.assertIn('[room=Engineering]', transcript)
-                        self.assertIn('[room=Engineering]', live_header)
+                transcript = JournalLLMService._format_transcript([message.to_experience_record()])
+                self.assertIn(f'[to={message.recipient_id}]', transcript)
+                if message.room_name:
+                    self.assertIn('[room=Engineering]', transcript)
+                    self.assertIn('[room=Engineering]', live_header)
             # No synthetic recipient is added to an old reply without one.
             unknown = Message(role=RoleType.ASSISTANT, sender_id='agent', channel='api', content='Old reply')
             self.assertNotIn('[to=', MessageHandler._format_transcript_message_header(unknown))
-            self.assertNotIn('[to=', JournalLLMService._format_transcript([MemoryHandler._experience_record(unknown)]))
+            self.assertNotIn('[to=', JournalLLMService._format_transcript([unknown.to_experience_record()]))
 
     def test_human_named_assistant_is_not_the_agent(self):
         human = Message(role=RoleType.USER, sender_id='assistant', channel='api', content='I prefer Chinese here.')
         for header in (MessageHandler._format_transcript_message_header(human),
-                       JournalLLMService._format_transcript([MemoryHandler._experience_record(human)])):
+                       JournalLLMService._format_transcript([human.to_experience_record()])):
             self.assertIn('[speaker=assistant]', header)
             self.assertNotIn('[speaker=ME]', header)
 
@@ -68,7 +65,7 @@ class ExperiencePerspectiveTests(unittest.IsolatedAsyncioTestCase):
                         metadata={'subconscious': {'source': 'subconscious', 'recipient': {
                             'user_id': 'alice', 'target': {'sender_name': 'Alice'}}}})
         for text in (MessageHandler._format_transcript_message_header(reply),
-                     JournalLLMService._format_transcript([MemoryHandler._experience_record(reply)])):
+                     JournalLLMService._format_transcript([reply.to_experience_record()])):
             self.assertIn('[to=bob]', text)
             self.assertNotIn('[to=Alice', text)
 

@@ -353,7 +353,7 @@ class WorkingContextCompactor:
             )
 
         records = [
-            self._experience_record(message)
+            message.to_experience_record()
             for message in messages
             if self._is_summarizable(message)
         ]
@@ -422,20 +422,6 @@ class WorkingContextCompactor:
             task.result()
         except Exception as exc:
             self._defer_retry("background refresh", exc)
-
-    @staticmethod
-    def _experience_record(message: Message) -> dict:
-        return {
-            "role": message.role.value,
-            "type": message.type.value,
-            "sender_id": message.sender_id,
-            "recipient_id": message.recipient_id,
-            "content": message.content,
-            "timestamp": message.timestamp,
-            "channel": message.channel,
-            "room_name": message.room_name,
-            "metadata": dict(message.metadata or {}),
-        }
 
     @staticmethod
     def _is_summarizable(message: Message) -> bool:

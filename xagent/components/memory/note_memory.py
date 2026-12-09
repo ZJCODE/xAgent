@@ -28,7 +28,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import yaml
 
-from xagent.core.journal_commits import atomic_write_bytes, sync_directory
+from .markdown_files import delete_markdown, split_frontmatter, write_markdown
 
 from xagent.utils.search_terms import normalize_terms, score_text
 
@@ -283,7 +283,7 @@ class NoteStore:
         async with self._write_lock:
             prepared = self.normalize(replace(note, id=self.next_id()))
             path = self.path_for(prepared.id, prepared.title)
-            await asyncio.to_thread(self._write_atomic_sync, path, self._render(prepared))
+            await asyncio.to_thread(write_markdown, path, self._render(prepared))
             self._cache_signature = None
         logger.debug("Created note %s (%d chars)", prepared.id, len(prepared.body))
         return prepared
@@ -295,7 +295,7 @@ class NoteStore:
         path = self.path_for(note.id, note.title)
         rendered = self._render(note)
         async with self._write_lock:
-            await asyncio.to_thread(self._write_atomic_sync, path, rendered)
+            await asyncio.to_thread(write_markdown, path, rendered)
             self._cache_signature = None
         logger.debug("Wrote note %s (%d chars)", note.id, len(note.body))
         return path
@@ -304,7 +304,7 @@ class NoteStore:
         if not re.fullmatch(r"\d{12}", note_id):
             raise ValueError("Invalid note id")
         async with self._write_lock:
-            await asyncio.to_thread(self._delete_sync, self.path_for(note_id))
+            await asyncio.to_thread(delete_markdown, self.path_for(note_id))
             self._cache_signature = None
 
     # ------------------------------------------------------------------
@@ -426,7 +426,7 @@ class NoteStore:
         if match:
             fallback_id = match.group(1)
 
-        frontmatter, body = cls._split_frontmatter(text)
+        frontmatter, body = split_frontmatter(text, "Note")
         if not isinstance(frontmatter, dict):
             frontmatter = {}
 
@@ -457,29 +457,6 @@ class NoteStore:
         if normalized.is_empty:
             return None
         return normalized
-
-    @staticmethod
-    def _split_frontmatter(text: str) -> Tuple[Dict[str, Any], str]:
-        lines = str(text or "").splitlines(keepends=True)
-        if not lines or lines[0].strip() != "---":
-            return {}, str(text or "").strip()
-        closing_index = None
-        for index, line in enumerate(lines[1:], start=1):
-            if line.strip() == "---":
-                closing_index = index
-                break
-        if closing_index is None:
-            return {}, str(text or "").strip()
-        raw = "".join(lines[1:closing_index])
-        body = "".join(lines[closing_index + 1:]).strip()
-        try:
-            loaded = yaml.safe_load(raw) or {}
-        except yaml.YAMLError as exc:
-            logger.warning("Note frontmatter is not valid YAML, falling back to body only: %s", exc)
-            return {}, body
-        if not isinstance(loaded, dict):
-            return {}, body
-        return loaded, body
 
     @staticmethod
     def _title_from_body(body: str) -> str:
@@ -536,13 +513,3 @@ class NoteStore:
             logger.warning("Failed to scan notes directory: %s", exc)
             return ()
         return tuple(sorted(entries))
-
-    @staticmethod
-    def _write_atomic_sync(path: Path, content: str) -> None:
-        atomic_write_bytes(path, content.encode("utf-8"))
-
-    @staticmethod
-    def _delete_sync(path: Path) -> None:
-        if path.exists():
-            path.unlink()
-            sync_directory(path.parent)

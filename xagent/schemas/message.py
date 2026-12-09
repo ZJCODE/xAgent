@@ -143,6 +143,19 @@ class Message(BaseModel):
             metadata=event_metadata,
         )
 
+    def to_experience_record(self) -> dict:
+        return {
+            "role": self.role.value,
+            "type": self.type.value,
+            "sender_id": self.sender_id,
+            "recipient_id": self.recipient_id,
+            "content": self.content,
+            "timestamp": self.timestamp,
+            "channel": self.channel,
+            "room_name": self.room_name,
+            "metadata": dict(self.metadata or {}),
+        }
+
     def to_model_input(self) -> dict:
         """Convert the message to a Chat Completions message."""
         if self.type == MessageType.MESSAGE:

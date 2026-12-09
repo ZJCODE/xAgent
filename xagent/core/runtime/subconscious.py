@@ -807,21 +807,16 @@ class SubconsciousLoop:
                 if action == "speak":
                     excerpt = _compact_excerpt(decision.get("text"), 100)
                     target_key = decision.get("recipient")
+                    outcome = "blocked"
+                    resolved_cursor = None
+                    echo = "not_delivered"
                     if delivery_status == "sent":
                         resolved_cursor = (
                             persisted_cursor
                             if type(persisted_cursor) is int and persisted_cursor > 0
                             else self._pending_cycle_cursor
                         )
-                        spoken.append({
-                            "ts": now_iso,
-                            "recipient": target_key,
-                            "excerpt": excerpt,
-                            "source_id": decision.get("source_id"),
-                            "cursor": resolved_cursor,
-                            "delivery": "sent",
-                            "echo": "pending",
-                        })
+                        echo = "pending"
                         for item in held:
                             if item.get("status") == "open" and (
                                 item.get("recipient") == target_key
@@ -837,28 +832,19 @@ class SubconsciousLoop:
                                     if held_dt is not None else 0
                                 )
                                 item["aftermath_detail"] = excerpt
-                        cycles.append({"ts": now_iso, "outcome": "spoken"})
-                        silent_streak = 0
+                        outcome = "spoken"
                         if type(resolved_cursor) is int and resolved_cursor > seen_cursor:
                             seen_cursor = resolved_cursor
-                    elif delivery_status == "already_attempted":
-                        cycles.append({"ts": now_iso, "outcome": "blocked"})
-                        silent_streak += 1
-                    else:
-                        echo_state = "delivery_uncertain" if delivery_status == "uncertain" else "not_delivered"
+                    elif delivery_status == "uncertain":
+                        echo = "delivery_uncertain"
+                    elif delivery_status in {"unavailable", "failed"}:
+                        advance_cursor = False
+                    if delivery_status != "already_attempted":
                         spoken.append({
-                            "ts": now_iso,
-                            "recipient": target_key,
-                            "excerpt": excerpt,
-                            "source_id": decision.get("source_id"),
-                            "cursor": None,
-                            "delivery": delivery_status,
-                            "echo": echo_state,
+                            "ts": now_iso, "recipient": target_key, "excerpt": excerpt,
+                            "source_id": decision.get("source_id"), "cursor": resolved_cursor,
+                            "delivery": delivery_status, "echo": echo,
                         })
-                        cycles.append({"ts": now_iso, "outcome": "blocked"})
-                        silent_streak += 1
-                        if delivery_status in {"unavailable", "failed"}:
-                            advance_cursor = False
                 elif action == "hold":
                     reason = _compact_excerpt(decision.get("text"), 160)
                     target_key = decision.get("recipient")
@@ -878,15 +864,14 @@ class SubconsciousLoop:
                             "source_id": decision.get("source_id"),
                             "status": "open",
                         })
-                    cycles.append({"ts": now_iso, "outcome": "held"})
-                    silent_streak += 1
-                    if self._pending_was_quiet:
-                        drift += 1
+                    outcome = "held"
                 else:
-                    cycles.append({"ts": now_iso, "outcome": "quiet"})
-                    silent_streak += 1
-                    if self._pending_was_quiet:
-                        drift += 1
+                    outcome = "quiet"
+
+                cycles.append({"ts": now_iso, "outcome": outcome})
+                silent_streak = 0 if outcome == "spoken" else silent_streak + 1
+                if self._pending_was_quiet and outcome in {"held", "quiet"}:
+                    drift += 1
 
                 if advance_cursor:
                     seen_cursor = max(seen_cursor, self._pending_cycle_cursor)
@@ -925,21 +910,12 @@ class SubconsciousLoop:
 
         spoken = ledger.get("spoken") or []
         held = ledger.get("held") or []
-        pending_cursors: List[int] = []
-        needs_scan = False
-        for item in spoken:
-            if item.get("delivery") == "sent" and item.get("echo") == "pending":
-                needs_scan = True
-                if type(item.get("cursor")) is int:
-                    pending_cursors.append(int(item["cursor"]))
-        for item in held:
-            if item.get("status") == "open":
-                needs_scan = True
-                if type(item.get("at_cursor")) is int:
-                    pending_cursors.append(int(item["at_cursor"]))
-
-        if not needs_scan:
+        pending_spoken = [item for item in spoken if item.get("delivery") == "sent" and item.get("echo") == "pending"]
+        open_holds = [item for item in held if item.get("status") == "open"]
+        if not pending_spoken and not open_holds:
             return ledger
+        cursors = [item.get("cursor") for item in pending_spoken] + [item.get("at_cursor") for item in open_holds]
+        pending_cursors = [cursor for cursor in cursors if type(cursor) is int]
 
         post_messages: List[Any] = list(recent_messages or [])
         if pending_cursors:
@@ -995,9 +971,7 @@ class SubconsciousLoop:
                 item["echo"] = "unanswered_before_next"
                 changed = True
 
-        for item in held:
-            if item.get("status") != "open":
-                continue
+        for item in open_holds:
             at_cursor = item.get("at_cursor") if type(item.get("at_cursor")) is int else None
             held_dt = _parse_iso_dt(item.get("ts"))
             target_key = item.get("recipient") if isinstance(item.get("recipient"), str) else None
@@ -1011,26 +985,20 @@ class SubconsciousLoop:
                     if isinstance(msg_ts, (int, float)) and held_dt is not None
                     else 0
                 )
-                if target_key:
-                    if self._user_message_contact_key(msg) == target_key:
-                        item["status"] = "person_spoke_first"
-                        item["aftermath_delay_seconds"] = delay
-                        item["aftermath_detail"] = _compact_excerpt(getattr(msg, "content", ""), 80)
-                        changed = True
-                        break
-                    if self._assistant_message_contact_key(msg) == target_key:
-                        item["status"] = "followed_up"
-                        item["aftermath_delay_seconds"] = delay
-                        item["aftermath_detail"] = _compact_excerpt(getattr(msg, "content", ""), 80)
-                        changed = True
-                        break
+                user_key = self._user_message_contact_key(msg)
+                if target_key and user_key == target_key:
+                    status = "person_spoke_first"
+                elif target_key and self._assistant_message_contact_key(msg) == target_key:
+                    status = "followed_up"
+                elif not target_key and user_key:
+                    status = "external_activity_resumed"
                 else:
-                    if self._user_message_contact_key(msg):
-                        item["status"] = "external_activity_resumed"
-                        item["aftermath_delay_seconds"] = delay
-                        item["aftermath_detail"] = _compact_excerpt(getattr(msg, "content", ""), 80)
-                        changed = True
-                        break
+                    continue
+                item["status"] = status
+                item["aftermath_delay_seconds"] = delay
+                item["aftermath_detail"] = _compact_excerpt(getattr(msg, "content", ""), 80)
+                changed = True
+                break
 
             if item.get("status") == "open" and target_key and held_dt is not None:
                 later_spoken = next(
@@ -1467,39 +1435,15 @@ class SubconsciousLoop:
             if type(source_id) is not int or source_id <= 0:
                 raise SubconsciousOutputError("Invalid result record ID")
 
-        if action == "speak":
-            recipient = raw_recipient.strip() if isinstance(raw_recipient, str) else ""
-            body = raw_text.strip() if isinstance(raw_text, str) else ""
-            if not recipient or not body:
-                raise SubconsciousOutputError("speak requires non-empty recipient and text")
-            return {
-                "action": "speak",
-                "recipient": recipient,
-                "text": body,
-                "source_id": source_id,
-            }
-
-        if action == "hold":
-            body = raw_text.strip() if isinstance(raw_text, str) else ""
-            if not body:
-                raise SubconsciousOutputError("hold requires non-empty text")
-            recipient = raw_recipient.strip() if isinstance(raw_recipient, str) and raw_recipient.strip() else None
-            return {
-                "action": "hold",
-                "recipient": recipient,
-                "text": body,
-                "source_id": source_id,
-            }
-
-        # action == "quiet"
-        if (isinstance(raw_recipient, str) and raw_recipient.strip()) or (isinstance(raw_text, str) and raw_text.strip()) or source_id is not None:
+        recipient = (raw_recipient or "").strip() or None
+        body = (raw_text or "").strip() or None
+        if action == "speak" and (not recipient or not body):
+            raise SubconsciousOutputError("speak requires non-empty recipient and text")
+        if action == "hold" and not body:
+            raise SubconsciousOutputError("hold requires non-empty text")
+        if action == "quiet" and (recipient or body or source_id is not None):
             raise SubconsciousOutputError("quiet must leave recipient, text, and source_id null")
-        return {
-            "action": "quiet",
-            "recipient": None,
-            "text": None,
-            "source_id": None,
-        }
+        return {"action": action, "recipient": recipient, "text": body, "source_id": source_id}
 
     async def _collect_memory_context(self) -> str:
         """Collect recent memory for subconscious context."""
