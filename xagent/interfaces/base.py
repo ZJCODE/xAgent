@@ -5,6 +5,7 @@ from typing import Any, Dict, List, Optional
 # Third-party imports
 import yaml
 from anthropic import AsyncAnthropic
+from openai import DefaultAsyncHttpxClient
 # Local imports
 from ..core.agent import Agent
 from ..core.config import AgentConfig, BaseAgentConfig
@@ -12,6 +13,7 @@ from .configuration import validate_agent_config
 from ..core.providers import (
     default_model_max_tokens,
     model_api_uses_anthropic_client,
+    model_endpoint_uses_http2,
     normalize_reasoning_config,
     normalize_provider_name,
     provider_is_official_openai,
@@ -210,6 +212,8 @@ class BaseAgentRunner:
         if model_api_uses_anthropic_client(provider_model_api(provider_cfg)):
             return AsyncAnthropic(**client_kwargs)
 
+        if model_endpoint_uses_http2(client_kwargs.get("base_url")):
+            client_kwargs["http_client"] = DefaultAsyncHttpxClient(http2=True)
         return self.observability.create_client(client_kwargs)
 
     def _initialize_search_client(

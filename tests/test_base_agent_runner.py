@@ -35,6 +35,22 @@ class _FakeObservabilityRuntime:
 
 
 class BaseAgentRunnerStorageTests(unittest.TestCase):
+    def test_http2_transport_is_scoped_to_the_deepseek_endpoint(self):
+        runner = BaseAgentRunner.__new__(BaseAgentRunner)
+        runner.observability = _FakeObservabilityRuntime()
+        with patch("xagent.interfaces.base.DefaultAsyncHttpxClient") as transport:
+            for url in ("https://api.deepseek.com", "https://API.DeepSeek.com:443/v1"):
+                runner._initialize_client({"provider": {"base_url": url, "api_key": "test"}})
+                self.assertIs(runner.observability.client_kwargs["http_client"], transport.return_value)
+                transport.assert_called_with(http2=True)
+            for url in (
+                "http://api.deepseek.com",
+                "https://api.deepseek.com:8443",
+                "https://api.deepseek.com.example.org/v1",
+            ):
+                runner._initialize_client({"provider": {"base_url": url, "api_key": "test"}})
+                self.assertNotIn("http_client", runner.observability.client_kwargs)
+
     def test_runner_defaults_to_local_message_storage(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             resolved_tmpdir = Path(tmpdir).resolve()

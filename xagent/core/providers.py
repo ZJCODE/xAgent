@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any, Optional
+from urllib.parse import urlsplit
 
 from .config import AgentConfig
 
@@ -180,6 +181,12 @@ def provider_base_url(provider_name: str, model_api: Optional[str] = None) -> st
     if provider == PROVIDER_CUSTOM:
         return CUSTOM_BASE_URLS[_model_api_from_hint(model_api)]
     return PROVIDER_BASE_URLS.get(provider, CUSTOM_BASE_URLS[MODEL_API_OPENAI_CHAT_COMPLETIONS])
+
+
+def model_endpoint_uses_http2(base_url: Optional[str]) -> bool:
+    """Allow the official DeepSeek endpoint to negotiate HTTP/2 for streamed turns."""
+    url = urlsplit(str(base_url or ""))
+    return url.scheme == "https" and url.netloc.lower() in {"api.deepseek.com", "api.deepseek.com:443"}
 
 
 def provider_is_official_openai(provider_cfg: dict[str, Any]) -> bool:

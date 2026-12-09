@@ -5,6 +5,8 @@ in both checkouts for paired tasks. Each JSON line is one observation, including
 failures. start_ms is relative to turn entry. Per-request durations include
 stream consumption, and round durations include HTTP retries inside the model
 client. done_ms measures the Agent's done event, including on failed turns.
+init_ms measures client and Agent construction before turn entry. connected_ms
+is measured from request dispatch through TLS setup when a new connection opens.
 """
 
 import argparse
@@ -27,7 +29,7 @@ from xagent.components.skills import SkillsStorageLocal
 from xagent.core.agent import Agent
 from xagent.core.config import BaseAgentConfig
 from xagent.core.providers import (
-    model_api_uses_anthropic_client, normalize_reasoning_config,
+    model_api_uses_anthropic_client, model_endpoint_uses_http2, normalize_reasoning_config,
     provider_base_url, provider_model_api, resolved_provider_name,
 )
 from xagent.core.handlers.model import ChatToolCall
@@ -68,6 +70,10 @@ async def measure(provider, case, sample):
         request.extensions["benchmark"] = start, row
 
         async def trace(event, info):
+            if event == "connection.connect_tcp.started":
+                row["new_connection"] = True
+            elif event == "connection.start_tls.complete":
+                row["connected_ms"] = elapsed(start)
             # An SDK can close an SSE stream normally after the final event.
             if event.endswith(".failed") and not isinstance(info.get("exception"), GeneratorExit):
                 row.setdefault("error", type(info.get("exception")).__name__)
@@ -77,7 +83,7 @@ async def measure(provider, case, sample):
 
     async def on_response(response):
         started, row = response.request.extensions["benchmark"]
-        row.update(headers_ms=elapsed(started), status=response.status_code)
+        row.update(headers_ms=elapsed(started), status=response.status_code, protocol=response.http_version)
         response.stream = TimedBody(response.stream, started, row)
 
     token = hashlib.sha256(f"xagent-fixture-{sample}".encode()).hexdigest()[:8].upper()
@@ -89,9 +95,14 @@ async def measure(provider, case, sample):
             name="handoff-check", description="核对交接事项时使用。按正文取回当前交接回执。",
             body="查询笔记标题「青榆回执」。从正文末段取得验收口令和有效分钟数，不要猜测。",
         )
-        async with httpx.AsyncClient(event_hooks={"request": [on_request], "response": [on_response]}) as http:
+        url = provider.get("base_url") or provider_base_url(name, model_api)
+        init_start = time.perf_counter()
+        async with httpx.AsyncClient(
+            http2=client_type is AsyncOpenAI and model_endpoint_uses_http2(url),
+            event_hooks={"request": [on_request], "response": [on_response]},
+        ) as http:
             async with client_type(
-                api_key=provider["api_key"], base_url=provider.get("base_url") or provider_base_url(name, model_api),
+                api_key=provider["api_key"], base_url=url,
                 http_client=http,
             ) as client:
                 agent = Agent(
@@ -100,6 +111,7 @@ async def measure(provider, case, sample):
                     model_max_tokens=provider.get("max_tokens"), skills_storage=storage,
                     tools=[create_read_skill_tool(storage)], system_prompt="你是一名细心的中文助手。",
                 )
+                init_ms = elapsed(init_start)
                 await agent.note_store.write(Note(
                     id="202501010101", title="青榆回执", keys=("青榆",),
                     body=("办理前请核实完整记录。摘要只用于定位，最终交接数据以末段为准。" * 14
@@ -187,7 +199,7 @@ async def measure(provider, case, sample):
             re.search(rf"(?<!\d){minutes}(?!\d)", reply.replace(token, "")),
             any(t["name"] == "read_skill" for t in tools),
         ]
-    return dict(case=case, sample=sample, model=provider["model"], rounds=rounds, requests=requests, tools=tools,
+    return dict(case=case, sample=sample, model=provider["model"], init_ms=init_ms, rounds=rounds, requests=requests, tools=tools,
                 first_text_ms=first, final_first_text_ms=final_first, done_ms=done, answer=answer,
                 error=error, passed=all(checks) and not error and done is not None)
 

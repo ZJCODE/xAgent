@@ -207,6 +207,10 @@ class ModelClient:
         self.model = model
         self.provider_name = normalize_provider_name(provider_name) or PROVIDER_OPENAI
         self.model_api = normalize_provider_model_api(model_api or MODEL_API_OPENAI_CHAT_COMPLETIONS)
+        if self.model_api == MODEL_API_OPENAI_CHAT_COMPLETIONS and isinstance(self.client, AsyncOpenAI):
+            # The SDK imports its resources lazily. Do this at agent startup,
+            # before the first message is waiting. No request is sent here.
+            _ = self.client.chat.completions
         self.max_tokens = default_model_max_tokens(self.provider_name) if max_tokens is None else max_tokens
         self.reasoning = reasoning
 
