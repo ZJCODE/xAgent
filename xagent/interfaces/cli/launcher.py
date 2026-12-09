@@ -12,11 +12,8 @@ from rich.text import Text  # type: ignore[import-not-found]
 from ...core.providers import (
     KNOWN_PROVIDERS,
     MODEL_API_OPENAI_CHAT_COMPLETIONS,
-    PROVIDER_ANTHROPIC,
     PROVIDER_CUSTOM,
-    PROVIDER_DEEPSEEK,
     PROVIDER_OPENAI,
-    PROVIDER_QWEN,
     ReasoningConfig,
     model_api_uses_openai_client,
     normalize_provider_name,
@@ -77,9 +74,9 @@ from .runtime import (
     handle_web_stop,
 )
 from .setup import (
-    ANTHROPIC_MODELS,
-    CUSTOM_MODEL_OPTION,
-    DEEPSEEK_MODELS,
+    MODELS_BY_PROVIDER,
+    _menu_option_rows,
+    _terminal_select_model_option,
     DEFAULT_MEMORY_LIST_DAYS,
     DEFAULT_MESSAGE_LIST_COUNT,
     LANGFUSE_BASE_URL,
@@ -88,8 +85,6 @@ from .setup import (
     MEMORY_LIST_DAY_CHOICES,
     MESSAGE_LIST_COUNT_CHOICES,
     MODEL_PLACEHOLDER,
-    OPENAI_MODELS,
-    QWEN_MODELS,
     IMAGE_GENERATION_PROVIDERS,
     SEARCH_PROVIDERS,
     SETUP_EXIT_CANCELLED,
@@ -666,18 +661,6 @@ def _current_observability(config: dict[str, Any]) -> dict[str, Any]:
     return dict(observability) if isinstance(observability, dict) else {}
 
 
-def _model_options_for_provider(provider: str) -> tuple[str, ...]:
-    if provider == PROVIDER_OPENAI:
-        return OPENAI_MODELS
-    if provider == PROVIDER_ANTHROPIC:
-        return ANTHROPIC_MODELS
-    if provider == PROVIDER_DEEPSEEK:
-        return DEEPSEEK_MODELS
-    if provider == PROVIDER_QWEN:
-        return QWEN_MODELS
-    return (MODEL_PLACEHOLDER,)
-
-
 def _default_model_index(options: Sequence[str], current_model: str) -> int:
     try:
         return list(options).index(current_model)
@@ -1082,7 +1065,7 @@ def _run_model_config_launcher(ui: TerminalUI, config_dir: Path) -> bool:
             return False
         model = ui.ask_text("Model", default=current_model or MODEL_PLACEHOLDER).strip() or MODEL_PLACEHOLDER
     else:
-        model_options = _model_options_for_provider(provider)
+        model_options = MODELS_BY_PROVIDER.get(provider, (MODEL_PLACEHOLDER,))
         model = _terminal_select_model_option(
             ui,
             "Model",
@@ -1145,39 +1128,6 @@ def _run_model_config_launcher(ui: TerminalUI, config_dir: Path) -> bool:
         ui.print_panel(f"Model update is invalid: {exc}", title="Setup", border_style="red")
         return True
     return _apply_config_update(ui, config_dir, update, return_home_on_success=True)
-
-
-def _terminal_select_model_option(ui: TerminalUI, title: str, options: Sequence[str], *, default_index: int = 0, subtitle: str = "") -> str:
-    rows = _model_option_rows(options)
-    choice = ui.select(label=title, subtitle=subtitle, options=rows, default_index=default_index)
-    if choice is None:
-        raise KeyboardInterrupt()
-    if choice.key == CUSTOM_MODEL_OPTION:
-        return ui.ask_text("Custom model name", default=MODEL_PLACEHOLDER).strip() or MODEL_PLACEHOLDER
-    if choice.key == "Decide later":
-        return MODEL_PLACEHOLDER
-    return choice.key
-
-
-def _menu_option_rows(options: Sequence[str], descriptions: Optional[dict[str, str]] = None) -> list[MenuOption]:
-    option_descriptions = descriptions or {}
-    return [
-        MenuOption(
-            key=option,
-            title=option,
-            description=option_descriptions.get(option, f"Use {option}."),
-        )
-        for option in options
-    ]
-
-
-def _model_option_rows(options: Sequence[str], descriptions: Optional[dict[str, str]] = None) -> list[MenuOption]:
-    option_descriptions = dict(descriptions or {})
-    option_descriptions[CUSTOM_MODEL_OPTION] = "Enter a custom model name now."
-    values = list(options)
-    if CUSTOM_MODEL_OPTION not in values:
-        values.append(CUSTOM_MODEL_OPTION)
-    return _menu_option_rows(tuple(values), option_descriptions)
 
 
 def _run_observability_config_launcher(ui: TerminalUI, config_dir: Path) -> bool:

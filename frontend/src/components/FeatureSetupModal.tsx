@@ -33,7 +33,7 @@ function reasoningCapabilityFor(
   if (
     capability &&
     provider === "openai" &&
-    ["gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna", "gpt-6-sol"].includes(model)
+    schema.model.reasoning.openai_models_without_minimal_effort?.includes(model)
   ) {
     return { ...capability, effort_values: capability.effort_values.filter((effort) => effort !== "minimal") };
   }

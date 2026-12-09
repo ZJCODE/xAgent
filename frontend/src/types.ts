@@ -414,6 +414,7 @@ export interface AgentSetupSchema {
   provider_base_urls: Record<string, string>;
   custom_model_apis: string[];
   reasoning: {
+    openai_models_without_minimal_effort: string[];
     providers: Record<string, ReasoningCapability>;
     custom_model_apis: Record<string, ReasoningCapability>;
   };
@@ -463,10 +464,7 @@ export interface AgentEditSetupSchema {
     default_models: Record<string, string>;
     provider_base_urls: Record<string, string>;
     custom_model_apis: string[];
-    reasoning: {
-      providers: Record<string, ReasoningCapability>;
-      custom_model_apis: Record<string, ReasoningCapability>;
-    };
+    reasoning: AgentSetupSchema["reasoning"];
     current: {
       provider: string;
       model: string;

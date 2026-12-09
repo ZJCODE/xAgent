@@ -16,6 +16,7 @@ from rich.text import Text  # type: ignore[import-not-found]
 from ...core.config import AgentConfig
 from ...core.providers import (
     KNOWN_PROVIDERS,
+    OPENAI_MODELS_WITHOUT_MINIMAL_EFFORT,
     MODEL_API_ANTHROPIC_MESSAGES,
     MODEL_API_OPENAI_CHAT_COMPLETIONS,
     MODEL_API_OPENAI_RESPONSES,
@@ -151,6 +152,13 @@ QWEN_MODELS = (
     "qwen3.6-flash",
     "qwen3.6-plus",
 )
+MODELS_BY_PROVIDER = {
+    PROVIDER_OPENAI: OPENAI_MODELS,
+    PROVIDER_ANTHROPIC: ANTHROPIC_MODELS,
+    PROVIDER_DEEPSEEK: DEEPSEEK_MODELS,
+    PROVIDER_QWEN: QWEN_MODELS,
+    PROVIDER_CUSTOM: (),
+}
 DEFAULT_MODELS = {
     PROVIDER_OPENAI: AgentConfig.DEFAULT_MODEL,
     PROVIDER_ANTHROPIC: "claude-sonnet-4-20250514",
@@ -240,13 +248,7 @@ def build_setup_schema() -> dict[str, Any]:
             }
             for provider in KNOWN_PROVIDERS
         ],
-        "models": {
-            PROVIDER_OPENAI: list(OPENAI_MODELS),
-            PROVIDER_ANTHROPIC: list(ANTHROPIC_MODELS),
-            PROVIDER_DEEPSEEK: list(DEEPSEEK_MODELS),
-            PROVIDER_QWEN: list(QWEN_MODELS),
-            PROVIDER_CUSTOM: [],
-        },
+        "models": {name: list(models) for name, models in MODELS_BY_PROVIDER.items()},
         "default_models": dict(DEFAULT_MODELS),
         "provider_base_urls": {
             PROVIDER_OPENAI: OPENAI_BASE_URL,
@@ -261,6 +263,7 @@ def build_setup_schema() -> dict[str, Any]:
             MODEL_API_ANTHROPIC_MESSAGES,
         ],
         "reasoning": {
+            "openai_models_without_minimal_effort": sorted(OPENAI_MODELS_WITHOUT_MINIMAL_EFFORT),
             "providers": {
                 provider: reasoning_capability(provider).to_dict()
                 for provider in KNOWN_PROVIDERS
@@ -632,24 +635,6 @@ def _prompt_text(
     return value
 
 
-def _prompt_yes_no(
-    prompt: str,
-    *,
-    default: bool = False,
-    input_func: Callable[[str], str] = input,
-) -> bool:
-    suffix = " [Y/n]" if default else " [y/N]"
-    while True:
-        value = input_func(f"{prompt}{suffix}: ").strip().lower()
-        if not value:
-            return default
-        if value in {"y", "yes"}:
-            return True
-        if value in {"n", "no"}:
-            return False
-        print("Please answer y or n.")
-
-
 def _select_option(
     title: str,
     options: Sequence[str],
@@ -821,13 +806,6 @@ def _terminal_prompt_text(ui: TerminalUI, prompt: str, *, default: Optional[str]
     return ui.ask_text(prompt, default=default)
 
 
-def _terminal_prompt_yes_no(ui: TerminalUI, prompt: str, *, default: bool = False) -> bool:
-    result = ui.confirm(prompt, default=default)
-    if result is None:
-        raise KeyboardInterrupt()
-    return result
-
-
 def _terminal_prompt_multiline_identity(ui: TerminalUI) -> str:
     text = ui.ask_text(
         "Identity",
@@ -846,72 +824,9 @@ class InitPromptSurface:
     select_model_option: Callable[..., str]
     select_custom_model_api: Callable[[], str]
     prompt_text: Callable[..., str]
-    prompt_yes_no: Callable[..., bool]
     ask_secret: Callable[[str], str]
     prompt_multiline_identity: Callable[[], str]
     on_start: Callable[[], None] = lambda: None
-    reasoning_prompt_enabled: bool = False
-
-
-def _collect_reasoning_config(
-    surface: InitPromptSurface,
-    *,
-    provider: str,
-    model_api: str,
-) -> Optional[ReasoningConfig]:
-    capability = reasoning_capability(provider, model_api or None)
-    if not capability.supported:
-        return None
-
-    mode = surface.select_option(
-        "Reasoning mode",
-        ("default", "custom"),
-        descriptions={
-            "default": "Follow the model default without sending reasoning controls (recommended).",
-            "custom": "Enable reasoning with an explicit strength.",
-        },
-        default_index=0,
-    )
-    if mode == "default":
-        return None
-
-    control = capability.controls[0]
-    if len(capability.controls) > 1:
-        control = surface.select_option(
-            "Reasoning strength control",
-            capability.controls,
-            descriptions={
-                "effort": "Use the provider's adaptive discrete effort level.",
-                "budget_tokens": "Use a fixed thinking-token budget for older models.",
-            },
-            default_index=0,
-        )
-    if control == "effort":
-        default_index = (
-            capability.effort_values.index("medium")
-            if "medium" in capability.effort_values
-            else 0
-        )
-        effort = surface.select_option(
-            "Reasoning effort",
-            capability.effort_values,
-            default_index=default_index,
-        )
-        return ReasoningConfig(enabled=True, effort=effort)
-
-    minimum = capability.min_budget_tokens or 1
-    default_budget = max(minimum, 4096)
-    raw_budget = surface.prompt_text(
-        "Reasoning token budget",
-        default=str(default_budget),
-    ).strip()
-    try:
-        budget_tokens = int(raw_budget)
-    except ValueError as exc:
-        raise ValueError("Reasoning token budget must be an integer") from exc
-    if budget_tokens < minimum:
-        raise ValueError(f"Reasoning token budget must be at least {minimum}")
-    return ReasoningConfig(enabled=True, budget_tokens=budget_tokens)
 
 
 def _collect_init_selection_core(surface: InitPromptSurface) -> InitSelection:
@@ -926,36 +841,19 @@ def _collect_init_selection_core(surface: InitPromptSurface) -> InitSelection:
     model_api = ""
     supports_vision = False
 
-    if provider == PROVIDER_OPENAI:
+    if provider in MODELS_BY_PROVIDER and provider != PROVIDER_CUSTOM:
+        models = MODELS_BY_PROVIDER[provider]
+        descriptions = {
+            PROVIDER_OPENAI: OPENAI_MODEL_DESCRIPTIONS,
+            PROVIDER_DEEPSEEK: DEEPSEEK_MODEL_DESCRIPTIONS,
+        }.get(provider)
         selected_model = surface.select_model_option(
-            "OpenAI Model",
-            OPENAI_MODELS,
-            descriptions=OPENAI_MODEL_DESCRIPTIONS,
-            default_index=OPENAI_MODELS.index(DEFAULT_MODELS[provider]),
+            f"{_PROVIDER_LABELS[provider]} Model",
+            models,
+            descriptions=descriptions,
+            default_index=models.index(DEFAULT_MODELS[provider]),
         )
-        base_url = OPENAI_BASE_URL
-    elif provider == PROVIDER_ANTHROPIC:
-        selected_model = surface.select_model_option(
-            "Anthropic Model",
-            ANTHROPIC_MODELS,
-            default_index=ANTHROPIC_MODELS.index(DEFAULT_MODELS[provider]),
-        )
-        base_url = ANTHROPIC_BASE_URL
-    elif provider == PROVIDER_DEEPSEEK:
-        selected_model = surface.select_model_option(
-            "DeepSeek Model",
-            DEEPSEEK_MODELS,
-            descriptions=DEEPSEEK_MODEL_DESCRIPTIONS,
-            default_index=DEEPSEEK_MODELS.index(DEFAULT_MODELS[provider]),
-        )
-        base_url = DEEPSEEK_BASE_URL
-    elif provider == PROVIDER_QWEN:
-        selected_model = surface.select_model_option(
-            "Qwen Model",
-            QWEN_MODELS,
-            default_index=QWEN_MODELS.index(DEFAULT_MODELS[provider]),
-        )
-        base_url = QWEN_BASE_URL
+        base_url = provider_base_url(provider)
     else:
         model_api = surface.select_custom_model_api()
         selected_model = MODEL_PLACEHOLDER
@@ -971,15 +869,6 @@ def _collect_init_selection_core(surface: InitPromptSurface) -> InitSelection:
 
     model = selected_model
     api_key = surface.ask_secret("API key (leave blank to fill in later): ").strip() or API_KEY_PLACEHOLDER
-    # Create stays minimal: reasoning / vision knobs live in Edit Setup later.
-    reasoning = None
-    if surface.reasoning_prompt_enabled:
-        reasoning = _collect_reasoning_config(
-            surface,
-            provider=provider,
-            model_api=model_api,
-        )
-
     identity = surface.prompt_multiline_identity()
 
     return InitSelection(
@@ -990,7 +879,6 @@ def _collect_init_selection_core(surface: InitPromptSurface) -> InitSelection:
         api_key=api_key,
         model=model,
         identity=identity,
-        reasoning=reasoning,
     )
 
 
@@ -1024,19 +912,14 @@ def collect_init_selection_terminal_ui(
     def prompt_text(label: str, *, default: str = "") -> str:
         return _terminal_prompt_text(wizard_ui, label, default=default)
 
-    def prompt_yes_no(label: str, *, default: bool = False) -> bool:
-        return _terminal_prompt_yes_no(wizard_ui, label, default=default)
-
     return _collect_init_selection_core(
         InitPromptSurface(
             select_option=select_option,
             select_model_option=select_model_option,
             select_custom_model_api=select_custom_model_api,
             prompt_text=prompt_text,
-            prompt_yes_no=prompt_yes_no,
             ask_secret=ask_secret,
             prompt_multiline_identity=lambda: _terminal_prompt_multiline_identity(wizard_ui),
-            reasoning_prompt_enabled=False,
         )
     )
 
@@ -1067,16 +950,12 @@ def collect_init_selection(
     def prompt_text(label: str, *, default: str = "") -> str:
         return _prompt_text(label, default=default, input_func=input_func)
 
-    def prompt_yes_no(label: str, *, default: bool = False) -> bool:
-        return _prompt_yes_no(label, default=default, input_func=input_func)
-
     return _collect_init_selection_core(
         InitPromptSurface(
             select_option=select_option,
             select_model_option=select_model_option,
             select_custom_model_api=select_custom_model_api,
             prompt_text=prompt_text,
-            prompt_yes_no=prompt_yes_no,
             ask_secret=secret_input_func,
             prompt_multiline_identity=lambda: _prompt_multiline_identity(input_func=input_func),
             on_start=on_start,

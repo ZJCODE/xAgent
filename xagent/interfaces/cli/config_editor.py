@@ -14,7 +14,6 @@ from ...core.providers import (
     PROVIDER_CUSTOM,
     PROVIDER_DEEPSEEK,
     PROVIDER_OPENAI,
-    PROVIDER_QWEN,
     ReasoningConfig,
     model_api_uses_openai_client,
     normalize_model_api,
@@ -594,15 +593,9 @@ def _has_usable_secret(value: Any) -> bool:
 def build_agent_edit_setup_schema(config: dict[str, Any]) -> dict[str, Any]:
     """Return Edit Setup metadata for the web Agent tab."""
     from .setup import (
-        _PROVIDER_DESCRIPTIONS,
-        _PROVIDER_LABELS,
-        ANTHROPIC_MODELS,
-        DEEPSEEK_MODELS,
         LANGFUSE_BASE_URL,
         LANGFUSE_PUBLIC_KEY_PLACEHOLDER,
         LANGFUSE_SECRET_KEY_PLACEHOLDER,
-        OPENAI_MODELS,
-        QWEN_MODELS,
         build_setup_schema,
     )
 
@@ -671,21 +664,8 @@ def build_agent_edit_setup_schema(config: dict[str, Any]) -> dict[str, Any]:
         "features": features,
         "model_provider": model_provider,
         "model": {
-            "providers": [
-                {
-                    "id": provider,
-                    "label": _PROVIDER_LABELS.get(provider, provider),
-                    "description": _PROVIDER_DESCRIPTIONS.get(provider, ""),
-                }
-                for provider in KNOWN_PROVIDERS
-            ],
-            "models": {
-                PROVIDER_OPENAI: list(OPENAI_MODELS),
-                "anthropic": list(ANTHROPIC_MODELS),
-                "deepseek": list(DEEPSEEK_MODELS),
-                PROVIDER_QWEN: list(QWEN_MODELS),
-                PROVIDER_CUSTOM: [],
-            },
+            "providers": create_schema["providers"],
+            "models": create_schema["models"],
             "default_models": create_schema["default_models"],
             "provider_base_urls": create_schema["provider_base_urls"],
             "custom_model_apis": create_schema["custom_model_apis"],

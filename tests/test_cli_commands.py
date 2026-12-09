@@ -2001,7 +2001,7 @@ class CLICommandTests(unittest.TestCase):
                 marker.write_text(name, encoding="utf-8")
             args = argparse.Namespace(config_dir=tmpdir, force=True, schema=False)
 
-            with patch("xagent.interfaces.cli.setup._terminal_prompt_yes_no", return_value=False) as prompt:
+            with patch("xagent.interfaces.cli.setup.TerminalUI.confirm", return_value=False) as prompt:
                 with patch("xagent.interfaces.cli.setup.collect_init_selection_terminal_ui", return_value=_selection()):
                     exit_code = handle_init(args)
 

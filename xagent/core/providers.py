@@ -239,6 +239,9 @@ def resolved_provider_name(provider_cfg: dict[str, Any]) -> str:
     return PROVIDER_OPENAI if provider_is_official_openai(provider_cfg) else PROVIDER_CUSTOM
 
 
+OPENAI_MODELS_WITHOUT_MINIMAL_EFFORT = {"gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna", "gpt-6-sol"}
+
+
 def reasoning_capability(
     provider_name: str,
     model_api: Optional[str] = None,
@@ -251,7 +254,7 @@ def reasoning_capability(
             supported=True,
             controls=("effort",),
             effort_values=tuple(e for e in OPENAI_RESPONSES_REASONING_EFFORTS if e != "minimal")
-            if model in {"gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna", "gpt-6-sol"}
+            if model in OPENAI_MODELS_WITHOUT_MINIMAL_EFFORT
             else OPENAI_RESPONSES_REASONING_EFFORTS,
         )
     if provider == PROVIDER_DEEPSEEK:
