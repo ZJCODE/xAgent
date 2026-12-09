@@ -20,6 +20,7 @@ from .task_receipts import DeliveryUncertainError, strict_task_delivery
 
 from .scheduler import (
     align_interval_next_run,
+    interval_rule,
     is_interval_recurrence,
     materialize_interval_recurrence_rules,
     parse_run_at,
@@ -137,6 +138,18 @@ class ScheduledTaskRecord:
     def is_paused(self) -> bool:
         return self.status == TASK_STATUS_PAUSED
 
+    @property
+    def is_scheduled(self) -> bool:
+        return self.status in {TASK_STATUS_ACTIVE, TASK_STATUS_PAUSED}
+
+    @property
+    def needs_attention(self) -> bool:
+        return (
+            self.status in {TASK_STATUS_FAILED, TASK_STATUS_NEEDS_REVIEW}
+            or bool(self.payload.get("unresolved_runs"))
+            or (self.payload.get("last_run_status") == "failed" and not self.payload.get("last_run_resolved"))
+        )
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "name": self.name,
@@ -169,15 +182,15 @@ class ScheduledTaskRecord:
             "channel": self.delivery_channel or "local",
             "user_id": self.delivery_user_id,
             "target": self.target,
-            "paused_at": self.payload.get("paused_at") if isinstance(self.payload, dict) else None,
-            "created_at": self.payload.get("created_at") if isinstance(self.payload, dict) else None,
-            "updated_at": self.payload.get("updated_at") if isinstance(self.payload, dict) else None,
-            "completed_at": self.payload.get("completed_at") if isinstance(self.payload, dict) else None,
-            "failed_at": self.payload.get("failed_at") if isinstance(self.payload, dict) else None,
-            "last_run_at": self.payload.get("last_run_at") if isinstance(self.payload, dict) else None,
-            "last_run_status": self.payload.get("last_run_status") if isinstance(self.payload, dict) else None,
-            "completion_reason": self.payload.get("completion_reason") if isinstance(self.payload, dict) else None,
-            "last_error": self.payload.get("last_error") if isinstance(self.payload, dict) else None,
+            "paused_at": self.payload.get("paused_at"),
+            "created_at": self.payload.get("created_at"),
+            "updated_at": self.payload.get("updated_at"),
+            "completed_at": self.payload.get("completed_at"),
+            "failed_at": self.payload.get("failed_at"),
+            "last_run_at": self.payload.get("last_run_at"),
+            "last_run_status": self.payload.get("last_run_status"),
+            "completion_reason": self.payload.get("completion_reason"),
+            "last_error": self.payload.get("last_error"),
             "run_id": run.get("run_id"),
             "attempt_id": run.get("attempt_id"),
             "run_stage": run.get("stage"),
@@ -537,13 +550,11 @@ def update_scheduled_task(
     if interval_patch:
         if not is_interval_recurrence(record.recurrence) and interval_seconds is None:
             raise ValueError("interval_seconds is required when converting a task to interval recurrence")
-        every = interval_seconds
-        if every is None:
-            every = int(record.recurrence[0].get("every_seconds") or 0)
+        previous = record.recurrence[0] if record.recurrence else {}
+        every = interval_seconds if interval_seconds is not None else int(previous.get("every_seconds") or 0)
         if not every:
             raise ValueError("interval_seconds is required for interval tasks")
-        existing_end = record.recurrence[0].get("end_at") if record.recurrence else None
-        existing_start = record.recurrence[0].get("start_at") if record.recurrence else None
+        existing_end = previous.get("end_at")
         if duration_seconds is None and end_at is None:
             if not existing_end:
                 raise ValueError(
@@ -559,60 +570,38 @@ def update_scheduled_task(
             resolved_end = _local_datetime(str(end_at or ""), payload["timezone"])
         if start_at is not None:
             resolved_start = _local_datetime(str(start_at), payload["timezone"])
-        elif existing_start:
-            resolved_start = _local_datetime(str(existing_start), payload["timezone"])
+        elif previous.get("start_at"):
+            resolved_start = _local_datetime(str(previous["start_at"]), payload["timezone"])
         else:
             resolved_start = None
-        interval_rule: dict[str, Any] = {
-            "kind": "interval",
-            "every_seconds": int(every),
-            "end_at": resolved_end.isoformat(sep=" "),
-        }
+        rule = interval_rule(
+            int(every), end_at=resolved_end.isoformat(sep=" "),
+            start_at=resolved_start.isoformat(sep=" ") if resolved_start is not None else None,
+        )
+        payload["recurrence"] = normalize_recurrence_rules([rule])
         if resolved_start is not None:
-            interval_rule["start_at"] = resolved_start.isoformat(sep=" ")
-        normalized_rule = normalize_recurrence_rules([interval_rule])[0]
-        payload["recurrence"] = [normalized_rule]
-        schedule_changed = any(value is not None for value in (interval_seconds, duration_seconds, start_at, end_at))
-        if schedule_changed:
-            if resolved_start is not None:
-                aligned = align_interval_next_run(
-                    now=current,
-                    start_at=resolved_start,
-                    every_seconds=int(every),
-                    end_at=resolved_end,
-                )
-                if aligned is None:
-                    raise ValueError("end_at must be at or after the next run time")
-                next_run_at = aligned
-            elif interval_seconds is not None and interval_seconds != int(record.recurrence[0].get("every_seconds") or 0):
-                next_run_at = current + timedelta(seconds=int(every))
-                if next_run_at > resolved_end:
-                    raise ValueError("end_at must be at or after the next run time")
-            elif next_run_at > resolved_end:
+            aligned = align_interval_next_run(
+                now=current,
+                start_at=resolved_start,
+                every_seconds=int(every),
+                end_at=resolved_end,
+            )
+            if aligned is None:
                 raise ValueError("end_at must be at or after the next run time")
+            next_run_at = aligned
+        elif interval_seconds is not None and interval_seconds != int(previous.get("every_seconds") or 0):
+            next_run_at = current + timedelta(seconds=int(every))
+        if next_run_at > resolved_end:
+            raise ValueError("end_at must be at or after the next run time")
     elif schedule_retarget:
-        if recurrence is not None:
-            resolved_run_at, normalized_recurrence = resolve_scheduled_task_run_at(
-                run_at=None,
-                delay_seconds=delay_seconds if is_interval_recurrence(recurrence) else None,
-                recurrence=recurrence,
-                now=current,
-                timezone_name=payload["timezone"],
-            )
-            next_run_at = resolved_run_at
-            if normalized_recurrence:
-                payload["recurrence"] = normalized_recurrence
-            else:
-                payload.pop("recurrence", None)
+        next_run_at, rules = resolve_scheduled_task_run_at(
+            run_at=run_at if recurrence is None else None,
+            delay_seconds=delay_seconds if recurrence is None or is_interval_recurrence(recurrence) else None,
+            recurrence=recurrence, now=current, timezone_name=payload["timezone"],
+        )
+        if rules:
+            payload["recurrence"] = rules
         else:
-            resolved_run_at, _normalized = resolve_scheduled_task_run_at(
-                run_at=run_at,
-                delay_seconds=delay_seconds,
-                recurrence=None,
-                now=current,
-                timezone_name=payload["timezone"],
-            )
-            next_run_at = resolved_run_at
             payload.pop("recurrence", None)
 
     payload["updated_at"] = stamp(aware(current, payload["timezone"]))

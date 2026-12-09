@@ -136,6 +136,7 @@ class SkillStateInput(BaseModel):
     name: str
     enabled: bool
 
+
 class TaskUpdateInput(BaseModel):
     """Request body for patching a scheduled task."""
 
@@ -177,20 +178,5 @@ class TaskCreateInput(BaseModel):
     target: Optional[Dict[str, Any]] = None
 
 
-class TaskDuplicateInput(BaseModel):
+class TaskDuplicateInput(TaskUpdateInput):
     """Overrides and a fresh schedule for duplicating a completed task."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    title: Optional[str] = None
-    content: Optional[str] = None
-    task_type: Optional[str] = None
-    run_at: Optional[str] = None
-    delay_seconds: Optional[int] = None
-    recurrence: Optional[List[Dict[str, Any]]] = None
-    interval_seconds: Optional[int] = None
-    duration_seconds: Optional[int] = None
-    start_at: Optional[str] = None
-    end_at: Optional[str] = None
-    timezone: Optional[str] = None
-    execution: Optional[Dict[str, Any]] = None

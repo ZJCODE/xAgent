@@ -188,6 +188,14 @@ def normalize_recurrence_rules(value: Any) -> list[dict[str, Any]]:
     return sorted(normalized_rules, key=_recurrence_rule_sort_key)
 
 
+def interval_rule(every_seconds: int, *, start_at=None, duration_seconds=None, end_at=None) -> dict:
+    rule = {"kind": "interval", "every_seconds": every_seconds}
+    for key, value in (("start_at", start_at), ("duration_seconds", duration_seconds), ("end_at", end_at)):
+        if value is not None:
+            rule[key] = value
+    return rule
+
+
 def materialize_interval_recurrence_rules(value: Any, *, now: datetime | None = None) -> list[dict[str, Any]]:
     """Normalize recurrence rules and convert interval duration into an absolute end_at."""
     current = (now or datetime.now()).replace(microsecond=0)

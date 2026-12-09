@@ -1065,6 +1065,21 @@ class ScheduledTaskTests(unittest.TestCase):
 
         asyncio.run(run_test())
 
+    def test_convert_one_shot_task_to_interval_without_start_at(self):
+        now = datetime(2026, 7, 10, 15)
+        with tempfile.TemporaryDirectory() as root:
+            task = enqueue_scheduled_task(
+                task_type="message", content="Reminder", run_at=now + timedelta(hours=1),
+                tasks_dir=root, channel="api", user_id="alice", target={"user_id": "alice"},
+                timezone_name="UTC",
+            )
+            update_scheduled_task(root, task.task_id, now=now, interval_seconds=60, duration_seconds=180)
+            saved, = list_task_records(root)
+            self.assertEqual(saved.run_at, now + timedelta(minutes=1))
+            self.assertEqual(saved.recurrence, [{
+                "kind": "interval", "every_seconds": 60, "end_at": "2026-07-10 15:03:00",
+            }])
+
     def test_resolve_interval_window_with_start_at(self):
         now = datetime(2026, 7, 10, 15, 0, 0)
         run_at, recurrence = resolve_scheduled_task_run_at(

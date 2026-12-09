@@ -17,7 +17,7 @@ from xagent.core.runtime import (
     resume_scheduled_task,
     update_scheduled_task,
 )
-from xagent.core.runtime.scheduler import MIN_INTERVAL_EVERY_SECONDS
+from xagent.core.runtime.scheduler import MIN_INTERVAL_EVERY_SECONDS, interval_rule
 from xagent.utils.tool_decorator import function_tool
 
 
@@ -106,9 +106,9 @@ def create_schedule_task_tool(*, tasks_dir: str):
             if selected_scope == "archive":
                 records = list_archived_task_records(task_root)
             elif selected_scope == "scheduled":
-                records = [record for record in current_records if record.status in {"active", "paused"}]
+                records = [record for record in current_records if record.is_scheduled]
             elif selected_scope == "attention":
-                records = [record for record in current_records if record.status in {"failed", "needs_review"} or record.payload.get("unresolved_runs") or (record.payload.get("last_run_status") == "failed" and not record.payload.get("last_run_resolved"))]
+                records = [record for record in current_records if record.needs_attention]
             else:
                 records = current_records
             needle = str(query or "").strip().lower()
@@ -128,201 +128,74 @@ def create_schedule_task_tool(*, tasks_dir: str):
                 "tasks_dir": str(task_root),
             }
 
-        if action == "delete":
-            try:
+        try:
+            if action == "delete":
                 task = delete_scheduled_task(task_root, task_id or "")
-            except Exception as exc:
-                return {
-                    "ok": False,
-                    "action": "delete",
-                    "error": str(exc),
-                }
-            return {
-                "ok": True,
-                "action": "delete",
-                "deleted": task.to_task_view(),
-                "tasks_dir": str(task_root),
-            }
-
-        if action == "pause":
-            try:
+            elif action == "pause":
                 task = pause_scheduled_task(task_root, task_id or "")
-            except Exception as exc:
-                return {"ok": False, "action": "pause", "error": str(exc)}
-            return {"ok": True, "action": "pause", "task": task.to_task_view(), "tasks_dir": str(task_root)}
-
-        if action == "resume":
-            try:
+            elif action == "resume":
                 task = resume_scheduled_task(task_root, task_id or "")
-            except Exception as exc:
-                return {"ok": False, "action": "resume", "error": str(exc)}
-            return {"ok": True, "action": "resume", "task": task.to_task_view(), "tasks_dir": str(task_root)}
-
-        if action == "update":
-            try:
+            elif action == "update":
                 task = update_scheduled_task(
-                    task_root,
-                    task_id or "",
-                    title=title,
-                    content=content,
-                    task_type=task_type,
-                    run_at=run_at,
-                    delay_seconds=delay_seconds,
-                    recurrence=recurrence,
-                    interval_seconds=interval_seconds,
-                    duration_seconds=duration_seconds,
-                    start_at=start_at,
-                    end_at=end_at,
-                    timezone_name=timezone, execution=execution,
+                    task_root, task_id or "", title=title, content=content, task_type=task_type,
+                    run_at=run_at, delay_seconds=delay_seconds, recurrence=recurrence,
+                    interval_seconds=interval_seconds, duration_seconds=duration_seconds,
+                    start_at=start_at, end_at=end_at, timezone_name=timezone, execution=execution,
                 )
-            except Exception as exc:
-                return {"ok": False, "action": "update", "error": str(exc)}
-            return {"ok": True, "action": "update", "task": task.to_task_view(), "tasks_dir": str(task_root)}
+            elif action in {"create", "duplicate"}:
+                duplicate = action == "duplicate"
+                if duplicate:
+                    timezone = timezone or get_scheduled_task(task_root, task_id or "").payload["timezone"]
+                elif task_type is None:
+                    raise ValueError("task_type is required for create.")
 
-        if action == "duplicate":
-            try:
-                timezone = timezone or get_scheduled_task(task_root, task_id or "").payload["timezone"]
-                recurrence_for_duplicate = recurrence
-                interval_fields_provided = any(
-                    value is not None for value in (interval_seconds, duration_seconds, start_at, end_at)
-                )
-                if recurrence_for_duplicate is not None and interval_fields_provided:
-                    raise ValueError("recurrence cannot be combined with interval schedule fields")
-                if recurrence_for_duplicate is None and interval_fields_provided:
+                if any(value is not None for value in (interval_seconds, duration_seconds, start_at, end_at)):
+                    if recurrence is not None:
+                        raise ValueError(
+                            "recurrence cannot be combined with interval schedule fields" if duplicate else
+                            "recurrence cannot be combined with interval_seconds, duration_seconds, or end_at"
+                        )
                     if interval_seconds is None:
-                        raise ValueError("interval_seconds is required for duplicated interval tasks")
+                        raise ValueError("interval_seconds is required for duplicated interval tasks" if duplicate
+                                         else "interval_seconds is required for interval tasks")
                     if duration_seconds is None and end_at is None:
-                        raise ValueError("duplicated interval tasks require duration_seconds or end_at")
-                    rule: dict = {"kind": "interval", "every_seconds": interval_seconds}
-                    if start_at is not None:
-                        rule["start_at"] = start_at
-                    if duration_seconds is not None:
-                        rule["duration_seconds"] = duration_seconds
-                    if end_at is not None:
-                        rule["end_at"] = end_at
-                    recurrence_for_duplicate = [rule]
-                scheduled_at, normalized_recurrence = resolve_scheduled_task_run_at(
-                    run_at=run_at,
-                    delay_seconds=delay_seconds,
-                    recurrence=recurrence_for_duplicate,
-                    timezone_name=timezone,
+                        raise ValueError(
+                            "duplicated interval tasks require duration_seconds or end_at" if duplicate else
+                            "interval tasks require a user-provided duration_seconds or end_at; "
+                            "ask the user how long to continue or when to stop before creating"
+                        )
+                    recurrence = [interval_rule(interval_seconds, start_at=start_at,
+                                                duration_seconds=duration_seconds, end_at=end_at)]
+                scheduled_at, rules = resolve_scheduled_task_run_at(
+                    run_at=run_at, delay_seconds=delay_seconds, recurrence=recurrence, timezone_name=timezone,
                 )
-                task = duplicate_archived_task(
-                    task_root,
-                    task_id or "",
-                    run_at=scheduled_at,
-                    recurrence=normalized_recurrence or None,
-                    title=title,
-                    content=content,
-                    task_type=task_type,
-                    timezone_name=timezone, execution=execution,
-                )
-            except Exception as exc:
-                return {"ok": False, "action": "duplicate", "error": str(exc)}
-            return {"ok": True, "action": "duplicate", "task": task.to_task_view(), "tasks_dir": str(task_root)}
-
-        if action != "create":
-            return {
-                "ok": False,
-                "action": str(action or ""),
-                "error": "action must be one of: create, list, duplicate, update, pause, resume, delete",
-            }
-
-        if task_type is None:
-            return {
-                "ok": False,
-                "action": "create",
-                "error": "task_type is required for create.",
-            }
-
-        try:
-            recurrence_for_create = recurrence
-            interval_fields_provided = (
-                interval_seconds is not None
-                or duration_seconds is not None
-                or start_at is not None
-                or end_at is not None
-            )
-            if recurrence is not None and interval_fields_provided:
-                raise ValueError("recurrence cannot be combined with interval_seconds, duration_seconds, or end_at")
-            if recurrence is None and interval_fields_provided:
-                if interval_seconds is None:
-                    raise ValueError("interval_seconds is required for interval tasks")
-                if duration_seconds is None and end_at is None:
-                    raise ValueError(
-                        "interval tasks require a user-provided duration_seconds or end_at; "
-                        "ask the user how long to continue or when to stop before creating"
+                if duplicate:
+                    task = duplicate_archived_task(
+                        task_root, task_id or "", title=title, content=content, task_type=task_type,
+                        run_at=scheduled_at, recurrence=rules or None, timezone_name=timezone, execution=execution,
                     )
-                interval_rule: dict = {"kind": "interval", "every_seconds": interval_seconds}
-                if start_at is not None:
-                    interval_rule["start_at"] = start_at
-                if duration_seconds is not None:
-                    interval_rule["duration_seconds"] = duration_seconds
-                if end_at is not None:
-                    interval_rule["end_at"] = end_at
-                recurrence_for_create = [interval_rule]
-            scheduled_at, normalized_recurrence = resolve_scheduled_task_run_at(
-                run_at=run_at,
-                delay_seconds=delay_seconds,
-                recurrence=recurrence_for_create,
-                timezone_name=timezone,
-            )
+                else:
+                    if not (content or "").strip():
+                        raise ValueError("scheduled task content must not be empty")
+                    context = current_delivery_context()
+                    if context is None:
+                        raise ValueError(
+                            "No active delivery channel was available. "
+                            "Create this reminder from Web Chat, Weixin, Voice, or CLI chat "
+                            "so it has a place to deliver when due."
+                        )
+                    task = enqueue_scheduled_task(
+                        tasks_dir=task_root, title=title or "Reminder", content=content, task_type=task_type,
+                        run_at=scheduled_at, recurrence=rules or None, timezone_name=timezone, execution=execution,
+                        channel=context.channel, target=dict(context.target), user_id=context.user_id,
+                        source=context.metadata,
+                    )
+            else:
+                raise ValueError("action must be one of: create, list, duplicate, update, pause, resume, delete")
         except Exception as exc:
-            return {
-                "ok": False,
-                "action": "create",
-                "error": str(exc),
-            }
+            return {"ok": False, "action": str(action or ""), "error": str(exc)}
 
-        if not (content or "").strip():
-            return {
-                "ok": False,
-                "action": "create",
-                "error": "scheduled task content must not be empty",
-            }
-
-        context = current_delivery_context()
-        if context is None:
-            return {
-                "ok": False,
-                "action": "create",
-                "error": (
-                    "No active delivery channel was available. "
-                    "Create this reminder from Web Chat, Weixin, Voice, or CLI chat "
-                    "so it has a place to deliver when due."
-                ),
-            }
-        channel = context.channel
-        target = dict(context.target)
-        user_id = context.user_id
-        source = context.metadata
-
-        try:
-            task = enqueue_scheduled_task(
-                task_type=task_type,
-                content=content or "",
-                run_at=scheduled_at,
-                tasks_dir=task_root,
-                channel=channel,
-                target=target,
-                user_id=user_id,
-                title=title or "Reminder",
-                recurrence=normalized_recurrence or None,
-                source=source,
-                timezone_name=timezone, execution=execution,
-            )
-        except Exception as exc:
-            return {
-                "ok": False,
-                "action": "create",
-                "error": str(exc),
-            }
-
-        return {
-            "ok": True,
-            "action": "create",
-            "task": task.to_task_view(),
-            "tasks_dir": str(task_root),
-        }
+        key = "deleted" if action == "delete" else "task"
+        return {"ok": True, "action": action, key: task.to_task_view(), "tasks_dir": str(task_root)}
 
     return manage_scheduled_tasks

@@ -48,6 +48,7 @@ from ...core.runtime import (
     resume_scheduled_task,
     update_scheduled_task,
 )
+from ...core.runtime.scheduler import interval_rule
 from ...schemas.attachment import (
     DEFAULT_WEB_ATTACHMENT_DIR,
     DEFAULT_WEB_IMAGE_DIR,
@@ -87,17 +88,10 @@ def _resolve_task_schedule(input_data: Any):
             raise ValueError("interval_seconds is required for interval tasks")
         if input_data.duration_seconds is None and input_data.end_at is None:
             raise ValueError("interval tasks require a user-provided duration_seconds or end_at")
-        interval_rule: Dict[str, Any] = {
-            "kind": "interval",
-            "every_seconds": input_data.interval_seconds,
-        }
-        if input_data.start_at is not None:
-            interval_rule["start_at"] = input_data.start_at
-        if input_data.duration_seconds is not None:
-            interval_rule["duration_seconds"] = input_data.duration_seconds
-        if input_data.end_at is not None:
-            interval_rule["end_at"] = input_data.end_at
-        recurrence = [interval_rule]
+        recurrence = [interval_rule(
+            input_data.interval_seconds, start_at=input_data.start_at,
+            duration_seconds=input_data.duration_seconds, end_at=input_data.end_at,
+        )]
     from ...core.runtime.task_store import system_timezone, validate_timezone
     from zoneinfo import ZoneInfo
     local_now = datetime.now(ZoneInfo(validate_timezone(getattr(input_data, "timezone", None) or system_timezone()))).replace(tzinfo=None)
@@ -309,8 +303,8 @@ def register_admin_routes(
     ):
         server = resolve_admin()
         current_records = list_task_records(server.tasks_dir)
-        scheduled_records = [record for record in current_records if record.status in {"active", "paused"}]
-        attention_records = [record for record in current_records if record.status in {"failed", "needs_review"} or record.payload.get("unresolved_runs") or (record.payload.get("last_run_status") == "failed" and not record.payload.get("last_run_resolved"))]
+        scheduled_records = [record for record in current_records if record.is_scheduled]
+        attention_records = [record for record in current_records if record.needs_attention]
         archive_records = list_archived_task_records(server.tasks_dir) if scope == "archive" else []
         archive_count = len(archive_records) if scope == "archive" else count_archived_task_records(server.tasks_dir)
         selected = {
@@ -371,66 +365,31 @@ def register_admin_routes(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"status": "ok", "task": task.to_task_view()}
 
-    @app.post("/api/tasks/{task_id}/pause", tags=["Monitoring"])
-    async def tasks_pause(task_id: str):
+    def edit_task(task_id: str, operation, **changes):
         server = resolve_admin()
         try:
             existing = get_scheduled_task(server.tasks_dir, task_id)
             if existing.status in {"completed", "failed"}:
                 raise HTTPException(status_code=409, detail=f"task is immutable in {existing.status} state")
-            task = pause_scheduled_task(server.tasks_dir, task_id)
-        except HTTPException:
-            raise
+            task = operation(server.tasks_dir, task_id, **changes)
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"status": "ok", "task": task.to_task_view()}
+
+    @app.post("/api/tasks/{task_id}/pause", tags=["Monitoring"])
+    async def tasks_pause(task_id: str):
+        return edit_task(task_id, pause_scheduled_task)
 
     @app.post("/api/tasks/{task_id}/resume", tags=["Monitoring"])
     async def tasks_resume(task_id: str):
-        server = resolve_admin()
-        try:
-            existing = get_scheduled_task(server.tasks_dir, task_id)
-            if existing.status in {"completed", "failed"}:
-                raise HTTPException(status_code=409, detail=f"task is immutable in {existing.status} state")
-            task = resume_scheduled_task(server.tasks_dir, task_id)
-        except HTTPException:
-            raise
-        except FileNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        return {"status": "ok", "task": task.to_task_view()}
+        return edit_task(task_id, resume_scheduled_task)
 
     @app.patch("/api/tasks/{task_id}", tags=["Monitoring"])
     async def tasks_update(task_id: str, input_data: TaskUpdateInput):
-        server = resolve_admin()
-        try:
-            existing = get_scheduled_task(server.tasks_dir, task_id)
-            if existing.status in {"completed", "failed"}:
-                raise HTTPException(status_code=409, detail=f"task is immutable in {existing.status} state")
-            task = update_scheduled_task(
-                server.tasks_dir,
-                task_id,
-                title=input_data.title,
-                content=input_data.content,
-                task_type=input_data.task_type,
-                run_at=input_data.run_at,
-                delay_seconds=input_data.delay_seconds,
-                recurrence=input_data.recurrence,
-                interval_seconds=input_data.interval_seconds,
-                duration_seconds=input_data.duration_seconds,
-                start_at=input_data.start_at,
-                end_at=input_data.end_at,
-                timezone_name=input_data.timezone, execution=input_data.execution,            )
-        except HTTPException:
-            raise
-        except FileNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        return {"status": "ok", "task": task.to_task_view()}
+        return edit_task(task_id, update_scheduled_task, timezone_name=input_data.timezone,
+                         **input_data.model_dump(exclude={"timezone"}))
 
     @app.post("/api/tasks/{task_id}/duplicate", tags=["Monitoring"], status_code=201)
     async def tasks_duplicate(task_id: str, input_data: TaskDuplicateInput):
