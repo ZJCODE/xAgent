@@ -366,6 +366,7 @@ export function ChatProvider({ children, activeAgent = "default" }: { children: 
       const localMessageIds = new Set<string>([assistantId]);
       const remoteToLocalMessageId = new Map<string, string>();
       let claimedPlaceholder = false;
+      let duplicate = false;
       let steeredStream = false;
       let silent = false;
       let activeToolCalls = 0;
@@ -425,7 +426,7 @@ export function ChatProvider({ children, activeAgent = "default" }: { children: 
             progress: followup ? panel.progress : undefined,
             messages: messages.flatMap((message) => {
               if (!localMessageIds.has(message.id) || !message.pending) return [message];
-              if ((aborted || steeredStream || silent) && !message.content && !message.attachments?.length) return [];
+              if ((aborted || duplicate || steeredStream || silent) && !message.content && !message.attachments?.length) return [];
               return [{
                 ...message,
                 pending: false,
@@ -468,6 +469,10 @@ export function ChatProvider({ children, activeAgent = "default" }: { children: 
               messages: placeQueuedFollowup(panel.messages, followupUserId, queuedAssistant),
             }));
           }
+          return;
+        }
+        if (parsed.type === "duplicate") {
+          duplicate = true;
           return;
         }
         if (parsed.type === "steered") {
@@ -572,7 +577,7 @@ export function ChatProvider({ children, activeAgent = "default" }: { children: 
         }
 
         if (parsed.type === "done") {
-          if (parsed.steered && !followup) return;
+          if (parsed.steered && !followup && parsed.event_id !== payload.event_id) return;
           silent = parsed.output === "silent";
           finish();
         }

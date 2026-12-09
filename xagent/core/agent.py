@@ -4,6 +4,7 @@ import json
 import logging
 import time
 import uuid
+from contextlib import aclosing
 from pathlib import Path
 from typing import Any, AsyncGenerator, Dict, List, Optional, Union
 
@@ -47,6 +48,7 @@ from .inbox import (
     AgentInbox,
     InboxItem,
     InboxKind,
+    TurnTicket,
     is_scheduled_work,
     normalize_inbox_kind,
     InboxCapacityError,
@@ -279,6 +281,7 @@ class Agent:
         channel: Optional[str] = None,
         user_id: Optional[str] = None,
         room_name: Optional[str] = None,
+        metadata: Optional[dict] = None,
     ) -> bool:
         """Queue a same-session message onto the running turn.
 
@@ -295,6 +298,7 @@ class Agent:
             channel=channel,
             user_id=user_id,
             room_name=room_name,
+            metadata=metadata,
         )
         if accepted:
             self._action_context_revision = getattr(self, "_action_context_revision", 0) + 1
@@ -312,7 +316,7 @@ class Agent:
             return bool(source.strip())
         return any(str(part or "").strip() for part in source)
 
-    async def _steer_busy_chat(self, item: InboxItem) -> Optional[dict]:
+    async def _steer_busy_chat(self, item: InboxItem, metadata: dict, target: str | None) -> Optional[dict]:
         """Inject a same-session user message into the running turn.
 
         Returns the ``steered`` event when the running turn accepted it.
@@ -334,7 +338,7 @@ class Agent:
         ):
             return None
         ticket = self.inbox.current_ticket
-        if ticket is None:
+        if ticket is None or (target is not None and ticket.turn_id != target):
             return None
         accepted = await self.steer(
             ticket.turn_id,
@@ -342,6 +346,7 @@ class Agent:
             channel=item.channel,
             user_id=item.user_id,
             room_name=item.room_name,
+            metadata=metadata,
         )
         if not accepted:
             logger.info(
@@ -359,6 +364,8 @@ class Agent:
         return {
             "type": "steered",
             "turn_id": ticket.turn_id,
+            "event_id": metadata["event_id"],
+            "request_id": metadata["request_id"],
             "channel": item.channel,
             "user_id": item.user_id,
             "room_name": item.room_name,
@@ -386,8 +393,9 @@ class Agent:
             return []
         logger.info("Injecting steer messages turn_id=%s count=%s", turn_id, len(pending))
         stored: List[Message] = []
-        for index, text in enumerate(pending):
-            metadata: Dict[str, Any] = {"steer": True}
+        for index, steer in enumerate(pending):
+            text = steer.content
+            metadata = {**steer.metadata, "steer": True}
             if turn_id:
                 metadata["turn_id"] = turn_id
             try:
@@ -729,45 +737,86 @@ class Agent:
             delivery_context=delivery_context,
             extra_message_metadata=extra_message_metadata,
         )
-        steered = await self._steer_busy_chat(inbox_item)
-        if steered is not None:
-            yield steered
-            yield {"type": "done", "turn_id": steered.get("turn_id"), "steered": True}
-            return
-        async for event in self._run_inbox_turn(
-            inbox_item, stream=stream, max_agent_loops=max_agent_loops,
-            event_id=event_id, turn_id=turn_id, request_id=request_id,
-        ):
-            yield event
-
-    async def _run_inbox_turn(
-        self, item: InboxItem, *, stream: bool, max_agent_loops: Optional[int] = None,
-        event_id: Optional[str] = None,
-        turn_id: Optional[str] = None, request_id: Optional[str] = None,
-    ) -> AsyncGenerator[dict, None]:
-        """Persist accepted input, then serialize every channel through one queue."""
-        self._action_context_revision = getattr(self, "_action_context_revision", 0) + 1
-        metadata = item.message_metadata()
-        source_event = event_id or metadata.get("event_id") or metadata.get("message_id")
-        if metadata.get("run_id"):
-            source_event = f"scheduled:{metadata['run_id']}:{metadata.get('attempt_id') or 'initial'}"
-        event_id = str(source_event or uuid.uuid4().hex)
-        request_id = request_id or str(metadata.get("request_id") or event_id)
-        scope = json.dumps([item.channel or "local", item.user_id, item.room_name], ensure_ascii=False)
-        event_key = hashlib.sha256((scope + "\0" + event_id).encode()).hexdigest()
+        metadata = inbox_item.message_metadata()
         try:
-            ticket = self.inbox.reserve_turn(
-                turn_id=turn_id,
-                channel=item.channel,
-                user_id=item.user_id,
-                room_name=item.room_name,
+            ticket, events = await self._admit_chat(
+                inbox_item, metadata, event_id=event_id, turn_id=turn_id, request_id=request_id,
             )
         except InboxCapacityError as exc:
             yield build_public_error(code="capacity", cause=exc)
             yield {"type": "done"}
             return
-        event_ids = {"turn_id": ticket.turn_id, "event_id": event_id, "request_id": request_id}
-        record = None
+        if ticket is None:
+            for event in events:
+                yield event
+            return
+        async with aclosing(self._run_inbox_turn(
+            inbox_item, ticket, metadata, stream=stream, max_agent_loops=max_agent_loops,
+        )) as turn:
+            async for event in turn:
+                yield event
+
+    async def steer_event(
+        self, turn_id: str, content: str, *, channel: str | None, user_id: str,
+        room_name: str | None = None, event_id: str, request_id: str | None = None,
+    ) -> dict | None:
+        """Offer a keyed control frame to this turn, without queueing a new turn."""
+        item = InboxItem(InboxKind.USER_TURN, content, user_id, channel, room_name)
+        _, events = await self._admit_chat(
+            item, item.message_metadata(), event_id=event_id, request_id=request_id, steer_target=turn_id,
+        )
+        if events and events[0]["type"] in {"duplicate", "steered"}:
+            return events[0]
+        # The socket will replay a previously completed turn on its own stream.
+        return None
+
+    async def _admit_chat(
+        self, item: InboxItem, metadata: dict, *, event_id: str | None, request_id: str | None,
+        turn_id: str | None = None, steer_target: str | None = None,
+    ) -> tuple[TurnTicket | None, list[dict]]:
+        source_event = (event_id or metadata.get("event_id") or metadata.get("message_id")
+                        or request_id or metadata.get("request_id"))
+        if metadata.get("run_id"):
+            source_event = f"scheduled:{metadata['run_id']}:{metadata.get('attempt_id') or 'initial'}"
+        event_id = str(source_event or uuid.uuid4().hex)
+        request_id = request_id or str(metadata.get("request_id") or event_id)
+        scope = json.dumps([item.channel or "local", item.user_id, item.room_name], ensure_ascii=False)
+        key = hashlib.sha256((scope + "\0" + event_id).encode()).hexdigest()
+        metadata.update(event_scope=scope, event_id=event_id, request_id=request_id)
+        async with self.inbox.admission_lock:
+            # Claim the event before deciding whether it joins the running turn.
+            record, fresh = await self.turn_store.begin(
+                event_key=key, turn_id=turn_id, event_id=event_id, request_id=request_id,
+                channel=item.channel, user_id=item.user_id, room_name=item.room_name,
+            )
+            if not fresh:
+                ids = {k: record[k] for k in ("turn_id", "event_id", "request_id")}
+                state = "running" if ids["turn_id"] == self.inbox.current_turn_id else record["state"]
+                return None, record["events"] or [
+                    {"type": "duplicate", **ids, "state": state}, {"type": "done", **ids},
+                ]
+            ack = await self._steer_busy_chat(item, metadata, steer_target)
+            if ack is not None or steer_target is not None:
+                events = await self.turn_store.finish_admission(record, steer=ack)
+                return None, events
+            try:
+                ticket = self.inbox.reserve_turn(
+                    turn_id=record["turn_id"], channel=item.channel, user_id=item.user_id, room_name=item.room_name,
+                )
+            except InboxCapacityError:
+                await self.turn_store.finish_admission(record)
+                raise
+            metadata["turn_id"] = ticket.turn_id
+            self._action_context_revision = getattr(self, "_action_context_revision", 0) + 1
+            return ticket, []
+
+    async def _run_inbox_turn(
+        self, item: InboxItem, ticket: TurnTicket, metadata: dict, *,
+        stream: bool, max_agent_loops: Optional[int] = None,
+    ) -> AsyncGenerator[dict, None]:
+        """Persist and execute a newly admitted turn."""
+        event_ids = {k: metadata[k] for k in ("turn_id", "event_id", "request_id")}
+        request_id = event_ids["request_id"]
         claimed = False
         finished = False
         iterator = None
@@ -775,21 +824,6 @@ class Agent:
         terminal = "completed"
         side_effect_started = False
         try:
-            record, fresh = await self.turn_store.begin(
-                event_key=event_key, turn_id=ticket.turn_id, event_id=event_id,
-                channel=item.channel, user_id=item.user_id, room_name=item.room_name,
-                request_id=request_id,
-            )
-            if not fresh:
-                self.inbox.discard(ticket)
-                for saved in record.get("events") or []:
-                    yield saved
-                if not record.get("events"):
-                    yield {"type": "duplicate", "turn_id": record["turn_id"], "event_id": event_id, "state": record["state"]}
-                    yield {"type": "done", "turn_id": record["turn_id"], "event_id": event_id}
-                finished = True
-                return
-            metadata.update(event_ids, event_scope=scope)
             user_msg = await self.message_handler.store_user_message(
                 item.content, item.user_id, item.image_source, attachments=item.attachments,
                 room_name=item.room_name, channel=item.channel, metadata=metadata,
@@ -854,8 +888,7 @@ class Agent:
                 review["needs_review"] = side_effect_started
             event.update(event_ids, **review)
             done = {"type": "done", **event_ids}
-            if record is not None or state != "failed":
-                await self.turn_store.update(ticket.turn_id, state=state, events=[*final_events, event, done], **review)
+            await self.turn_store.update(ticket.turn_id, state=state, events=[*final_events, event, done], **review)
             finished = True
             yield event
             yield done
@@ -867,7 +900,7 @@ class Agent:
                 self.inbox.discard(ticket)
                 if claimed:
                     self.inbox.release_turn()
-                if record is not None and not finished:
+                if not finished:
                     await asyncio.shield(self.turn_store.update(ticket.turn_id, state="interrupted", needs_review=True))
 
     async def _drive_claimed_turn(

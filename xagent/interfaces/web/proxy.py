@@ -189,18 +189,20 @@ async def _local_websocket(websocket: WebSocket, path: str, root: Path, logger) 
         if path == "chat":
             from ...integrations.api.chat_relay import parse_chat_frame, relay_chat_socket, steer_text
 
-            async def steer_payload(turn_id: str, payload: dict) -> bool:
+            async def steer_payload(turn_id: str, payload: dict) -> bool | dict:
                 data = parse_chat_frame(payload)
                 text = steer_text(data)
-                if not text:
+                if not text and not data.event_id:
                     return False
                 result = await client.steer(
                     turn_id=turn_id,
                     content=text,
                     channel="api",
                     user_id=data.user_id,
+                    event_id=data.event_id,
+                    request_id=data.request_id,
                 )
-                return bool(result.get("steered"))
+                return result.get("event") or bool(result.get("steered"))
 
             await relay_chat_socket(
                 websocket,

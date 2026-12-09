@@ -53,6 +53,8 @@ async def collect_chat_response(event_stream) -> dict[str, Any]:
                 raise PublicHTTPException(event)
             if event_type == "done" and event.get("output"):
                 payload["output"] = event["output"]
+            elif event_type == "duplicate":
+                payload.update(duplicate=True, state=event["state"])
             elif event_type == "steered":
                 payload["steered"] = True
             elif event_type == "message_done" and event.get("phase") == "preface":

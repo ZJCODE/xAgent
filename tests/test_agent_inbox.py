@@ -811,7 +811,7 @@ class SteerQueueTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(inbox.request_steer(
                 ticket.turn_id, "two", channel="cli", user_id="alice", room_name="lab",
             ))
-            self.assertEqual(inbox.take_steering(), ["one", "two"])
+            self.assertEqual([item.content for item in inbox.take_steering()], ["one", "two"])
             self.assertFalse(inbox.has_pending_steer())
         finally:
             inbox.release_turn()

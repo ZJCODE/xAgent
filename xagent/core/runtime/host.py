@@ -53,6 +53,8 @@ class TurnControl(BaseModel):
     turn_id: str
     channel: str | None = "api"
     content: str = ""
+    event_id: str | None = None
+    request_id: str | None = None
     user_id: str | None = None
     room_name: str | None = None
 
@@ -772,6 +774,15 @@ class RuntimeHost:
 
         @app.post("/runtime/turns/steer")
         async def steer(payload: TurnControl):
+            event_id = payload.event_id or payload.request_id
+            if event_id:
+                if payload.user_id is None:
+                    return {"steered": False}
+                event = await self.agent.steer_event(
+                    payload.turn_id, payload.content, channel=payload.channel, user_id=payload.user_id,
+                    room_name=payload.room_name, event_id=event_id, request_id=payload.request_id,
+                )
+                return {"steered": bool(event and event["type"] == "steered"), "event": event}
             return {"steered": await self.agent.steer(
                 payload.turn_id,
                 payload.content,

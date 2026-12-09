@@ -9,11 +9,14 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
+from ...utils.file_lock import drain_task, finish_write
+
 
 class TurnStore:
     def __init__(self, path: Path | None = None):
         self.path = path
         self._records: dict[str, dict] = {}
+        self._steers: dict[str, dict] = {}
         if path is not None:
             path.parent.mkdir(parents=True, exist_ok=True)
             with self._connect() as connection:
@@ -21,6 +24,9 @@ class TurnStore:
                 connection.execute("""CREATE TABLE IF NOT EXISTS turns (
                     turn_id TEXT PRIMARY KEY, event_key TEXT UNIQUE NOT NULL,
                     record_json TEXT NOT NULL
+                )""")
+                connection.execute("""CREATE TABLE IF NOT EXISTS steer_receipts (
+                    event_key TEXT PRIMARY KEY, ack_json TEXT NOT NULL
                 )""")
 
     @contextmanager
@@ -33,7 +39,14 @@ class TurnStore:
             connection.close()
 
     async def begin(self, *, event_key: str, turn_id: str | None = None, **metadata) -> tuple[dict, bool]:
-        return await asyncio.to_thread(self._begin, event_key, turn_id, metadata)
+        claim = asyncio.create_task(asyncio.to_thread(self._begin, event_key, turn_id, metadata))
+        try:
+            return await asyncio.shield(claim)
+        except asyncio.CancelledError:
+            record, fresh = await drain_task(claim)
+            if fresh:
+                await self.finish_admission(record)
+            raise
 
     def _begin(self, event_key, turn_id, metadata):
         record = {
@@ -42,9 +55,14 @@ class TurnStore:
             "events": [],
         }
         if self.path is None:
+            ack = self._steers.get(event_key)
+            if ack:
+                return self._steer_receipt(ack), False
             existing = self._records.get(event_key)
             if existing is not None:
                 return dict(existing), False
+            if turn_id and any(row["turn_id"] == turn_id for row in self._records.values()):
+                record["turn_id"] = uuid.uuid4().hex
             self._records[event_key] = record
             return dict(record), True
         with self._connect() as connection:
@@ -52,10 +70,37 @@ class TurnStore:
             row = connection.execute("SELECT record_json FROM turns WHERE event_key=?", (event_key,)).fetchone()
             if row:
                 return json.loads(row[0]), False
+            row = connection.execute("SELECT ack_json FROM steer_receipts WHERE event_key=?", (event_key,)).fetchone()
+            if row:
+                return self._steer_receipt(json.loads(row[0])), False
+            if turn_id and connection.execute("SELECT 1 FROM turns WHERE turn_id=?", (turn_id,)).fetchone():
+                record["turn_id"] = uuid.uuid4().hex
             connection.execute("INSERT INTO turns VALUES(?,?,?)", (
                 record["turn_id"], event_key, json.dumps(record, ensure_ascii=False),
             ))
         return record, True
+
+    @staticmethod
+    def _steer_receipt(ack):
+        ids = {key: ack[key] for key in ("turn_id", "event_id", "request_id")}
+        return {**ids, "state": "steered", "events": [ack, {"type": "done", **ids, "steered": True}]}
+
+    async def finish_admission(self, record: dict, *, steer: dict | None = None) -> list[dict]:
+        """Replace a provisional claim with a steer receipt, or release a rejected claim."""
+        def finish():
+            key = record["event_key"]
+            if self.path is None:
+                if steer:
+                    self._steers[key] = steer
+                del self._records[key]
+                return
+            with self._connect() as connection:
+                if steer:
+                    connection.execute("INSERT INTO steer_receipts(event_key, ack_json) VALUES(?,?)",
+                                       (key, json.dumps(steer, ensure_ascii=False)))
+                connection.execute("DELETE FROM turns WHERE event_key=? AND turn_id=?", (key, record["turn_id"]))
+        await finish_write(asyncio.to_thread(finish))
+        return self._steer_receipt(steer)["events"] if steer else []
 
     async def update(self, turn_id: str, **changes) -> None:
         await asyncio.to_thread(self._update, turn_id, changes)

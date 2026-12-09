@@ -8,12 +8,14 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 from fastapi.testclient import TestClient
 
 from xagent.core.agent import Agent
-from xagent.core.handlers.model import ModelStreamEvent
+from xagent.core.handlers.model import ChatToolCall, ModelStreamEvent
 from xagent.core.inbox import InboxKind
 from xagent.core.runtime.client import RuntimeClient
+from xagent.core.runtime.host import RuntimeHost
 from xagent.integrations.api.chat_service import ChatService
 from xagent.integrations.api.config import ChatLimits
 from xagent.integrations.weixin.adapter import WeixinAdapter
@@ -102,6 +104,99 @@ class ApiChannelSteerTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("check the logs", repr(model.calls[0]))
         self.assertIn("check the logs", repr(model.calls[-1]))
         self.assertFalse(any(event.get("type") == "steered" for event in first_events))
+
+    async def test_retry_of_running_input_preserves_silent_completion(self):
+        started, release = asyncio.Event(), asyncio.Event()
+        calls = []
+
+        async def finish_quietly(messages, **kwargs):
+            calls.append(messages)
+            started.set()
+            await release.wait()
+            yield ModelStreamEvent(type="tool_calls", tool_calls=[ChatToolCall("end", "finish_without_reply", "{}")])
+
+        agent, storage = _build_agent(SimpleNamespace(model_turn_events=finish_quietly))
+        with tempfile.TemporaryDirectory() as root:
+            agent.workspace = root
+            service = self._service(agent, Path(root))
+            source = AgentInput(user_id="alice", user_message="Only report changes", event_id="original")
+            original = asyncio.create_task(service.run_chat_response(source))
+            try:
+                await asyncio.wait_for(started.wait(), 2)
+                retry = await service.run_chat_response(source.model_copy(update={"request_id": "retry"}))
+            finally:
+                release.set()
+                result = await asyncio.wait_for(original, 2)
+            self.assertTrue(retry["duplicate"])
+            self.assertEqual(retry["state"], "running")
+            self.assertNotIn("steered", retry)
+            self.assertEqual(retry["turn_id"], result["turn_id"])
+            self.assertEqual(result["output"], "silent")
+            self.assertEqual(await service.run_chat_response(source), result)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual([m.content for m in storage.messages], ["Only report changes"])
+
+    async def test_followup_retries_share_one_receipt_across_concurrency_and_restart(self):
+        model = _HoldTextModel()
+        agent, storage = _build_agent(model)
+        with tempfile.TemporaryDirectory() as root:
+            agent.workspace = root
+            # Identical text with different event IDs represents two genuine inputs.
+            message = "Check again"
+            original = asyncio.create_task(_events(agent, message, event_id="original"))
+            try:
+                await asyncio.wait_for(model.started.wait(), 2)
+                receipts = await asyncio.gather(*[
+                    _events(agent, message, event_id="follow", request_id=f"delivery-{i}") for i in range(4)
+                ])
+            finally:
+                model.release.set()
+                result = await asyncio.wait_for(original, 2)
+            self.assertEqual(result[-1]["output"], "reply")
+            self.assertEqual([e["type"] for e in receipts[0]], ["steered", "done"])
+            self.assertTrue(all(r == receipts[0] for r in receipts))
+            for event in receipts[0]:
+                self.assertEqual(event["event_id"], "follow")
+                self.assertEqual(event["turn_id"], result[-1]["turn_id"])
+            self.assertEqual(len(model.calls), 2)
+            inputs = [m for m in storage.messages if m.role.value == "user"]
+            self.assertEqual([m.metadata["event_id"] for m in inputs], ["original", "follow"])
+            self.assertTrue(inputs[1].metadata["steer"])
+            self.assertEqual(inputs[1].metadata["request_id"], receipts[0][0]["request_id"])
+            self.assertEqual(inputs[1].metadata["turn_id"], result[-1]["turn_id"])
+            injected = model.calls[1][len(model.calls[0]):]
+            self.assertEqual([m["content"] for m in injected if m.get("role") == "user"], [message])
+            reopened, empty_history = _build_agent(_HoldTextModel())
+            reopened.workspace = root
+            replay = await asyncio.wait_for(_events(reopened, message, event_id="follow"), 2)
+            self.assertEqual(replay, receipts[0])
+            self.assertEqual(empty_history.messages, [])
+            self.assertEqual(len(await reopened.turn_store.list_records()), 1)
+
+    async def test_runtime_steer_uses_same_keys_as_chat(self):
+        model = _HoldTextModel()
+        agent, storage = _build_agent(model)
+        with tempfile.TemporaryDirectory() as root:
+            host = RuntimeHost(root)
+            host.agent = agent
+            client = RuntimeClient(root)
+            app = host._create_control_app()
+            client._client = lambda: httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://local")
+            original = asyncio.create_task(_events(agent, "check", channel="api", event_id="original"))
+            try:
+                await asyncio.wait_for(model.started.wait(), 2)
+                control = dict(turn_id=agent.inbox.current_turn_id, channel="api", user_id="alice")
+                retry = await client.steer(**control, content="check", event_id="original")
+                self.assertFalse(retry["steered"])
+                self.assertEqual(retry["event"]["type"], "duplicate")
+                follow = await client.steer(**control, content="also count", event_id="follow", request_id="second")
+                replay = await _events(agent, "also count", channel="api", event_id="follow")
+                self.assertEqual(follow["event"], replay[0])
+                self.assertTrue(follow["steered"])
+            finally:
+                model.release.set()
+                await asyncio.wait_for(original, 2)
+        self.assertEqual([m.content for m in storage.messages if m.role.value == "user"], ["check", "also count"])
 
     async def test_rejected_steer_falls_back_to_the_queue(self):
         model = _HoldTextModel()
@@ -197,6 +292,32 @@ class ApiSocketSteerTests(unittest.TestCase):
                     rest = self._read_until_turn_done(websocket)
         self.assertIn("check the logs", repr(model.calls[-1]))
         self.assertTrue(any(event.get("type") == "message_done" for event in rest))
+
+    def test_websocket_retries_of_original_and_followup_during_one_turn(self):
+        model = _ThreadHoldModel()
+        agent, storage = _build_agent(model)
+        with tempfile.TemporaryDirectory() as root:
+            server = self._server(root, agent)
+            with TestClient(server.app) as client, client.websocket_connect("/ws/chat") as ws:
+                original = {"user_id": "alice", "user_message": "check", "event_id": "original"}
+                follow = {**original, "user_message": "also count", "event_id": "follow"}
+                ws.send_json(original)
+                parent = ws.receive_json()["turn_id"]
+                try:
+                    self.assertTrue(model.thread_started.wait(2))
+                    ws.send_json(original)
+                    duplicate = ws.receive_json()
+                    self.assertEqual((duplicate["type"], duplicate["turn_id"]), ("duplicate", parent))
+                    for _ in range(2):
+                        ws.send_json(follow)
+                        ack, done = ws.receive_json(), ws.receive_json()
+                        self.assertEqual((ack["type"], ack["event_id"], ack["turn_id"]), ("steered", "follow", parent))
+                        self.assertTrue(done["steered"])
+                finally:
+                    model.thread_release.set()
+                self.assertEqual(self._read_until_turn_done(ws)[-1]["output"], "reply")
+        self.assertEqual([m.content for m in storage.messages if m.role.value == "user"], ["check", "also count"])
+        self.assertEqual(len(model.calls), 2)
 
     def test_websocket_rejected_steer_runs_after_the_current_reply(self):
         model = _ThreadHoldModel()

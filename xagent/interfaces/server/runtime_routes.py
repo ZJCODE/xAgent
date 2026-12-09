@@ -65,9 +65,15 @@ def register_runtime_routes(app: FastAPI, adapter: "ApiChannelAdapter") -> None:
             )
             return adapter.chat.chat_event_stream(input_data, client=CLIENT_WS)
 
-        async def steer_payload(turn_id: str, payload: dict) -> bool:
+        async def steer_payload(turn_id: str, payload: dict) -> bool | dict | None:
             input_data = parse_chat_frame(payload)
             text = steer_text(input_data)
+            keyed_steer = getattr(adapter.chat.agent, "steer_event", None)
+            if input_data.event_id and callable(keyed_steer):
+                return await keyed_steer(
+                    turn_id, text, channel=CHANNEL_API, user_id=input_data.user_id,
+                    event_id=input_data.event_id, request_id=input_data.request_id,
+                )
             if not text:
                 return False
             return bool(await adapter.chat.agent.steer(

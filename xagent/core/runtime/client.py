@@ -64,6 +64,8 @@ class RuntimeClient:
         channel: str | None = None,
         user_id: str | None = None,
         room_name: str | None = None,
+        event_id: str | None = None,
+        request_id: str | None = None,
     ) -> dict:
         body: dict[str, Any] = {"turn_id": turn_id, "content": content}
         if channel is not None:
@@ -72,6 +74,10 @@ class RuntimeClient:
             body["user_id"] = user_id
         if room_name is not None:
             body["room_name"] = room_name
+        if event_id:
+            body["event_id"] = event_id
+        if request_id:
+            body["request_id"] = request_id
         return (await self.request("POST", "/runtime/turns/steer", json=body)).json()
 
     async def observe(self, **kwargs) -> dict:

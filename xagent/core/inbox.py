@@ -107,6 +107,12 @@ class InboxItem:
         return payload
 
 
+@dataclass
+class PendingSteer:
+    content: str
+    metadata: Dict[str, Any]
+
+
 class AgentInbox:
     """Per-agent turn lock so one identity never interleaves two live turns."""
 
@@ -115,6 +121,7 @@ class AgentInbox:
         queue_timeout: float = AgentConfig.DEFAULT_TURN_QUEUE_TIMEOUT,
         run_timeout: float = AgentConfig.DEFAULT_TURN_RUN_TIMEOUT,
     ) -> None:
+        self.admission_lock = asyncio.Lock()
         self._turn_lock = asyncio.Lock()
         self._abort = asyncio.Event()
         self.max_pending = max_pending
@@ -122,7 +129,7 @@ class AgentInbox:
         self.run_timeout = run_timeout
         self._pending: dict[str, TurnTicket] = {}
         self._current: TurnTicket | None = None
-        self._steering: list[str] = []
+        self._steering: list[PendingSteer] = []
         self._steering_open = False
         self.accepting = True
         self.request_version = 0
@@ -223,6 +230,7 @@ class AgentInbox:
         channel: str | None = None,
         user_id: str | None = None,
         room_name: str | None = None,
+        metadata: Dict[str, Any] | None = None,
     ) -> bool:
         """Queue a steer only when it belongs to the running turn's session.
 
@@ -244,7 +252,7 @@ class AgentInbox:
         if _scope_text(room_name) != _scope_text(current.room_name):
             return False
         self.request_version += 1
-        self._steering.append(text)
+        self._steering.append(PendingSteer(text, metadata or {}))
         return True
 
     def close_steering(self) -> None:
@@ -254,16 +262,13 @@ class AgentInbox:
     def has_pending_steer(self) -> bool:
         return bool(self._steering)
 
-    def take_steering(self) -> list[str]:
+    def take_steering(self) -> list[PendingSteer]:
         items, self._steering = self._steering, []
         return items
 
-    def requeue_steering(self, items: list[str]) -> None:
+    def requeue_steering(self, items: list[PendingSteer]) -> None:
         """Put unconsumed steers back at the front, ahead of anything newer."""
-        pending = [text for text in items if str(text or "").strip()]
-        if not pending:
-            return
-        self._steering = [*pending, *self._steering]
+        self._steering = [*items, *self._steering]
 
     async def acquire_turn(self, ticket: "TurnTicket | None" = None) -> None:
         ticket = ticket or self.reserve_turn()

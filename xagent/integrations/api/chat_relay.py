@@ -22,6 +22,7 @@ from ...interfaces.server.models import AgentInput
 logger = logging.getLogger(__name__)
 
 _STREAM_END = object()
+SteerPayload = Callable[[str, dict], Awaitable[bool | dict | None]]
 
 
 class ChatPayloadError(Exception):
@@ -95,7 +96,7 @@ async def _send_payload_error(websocket: WebSocket, error: ChatPayloadError, *, 
 async def relay_chat_socket(
     websocket: WebSocket,
     start_stream: Callable[[dict], Any],
-    steer_payload: Callable[[str, dict], Awaitable[bool]],
+    steer_payload: SteerPayload,
 ) -> None:
     """Read chat payloads until the socket closes, including during a stream."""
     incoming: asyncio.Queue = asyncio.Queue()
@@ -188,7 +189,7 @@ async def _drive_stream(
     websocket: WebSocket,
     stream: Any,
     incoming: asyncio.Queue,
-    steer_payload: Callable[[str, dict], Awaitable[bool]],
+    steer_payload: SteerPayload,
     deferred: list[Any],
 ) -> bool:
     """Forward one turn. Returns True when the socket has disconnected."""
@@ -267,7 +268,7 @@ async def _offer_steer(
     websocket: WebSocket,
     payload: Any,
     turn_id: str | None,
-    steer_payload: Callable[[str, dict], Awaitable[bool]],
+    steer_payload: SteerPayload,
     deferred: list[Any],
 ) -> bool:
     """Try to join the running turn. Returns False when the socket closed."""
@@ -289,17 +290,18 @@ async def _offer_steer(
     if not steered:
         deferred.append(payload)
         return True
-    content = ""
-    user_id = None
-    if isinstance(payload, dict):
-        content = str(payload.get("user_message") or payload.get("content") or "")
-        user_id = payload.get("user_id")
-    if not await _send_json(websocket, {
-        "type": "steered",
-        "turn_id": turn_id,
-        "content": content,
-        "user_id": user_id,
-        "channel": "api",
-    }):
+    if isinstance(steered, dict):
+        ack = steered
+    else:
+        ack = {
+            "type": "steered", "turn_id": turn_id, "channel": "api",
+            "content": str(payload.get("user_message") or payload.get("content") or ""),
+            "user_id": payload.get("user_id"),
+        }
+    if not await _send_json(websocket, ack):
         return False
-    return await _send_json(websocket, {"type": "done", "turn_id": turn_id, "steered": True})
+    if ack["type"] == "duplicate":
+        # The original stream still owns its terminal event on this socket.
+        return True
+    ids = {k: ack[k] for k in ("turn_id", "event_id", "request_id") if k in ack}
+    return await _send_json(websocket, {"type": "done", **ids, "steered": True})
