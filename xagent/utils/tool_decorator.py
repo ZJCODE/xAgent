@@ -10,7 +10,14 @@ from typing import Any, Callable, Dict, Literal, Optional, Union, get_args, get_
 def _create_async_wrapper(func: Callable) -> Callable:
     """Return an async callable while preserving function metadata."""
     if asyncio.iscoroutinefunction(func):
-        return func
+        if not inspect.ismethod(func):
+            return func
+        # A bound method cannot hold instance-specific tool metadata.
+        @functools.wraps(func)
+        async def bound_tool(*args, **kwargs):
+            return await func(*args, **kwargs)
+
+        return bound_tool
 
     @functools.wraps(func)
     async def async_wrapper(*args, **kwargs):
@@ -82,6 +89,7 @@ def function_tool(
     strict: bool = False,
     param_descriptions: Optional[Dict[str, str]] = None,
     retry_safety: Literal["read_only", "idempotent", "external"] = "external",
+    exposed_parameters: Optional[set[str]] = None,
 ) -> Callable[[Callable], Callable]:
     """Decorator to convert Python functions into OpenAI function call tools."""
     
@@ -101,6 +109,8 @@ def function_tool(
             if param.kind in (param.VAR_POSITIONAL, param.VAR_KEYWORD):
                 continue
             
+            if exposed_parameters is not None and param.name not in exposed_parameters:
+                continue
             param_type = type_hints.get(param.name, str)
             param_schema = python_type_to_openai_type(param_type)
             
@@ -137,11 +147,8 @@ def function_tool(
         # Attach metadata
         async_func.tool_spec = tool_spec
         async_func.retry_safety = retry_safety
-        async_func.__name__ = func.__name__
-        async_func.__doc__ = func.__doc__
-        async_func.__module__ = func.__module__
-        async_func.__qualname__ = getattr(func, "__qualname__", func.__name__)
-
+        if name and inspect.ismethod(func):
+            async_func.__name__ = name
         return async_func
 
     return decorator

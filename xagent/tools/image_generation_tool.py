@@ -408,7 +408,8 @@ def create_image_generation_tool(
         workspace_dir=Path(workspace_dir).expanduser().resolve(),
     )
 
-    @function_tool(
+    return function_tool(
+        exposed_parameters=IMAGE_GENERATION_TOOL_PARAMETERS[provider],
         name="generate_image",
         description=(
             "Generate an image from a text prompt using the configured image provider "
@@ -428,55 +429,7 @@ def create_image_generation_tool(
             "watermark": "Optional Qwen watermark toggle.",
             "moderation": "Optional OpenAI moderation strictness such as auto or low.",
         },
-    )
-    async def generate_image(
-        prompt: str,
-        size: Optional[str] = None,
-        quality: Optional[str] = None,
-        output_format: Optional[str] = None,
-        background: Optional[str] = None,
-        output_compression: Optional[int] = None,
-        n: Optional[int] = None,
-        seed: Optional[int] = None,
-        negative_prompt: Optional[str] = None,
-        prompt_extend: Optional[bool] = None,
-        watermark: Optional[bool] = None,
-        moderation: Optional[str] = None,
-    ) -> dict:
-        return await image_provider.generate(
-            prompt=prompt,
-            size=size,
-            quality=quality,
-            output_format=output_format,
-            background=background,
-            output_compression=output_compression,
-            n=n,
-            seed=seed,
-            negative_prompt=negative_prompt,
-            prompt_extend=prompt_extend,
-            watermark=watermark,
-            moderation=moderation,
-        )
-
-    _limit_tool_schema_to_provider(generate_image.tool_spec, provider)
-    return generate_image
-
-
-def _limit_tool_schema_to_provider(tool_spec: dict, provider: str) -> None:
-    supported_parameters = IMAGE_GENERATION_TOOL_PARAMETERS.get(provider)
-    if not supported_parameters:
-        return
-
-    function_spec = tool_spec.get("function") or {}
-    parameters = function_spec.get("parameters") or {}
-    properties = parameters.get("properties") or {}
-    parameters["properties"] = {
-        name: schema
-        for name, schema in properties.items()
-        if name in supported_parameters
-    }
-    required = parameters.get("required") or []
-    parameters["required"] = [name for name in required if name in supported_parameters]
+    )(image_provider.generate)
 
 
 def normalize_image_generation_provider(provider: Any) -> str:

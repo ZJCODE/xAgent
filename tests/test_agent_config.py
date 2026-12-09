@@ -1,4 +1,5 @@
 import asyncio
+import inspect
 import io
 import tempfile
 import unittest
@@ -893,11 +894,7 @@ provider:
                     self.assertNotIn("web_search", runner.agent.tools)
                 else:
                     web_search = runner.agent.tools["web_search"]
-                    search_provider = next(
-                        cell.cell_contents
-                        for cell in web_search.__closure__
-                        if cell.cell_contents.__class__.__name__ == "ConfiguredSearchProvider"
-                    )
+                    search_provider = inspect.unwrap(web_search).__self__
                     self.assertEqual(search_provider.provider, provider)
                     if provider == "deepseek":
                         self.assertEqual(search_provider.config["api_key"], "deepseek-main-key")
@@ -1183,11 +1180,7 @@ search:
 
             runner = BaseAgentRunner(config_dir=tmpdir)
             web_search_tool = runner.agent.tools["web_search"]
-            search_provider = next(
-                cell.cell_contents
-                for cell in web_search_tool.__closure__
-                if cell.cell_contents.__class__.__name__ == "ConfiguredSearchProvider"
-            )
+            search_provider = inspect.unwrap(web_search_tool).__self__
 
             self.assertIn("web_search", runner.agent.tools)
             self.assertEqual(search_provider.model, AgentConfig.DEFAULT_MODEL)
@@ -1270,11 +1263,7 @@ search:
 
             runner = BaseAgentRunner(config_dir=tmpdir)
             web_search_tool = runner.agent.tools["web_search"]
-            search_provider = next(
-                cell.cell_contents
-                for cell in web_search_tool.__closure__
-                if cell.cell_contents.__class__.__name__ == "ConfiguredSearchProvider"
-            )
+            search_provider = inspect.unwrap(web_search_tool).__self__
 
             self.assertIn("web_search", runner.agent.tools)
             self.assertEqual(search_provider.provider, "deepseek")
@@ -1364,11 +1353,7 @@ image_generation:
 
             runner = BaseAgentRunner(config_dir=tmpdir)
             image_tool = runner.agent.tools["generate_image"]
-            image_provider = next(
-                cell.cell_contents
-                for cell in image_tool.__closure__
-                if cell.cell_contents.__class__.__name__ == "ConfiguredImageGenerationProvider"
-            )
+            image_provider = inspect.unwrap(image_tool).__self__
 
             self.assertIn("generate_image", runner.agent.tools)
             self.assertEqual(image_provider.provider, "qwen")

@@ -343,7 +343,8 @@ def create_web_search_tool(
         model=model,
     )
 
-    @function_tool(
+    return function_tool(
+        exposed_parameters=SEARCH_TOOL_PARAMETERS[provider],
         retry_safety="read_only",
         name="web_search",
         description=(
@@ -367,59 +368,7 @@ def create_web_search_tool(
             "return_token_budget": "OpenAI only. Returned-token budget for GPT-5+ reasoning search: default or unlimited.",
             "force_search": "OpenAI only. Require the web search tool instead of leaving it to auto tool choice.",
         },
-    )
-    async def web_search(
-        query: str,
-        max_results: int = 5,
-        search_context_size: Optional[Literal["low", "medium", "high"]] = None,
-        country: Optional[str] = None,
-        city: Optional[str] = None,
-        region: Optional[str] = None,
-        timezone: Optional[str] = None,
-        allowed_domains: Optional[list[str]] = None,
-        blocked_domains: Optional[list[str]] = None,
-        external_web_access: Optional[bool] = None,
-        return_token_budget: Optional[Literal["default", "unlimited"]] = None,
-        force_search: Optional[bool] = None,
-        freshness: Optional[str] = None,
-        search_lang: Optional[str] = None,
-    ) -> dict:
-        return await search_provider.search(
-            query=query,
-            max_results=max_results,
-            search_context_size=search_context_size,
-            country=country,
-            city=city,
-            region=region,
-            timezone=timezone,
-            allowed_domains=allowed_domains,
-            blocked_domains=blocked_domains,
-            external_web_access=external_web_access,
-            return_token_budget=return_token_budget,
-            force_search=force_search,
-            freshness=freshness,
-            search_lang=search_lang,
-        )
-
-    _limit_tool_schema_to_provider(web_search.tool_spec, provider)
-    return web_search
-
-
-def _limit_tool_schema_to_provider(tool_spec: dict, provider: str) -> None:
-    supported_parameters = SEARCH_TOOL_PARAMETERS.get(provider)
-    if not supported_parameters:
-        return
-
-    function_spec = tool_spec.get("function") or {}
-    parameters = function_spec.get("parameters") or {}
-    properties = parameters.get("properties") or {}
-    parameters["properties"] = {
-        name: schema
-        for name, schema in properties.items()
-        if name in supported_parameters
-    }
-    required = parameters.get("required") or []
-    parameters["required"] = [name for name in required if name in supported_parameters]
+    )(search_provider.search)
 
 
 def normalize_search_provider(provider: Any) -> str:
