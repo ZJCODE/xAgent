@@ -712,7 +712,7 @@ class Agent:
 
     async def _run_inbox_turn(
         self, item: InboxItem, *, stream: bool, max_agent_loops: Optional[int] = None,
-        existing_user_msg: Optional[Message] = None, event_id: Optional[str] = None,
+        event_id: Optional[str] = None,
         turn_id: Optional[str] = None, request_id: Optional[str] = None,
     ) -> AsyncGenerator[dict, None]:
         """Persist accepted input, then serialize every channel through one queue."""
@@ -736,6 +736,7 @@ class Agent:
             yield build_public_error(code="capacity", cause=exc)
             yield {"type": "done"}
             return
+        event_ids = {"turn_id": ticket.turn_id, "event_id": event_id, "request_id": request_id}
         record = None
         claimed = False
         finished = False
@@ -758,27 +759,26 @@ class Agent:
                     yield {"type": "done", "turn_id": record["turn_id"], "event_id": event_id}
                 finished = True
                 return
-            metadata.update(turn_id=ticket.turn_id, event_id=event_id, event_scope=scope, request_id=request_id)
-            if existing_user_msg is None:
-                existing_user_msg = await self.message_handler.store_user_message(
-                    item.content, item.user_id, item.image_source, attachments=item.attachments,
-                    room_name=item.room_name, channel=item.channel, metadata=metadata,
-                )
+            metadata.update(event_ids, event_scope=scope)
+            user_msg = await self.message_handler.store_user_message(
+                item.content, item.user_id, item.image_source, attachments=item.attachments,
+                room_name=item.room_name, channel=item.channel, metadata=metadata,
+            )
             logger.info("Input accepted request_id=%s turn_id=%s channel=%s user_id=%s", request_id, ticket.turn_id, item.channel, item.user_id)
-            yield {"type": "accepted", "turn_id": ticket.turn_id, "event_id": event_id, "request_id": request_id}
+            yield {"type": "accepted", **event_ids}
             await self.inbox.acquire_turn(ticket)
             claimed = True
             deadline = time.monotonic() + self.inbox.run_timeout
             iterator = self._drive_claimed_turn(
                 inbox_item=item, user_metadata=metadata, stream=stream,
-                max_agent_loops=max_agent_loops, existing_user_msg=existing_user_msg,
+                max_agent_loops=max_agent_loops, user_msg=user_msg,
             )
             while True:
                 try:
                     event = await asyncio.wait_for(_next_turn_event(iterator), timeout=max(0.001, deadline - time.monotonic()))
                 except StopAsyncIteration:
                     break
-                event = {**event, "turn_id": ticket.turn_id, "event_id": event_id, "request_id": request_id}
+                event = {**event, **event_ids}
                 if event.get("type") == "tool_call" and event.get("retry_safety") not in {"read_only", "idempotent"} and not side_effect_started:
                     side_effect_started = True
                     await self.turn_store.update(ticket.turn_id, side_effect_started=True)
@@ -792,40 +792,35 @@ class Agent:
                     final_events.append(event)
                 if event.get("type") == "done":
                     await self.turn_store.update(ticket.turn_id, state=terminal, events=final_events,
-                        input_cursor=(existing_user_msg.metadata or {}).get("storage_cursor"),
+                        input_cursor=(user_msg.metadata or {}).get("storage_cursor"),
                         needs_review=side_effect_started and terminal != "completed")
                     finished = True
                     logger.info("Turn finished request_id=%s turn_id=%s state=%s", request_id, ticket.turn_id, terminal)
                 yield event
             if not finished:
                 await self.turn_store.update(ticket.turn_id, state=terminal, events=final_events,
-                    input_cursor=(existing_user_msg.metadata or {}).get("storage_cursor"))
+                    input_cursor=(user_msg.metadata or {}).get("storage_cursor"))
                 finished = True
-        except (InboxQueueTimeout, asyncio.TimeoutError, _TurnStepTimeout) as exc:
-            stage = "queue" if isinstance(exc, InboxQueueTimeout) else "operation" if isinstance(exc, _TurnStepTimeout) else "execution"
-            logger.warning("Turn timed out request_id=%s turn_id=%s channel=%s stage=%s queue_limit=%ss run_limit=%ss", request_id, ticket.turn_id, item.channel, stage, self.inbox.queue_timeout, self.inbox.run_timeout, exc_info=isinstance(exc, _TurnStepTimeout))
-            message = "An operation timed out while processing your message." if stage == "operation" else None
-            event = {**build_public_error(code="timeout", message=message, cause=exc), "turn_id": ticket.turn_id,
-                     "event_id": event_id, "request_id": request_id, "needs_review": side_effect_started}
-            done = {"type": "done", "turn_id": ticket.turn_id, "event_id": event_id, "request_id": request_id}
-            await self.turn_store.update(ticket.turn_id, state="timeout", events=[event, done], needs_review=side_effect_started)
-            finished = True
-            yield event
-            yield done
-        except InboxCancelledError:
-            event = {"type": "aborted", "turn_id": ticket.turn_id, "event_id": event_id, "request_id": request_id}
-            done = {"type": "done", "turn_id": ticket.turn_id, "event_id": event_id, "request_id": request_id}
-            await self.turn_store.update(ticket.turn_id, state="cancelled", events=[event, done])
-            finished = True
-            yield event
-            yield done
-        except ValueError as exc:
-            event = {**build_public_error(code="invalid_input", message=str(exc), cause=exc),
-                     "turn_id": ticket.turn_id, "event_id": event_id,
-                     "request_id": request_id, "needs_review": side_effect_started}
-            done = {"type": "done", "turn_id": ticket.turn_id, "event_id": event_id, "request_id": request_id}
-            if record is not None:
-                await self.turn_store.update(ticket.turn_id, state="failed", events=[event, done], needs_review=side_effect_started)
+        except (InboxQueueTimeout, asyncio.TimeoutError, _TurnStepTimeout, InboxCancelledError, ValueError) as exc:
+            review = {}
+            if isinstance(exc, InboxCancelledError):
+                state = "cancelled"
+                event = {"type": "aborted"}
+            elif isinstance(exc, ValueError):
+                state = "failed"
+                event = build_public_error(code=ERROR_INVALID_INPUT, message=str(exc), cause=exc)
+                review["needs_review"] = side_effect_started
+            else:
+                state = "timeout"
+                stage = "queue" if isinstance(exc, InboxQueueTimeout) else "operation" if isinstance(exc, _TurnStepTimeout) else "execution"
+                logger.warning("Turn timed out request_id=%s turn_id=%s channel=%s stage=%s queue_limit=%ss run_limit=%ss", request_id, ticket.turn_id, item.channel, stage, self.inbox.queue_timeout, self.inbox.run_timeout, exc_info=isinstance(exc, _TurnStepTimeout))
+                message = "An operation timed out while processing your message." if stage == "operation" else None
+                event = build_public_error(code="timeout", message=message, cause=exc)
+                review["needs_review"] = side_effect_started
+            event.update(event_ids, **review)
+            done = {"type": "done", **event_ids}
+            if record is not None or state != "failed":
+                await self.turn_store.update(ticket.turn_id, state=state, events=[event, done], **review)
             finished = True
             yield event
             yield done
@@ -847,13 +842,10 @@ class Agent:
         user_metadata: Dict[str, Any],
         stream: bool,
         max_agent_loops: Optional[int] = None,
-        existing_user_msg: Optional[Message] = None,
+        user_msg: Message,
     ) -> AsyncGenerator[dict, None]:
         """Run one claimed waking turn. Caller must hold the inbox turn lock."""
-        user_message = inbox_item.content
         user_id = inbox_item.user_id
-        image_source = inbox_item.image_source
-        attachments = inbox_item.attachments
         channel_instructions = inbox_item.channel_instructions
         room_name = inbox_item.room_name
         channel = inbox_item.channel
@@ -882,29 +874,6 @@ class Agent:
                     error_id=payload["error_id"], code=payload["error_code"], message=payload["error"],
                 )
                 return payload
-
-            try:
-                if existing_user_msg is not None:
-                    user_msg = existing_user_msg
-                else:
-                    user_msg = await msg_handler.store_user_message(
-                        user_message,
-                        user_id,
-                        image_source,
-                        attachments=attachments,
-                        room_name=room_name,
-                        channel=channel,
-                        metadata=user_metadata,
-                    )
-            except ValueError as exc:
-                payload = turn_error(
-                    code=ERROR_INVALID_INPUT,
-                    message=str(exc),
-                    cause=exc,
-                )
-                yield payload
-                yield {"type": "done"}
-                return
 
             tool_specs, instructions, iteration_messages, input_messages = await self._build_turn_context(
                 msg_handler=msg_handler,
@@ -962,6 +931,14 @@ class Agent:
                 if iteration_index + 1 < loop_cap:
                     return True
                 return grant_extra()
+
+            def advance_for_steer() -> bool:
+                nonlocal iteration_index
+                if not self.inbox.has_pending_steer() or not can_drain():
+                    return False
+                self.inbox.close_steering()
+                iteration_index += 1
+                return True
 
             async def take_steers() -> None:
                 nonlocal input_messages
@@ -1038,10 +1015,8 @@ class Agent:
                             code=map_model_error(model_event.error),
                             cause=model_event.error,
                         )
-                        if self.inbox.has_pending_steer() and can_drain():
-                            self.inbox.close_steering()
+                        if advance_for_steer():
                             held_error = payload
-                            iteration_index += 1
                             continue
                         for event in end_turn(payload):
                             yield event
@@ -1054,9 +1029,7 @@ class Agent:
                     len(visible_text), len(tool_calls),
                 )
                 if self.inbox.abort_requested() and tool_calls:
-                    if self.inbox.has_pending_steer() and can_drain():
-                        self.inbox.close_steering()
-                        iteration_index += 1
+                    if advance_for_steer():
                         continue
                     for event in end_turn({"type": "aborted"}):
                         yield event
@@ -1122,9 +1095,7 @@ class Agent:
                         # Replay the tool result so the model can finish the user's request.
 
                     if self.inbox.abort_requested():
-                        if self.inbox.has_pending_steer() and can_drain():
-                            self.inbox.close_steering()
-                            iteration_index += 1
+                        if advance_for_steer():
                             continue
                         for event in end_turn({"type": "aborted"}):
                             yield event
@@ -1177,9 +1148,7 @@ class Agent:
                         yield event
                     return
 
-                if self.inbox.has_pending_steer() and can_drain():
-                    self.inbox.close_steering()
-                    iteration_index += 1
+                if advance_for_steer():
                     continue
 
                 payload = turn_error(
