@@ -68,7 +68,8 @@ async def measure(provider, case, sample):
         request.extensions["benchmark"] = start, row
 
         async def trace(event, info):
-            if event.endswith(".failed"):
+            # An SDK can close an SSE stream normally after the final event.
+            if event.endswith(".failed") and not isinstance(info.get("exception"), GeneratorExit):
                 row.setdefault("error", type(info.get("exception")).__name__)
                 row.setdefault("duration_ms", elapsed(start))
 
