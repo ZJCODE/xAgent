@@ -202,9 +202,14 @@ def provider_needs_feature_key(config: dict[str, Any], provider: str) -> bool:
     return provider != SEARCH_PROVIDER_NONE and provider != model_provider
 
 
-def image_generation_provider_needs_feature_key(config: dict[str, Any], provider: str) -> bool:
-    model_provider = normalize_provider_name((config.get("provider") or {}).get("name"))
-    return provider != IMAGE_GENERATION_PROVIDER_NONE and provider != model_provider
+image_generation_provider_needs_feature_key = provider_needs_feature_key
+
+
+def feature_api_key_available(config: dict[str, Any], section: str, provider: str) -> bool:
+    provider = normalize_provider_name(provider)
+    return bool(
+        _existing_feature_key(config, section, provider) or _provider_api_key(config.get("provider"), provider)
+    )
 
 
 def _image_generation_defaults(provider: str) -> dict[str, Any]:

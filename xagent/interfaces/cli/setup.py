@@ -6,7 +6,7 @@ import argparse
 import asyncio
 import getpass
 import shlex
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence, Tuple
 
@@ -1196,21 +1196,24 @@ def _print_voice_post_setup(
     summary.append("- Mode: Reply to user turns only\n")
     ui.print_panel(summary, title="Voice Ready", leading_blank_line=True)
 
-    start = _format_init_command("xagent start", config_dir=config_dir, agent_name=agent_name)
-    status = _format_init_command("xagent status", config_dir=config_dir, agent_name=agent_name)
-    logs = _format_init_command("xagent logs -f", config_dir=config_dir, agent_name=agent_name)
-    next_steps = Text()
-    next_steps.append("Run next:\n")
-    next_steps.append("start   ")
-    next_steps.append(start, style="cyan")
-    next_steps.append("\n        Start the Agent with API, then open Voice in the web UI or connect a paired voice device.\n")
-    next_steps.append("status  ")
-    next_steps.append(status, style="cyan")
-    next_steps.append("\n        Check Agent readiness and channel health.\n")
-    next_steps.append("logs    ")
-    next_steps.append(logs, style="cyan")
-    next_steps.append("\n        Follow the Agent runtime log.\n")
-    ui.print_panel(next_steps, title="Next Steps")
+    _print_channel_next_steps(
+        ui, config_dir, agent_name,
+        start_hint="Start the Agent with API, then open Voice in the web UI or connect a paired voice device.",
+    )
+
+
+def _print_channel_next_steps(ui, config_dir, agent_name, *, start_hint: str, footer: str = "") -> None:
+    steps = Text("Run next:\n")
+    for label, command, hint in (
+        ("start", "xagent start", start_hint),
+        ("status", "xagent status", "Check Agent readiness and channel health."),
+        ("logs", "xagent logs -f", "Follow the Agent runtime log."),
+    ):
+        steps.append(f"{label:<8}")
+        steps.append(_format_init_command(command, config_dir=config_dir, agent_name=agent_name), style="cyan")
+        steps.append(f"\n        {hint}\n")
+    steps.append(footer)
+    ui.print_panel(steps, title="Next Steps")
 
 
 def _setup_exit_on_cancel(ui: TerminalUI, args: argparse.Namespace, *, channel: str) -> int:
@@ -1244,74 +1247,7 @@ def _print_channel_setup_intro(
 
 
 def handle_init_voice(args: argparse.Namespace) -> int:
-    ui = TerminalUI()
-    config_file = _config_path(args)
-    agent_name = getattr(args, "agent", None)
-    init_command = _format_init_command("xagent setup", config_dir=config_file.parent, agent_name=agent_name)
-    if not config_file.is_file():
-        ui.print_panel(
-            f"Config not found: {config_file}\nRun {init_command} first, then return to Voice setup.",
-            title="Voice Setup Stopped",
-        )
-        return 1
-
-    try:
-        with config_file.open("r", encoding="utf-8") as handle:
-            config = yaml.safe_load(handle) or {}
-    except yaml.YAMLError as exc:
-        ui.print_panel(f"Invalid YAML in {config_file}: {exc}", title="Voice Setup Stopped", border_style="red")
-        return 1
-    if not isinstance(config, dict):
-        ui.print_panel(f"Configuration must be a mapping: {config_file}", title="Voice Setup Stopped", border_style="red")
-        return 1
-
-    channels_cfg = config.setdefault("channels", {})
-    if not isinstance(channels_cfg, dict):
-        ui.print_panel("channels must be a dictionary", title="Voice Setup Stopped", border_style="red")
-        return 1
-    if "voice" in channels_cfg and not getattr(args, "force", False):
-        force_command = _format_init_command(
-            "xagent voice setup --force",
-            config_dir=config_file.parent,
-            agent_name=agent_name,
-        )
-        ui.print_panel(
-            f"channels.voice already exists in {config_file}.\nRun {force_command} to overwrite the Voice channel settings.",
-            title="Voice Setup Stopped",
-        )
-        return 1
-
-    _print_channel_setup_intro(
-        ui,
-        channel="voice",
-        config_file=config_file,
-        replacing="voice" in channels_cfg,
-    )
-
-    try:
-        selection = collect_voice_init_selection_terminal_ui(args=args, config=config, ui=ui)
-    except (KeyboardInterrupt, ReturnToLauncherHome):
-        ui.print_panel("Voice setup cancelled before writing config.", title="Voice Setup Cancelled")
-        return 1
-    except ValueError as exc:
-        ui.print_panel(str(exc), title="Voice Setup Stopped", border_style="red")
-        return 1
-
-    from dataclasses import asdict
-
-    try:
-        apply_channel_setup(
-            channel="voice",
-            config_dir=config_file.parent,
-            selection_data=asdict(selection),
-            force=bool(getattr(args, "force", False)),
-        )
-    except ChannelSetupError as exc:
-        ui.print_panel(str(exc), title="Voice Setup Stopped", border_style="red")
-        return 1
-
-    _print_voice_post_setup(config_file, selection, agent_name=agent_name)
-    return 0
+    return _setup_channel(args, "voice")
 
 
 def _ensure_api_port(channels_cfg: dict) -> None:
@@ -1439,98 +1375,71 @@ def _print_weixin_post_setup(
     ui.print_panel(summary, title="Weixin Ready", leading_blank_line=True)
 
     if show_next_steps:
-        start = _format_init_command("xagent start", config_dir=config_dir, agent_name=agent_name)
-        status = _format_init_command("xagent status", config_dir=config_dir, agent_name=agent_name)
-        logs = _format_init_command("xagent logs -f", config_dir=config_dir, agent_name=agent_name)
-        next_steps = Text()
-        next_steps.append("Run next:\n")
-        next_steps.append("start   ")
-        next_steps.append(start, style="cyan")
-        next_steps.append("\n        Start only the Weixin DM channel.\n")
-        next_steps.append("status  ")
-        next_steps.append(status, style="cyan")
-        next_steps.append("\n        Check Agent readiness and channel health.\n")
-        next_steps.append("logs    ")
-        next_steps.append(logs, style="cyan")
-        next_steps.append("\n        Follow the Agent runtime log.\n")
-        next_steps.append("\nOnly direct messages are supported. Group messages are ignored.")
-        ui.print_panel(next_steps, title="Next Steps")
+        _print_channel_next_steps(
+            ui, config_dir, agent_name, start_hint="Start only the Weixin DM channel.",
+            footer="\nOnly direct messages are supported. Group messages are ignored.",
+        )
 
 
 def handle_init_weixin(args: argparse.Namespace) -> int:
+    return _setup_channel(args, "weixin")
+
+
+def _setup_channel(args: argparse.Namespace, channel: str) -> int:
     ui = TerminalUI()
     config_file = _config_path(args)
+    config_dir = config_file.parent
+    name = channel.capitalize()
     agent_name = getattr(args, "agent", None)
-    init_command = _format_init_command("xagent setup", config_dir=config_file.parent, agent_name=agent_name)
-    if not config_file.is_file():
-        ui.print_panel(
-            f"Config not found: {config_file}\nRun {init_command} first, then return to Weixin setup.",
-            title="Weixin Setup Stopped",
-        )
-        return 1
-
+    force = bool(getattr(args, "force", False))
     try:
-        with config_file.open("r", encoding="utf-8") as handle:
-            config = yaml.safe_load(handle) or {}
-    except yaml.YAMLError as exc:
-        ui.print_panel(f"Invalid YAML in {config_file}: {exc}", title="Weixin Setup Stopped", border_style="red")
-        return 1
-    if not isinstance(config, dict):
-        ui.print_panel(f"Configuration must be a mapping: {config_file}", title="Weixin Setup Stopped", border_style="red")
-        return 1
+        if not config_file.is_file():
+            command = _format_init_command("xagent setup", config_dir=config_dir, agent_name=agent_name)
+            ui.print_panel(f"Config not found: {config_file}\nRun {command} first, then return to {name} setup.",
+                           title=f"{name} Setup Stopped")
+            return 1
+        _, config = _load_agent_config_file(config_dir)
+        channels = config.setdefault("channels", {})
+        if not isinstance(channels, dict):
+            raise ChannelSetupError("channels must be a dictionary")
+        if channel in channels and not force:
+            command = _format_init_command(f"xagent {channel} setup --force", config_dir=config_dir, agent_name=agent_name)
+            hint = ("overwrite the Voice channel settings" if channel == "voice"
+                    else "refresh the Weixin login and overwrite settings")
+            ui.print_panel(f"channels.{channel} already exists in {config_file}.\nRun {command} to {hint}.",
+                           title=f"{name} Setup Stopped")
+            return 1
 
-    channels_cfg = config.setdefault("channels", {})
-    if not isinstance(channels_cfg, dict):
-        ui.print_panel("channels must be a dictionary", title="Weixin Setup Stopped", border_style="red")
-        return 1
-    if "weixin" in channels_cfg and not getattr(args, "force", False):
-        force_command = _format_init_command(
-            "xagent weixin setup --force",
-            config_dir=config_file.parent,
-            agent_name=agent_name,
-        )
-        ui.print_panel(
-            f"channels.weixin already exists in {config_file}.\nRun {force_command} to refresh the Weixin login and overwrite settings.",
-            title="Weixin Setup Stopped",
-        )
-        return 1
+        if channel == "voice" or getattr(args, "show_intro", True):
+            _print_channel_setup_intro(
+                ui, channel=channel, config_file=config_file, replacing=channel in channels,
+                extra_lines=("This will open a Weixin iLink QR login.",) if channel == "weixin" else (),
+            )
+        if channel == "voice":
+            try:
+                selection = collect_voice_init_selection_terminal_ui(args=args, config=config, ui=ui)
+            except (KeyboardInterrupt, ReturnToLauncherHome):
+                ui.print_panel("Voice setup cancelled before writing config.", title="Voice Setup Cancelled")
+                return 1
+            except ValueError as exc:
+                ui.print_panel(str(exc), title="Voice Setup Stopped", border_style="red")
+                return 1
+        else:
+            try:
+                selection = collect_weixin_init_selection_terminal_ui(args=args, ui=ui)
+            except (SetupCancelled, KeyboardInterrupt):
+                return _setup_exit_on_cancel(ui, args, channel=channel)
+            if selection is None:
+                return 1
 
-    if getattr(args, "show_intro", True):
-        _print_channel_setup_intro(
-            ui,
-            channel="weixin",
-            config_file=config_file,
-            replacing="weixin" in channels_cfg,
-            extra_lines=("This will open a Weixin iLink QR login.",),
-        )
-    try:
-        selection = collect_weixin_init_selection_terminal_ui(args=args, ui=ui)
-    except SetupCancelled:
-        return _setup_exit_on_cancel(ui, args, channel="weixin")
-    except ReturnToLauncherHome:
-        raise
-    except KeyboardInterrupt:
-        return _setup_exit_on_cancel(ui, args, channel="weixin")
-    if selection is None:
-        return 1
-
-    from dataclasses import asdict
-
-    try:
-        apply_channel_setup(
-            channel="weixin",
-            config_dir=config_file.parent,
-            selection_data=asdict(selection),
-            force=bool(getattr(args, "force", False)),
-        )
+        apply_channel_setup(channel=channel, config_dir=config_dir, selection_data=asdict(selection), force=force)
     except ChannelSetupError as exc:
-        ui.print_panel(str(exc), title="Weixin Setup Stopped", border_style="red")
+        ui.print_panel(str(exc), title=f"{name} Setup Stopped", border_style="red")
         return 1
 
-    _print_weixin_post_setup(
-        config_file,
-        selection,
-        agent_name=agent_name,
-        show_next_steps=getattr(args, "show_next_steps", True),
-    )
+    if channel == "voice":
+        _print_voice_post_setup(config_file, selection, agent_name=agent_name)
+    else:
+        _print_weixin_post_setup(config_file, selection, agent_name=agent_name,
+                                 show_next_steps=getattr(args, "show_next_steps", True))
     return 0

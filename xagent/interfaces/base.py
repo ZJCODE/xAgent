@@ -9,7 +9,6 @@ from anthropic import AsyncAnthropic
 from ..core.agent import Agent
 from ..core.config import AgentConfig
 from ..core.providers import (
-    ReasoningConfig,
     default_model_max_tokens,
     model_api_uses_anthropic_client,
     normalize_reasoning_config,
@@ -20,7 +19,6 @@ from ..core.providers import (
     provider_supports_vision,
     resolved_provider_name,
     PROVIDER_DEEPSEEK,
-    PROVIDER_QWEN,
 )
 from ..components import MessageStorage
 from ..components.skills import SkillsStorageBase, SkillsStorageLocal
@@ -51,6 +49,22 @@ from ..tools.search_tool import (
     is_placeholder_api_key,
     normalize_search_provider,
 )
+
+
+def _validate_keys(config: dict, section: str, allowed: set[str]) -> None:
+    unsupported = sorted(set(config) - allowed)
+    if unsupported:
+        raise ValueError(f"Unsupported {section} key(s): {', '.join(unsupported)}")
+
+
+def _validate_feature_key(section: str, feature: dict, provider: str, model: dict) -> None:
+    names = {"openai": "OpenAI", "deepseek": "DeepSeek", "qwen": "Qwen"}
+    if provider not in names or provider == resolved_provider_name(model):
+        return
+    if is_placeholder_api_key(str(feature.get("api_key") or "").strip()):
+        raise ValueError(
+            f"{section}.provider '{provider}' requires {section}.api_key when provider is not {names[provider]}"
+        )
 
 
 class BaseAgentConfig:
@@ -170,7 +184,7 @@ class BaseAgentRunner:
         if not isinstance(config, dict):
             raise ValueError("Configuration must be a dictionary")
         
-        allowed_config_keys = {
+        _validate_keys(config, "config", {
             "agent",
             "provider",
             "search",
@@ -180,21 +194,13 @@ class BaseAgentRunner:
             "observability",
             "web",
             "devices",
-        }
-        unsupported_keys = sorted(set(config) - allowed_config_keys)
-        if unsupported_keys:
-            joined_keys = ", ".join(unsupported_keys)
-            raise ValueError(f"Unsupported config key(s): {joined_keys}")
+        })
 
         channels_cfg = config.get("channels")
         if channels_cfg is not None and not isinstance(channels_cfg, dict):
             raise ValueError("channels must be a dictionary")
         if isinstance(channels_cfg, dict):
-            allowed_channel_keys = {"api", "weixin", "voice"}
-            unsupported_channel_keys = sorted(set(channels_cfg) - allowed_channel_keys)
-            if unsupported_channel_keys:
-                joined_keys = ", ".join(unsupported_channel_keys)
-                raise ValueError(f"Unsupported channels key(s): {joined_keys}")
+            _validate_keys(channels_cfg, "channels", {"api", "weixin", "voice"})
             voice_cfg = channels_cfg.get("voice")
             if voice_cfg is not None:
                 from .voice.config import VoiceChannelConfig
@@ -205,11 +211,7 @@ class BaseAgentRunner:
         if web_cfg is not None:
             if not isinstance(web_cfg, dict):
                 raise ValueError("web must be a dictionary")
-            allowed_web_keys = {"enabled", "api_url"}
-            unsupported_web_keys = sorted(set(web_cfg) - allowed_web_keys)
-            if unsupported_web_keys:
-                joined_keys = ", ".join(unsupported_web_keys)
-                raise ValueError(f"Unsupported web key(s): {joined_keys}")
+            _validate_keys(web_cfg, "web", {"enabled", "api_url"})
             if "enabled" in web_cfg and not isinstance(web_cfg["enabled"], bool):
                 raise ValueError("web.enabled must be a boolean")
             if "api_url" in web_cfg and not isinstance(web_cfg["api_url"], str):
@@ -219,15 +221,11 @@ class BaseAgentRunner:
         if runtime_cfg is not None and not isinstance(runtime_cfg, dict):
             raise ValueError("runtime must be a dictionary")
         if isinstance(runtime_cfg, dict):
-            allowed_runtime_keys = {
+            _validate_keys(runtime_cfg, "runtime", {
                 "default_channel",
                 "heartbeat_enabled",
                 "heartbeat_interval_seconds",
-            }
-            unsupported_runtime_keys = sorted(set(runtime_cfg) - allowed_runtime_keys)
-            if unsupported_runtime_keys:
-                joined_keys = ", ".join(unsupported_runtime_keys)
-                raise ValueError(f"Unsupported runtime key(s): {joined_keys}")
+            })
             if "default_channel" in runtime_cfg:
                 default_channel = runtime_cfg.get("default_channel")
                 if default_channel not in {"api", "weixin", "voice"}:
@@ -244,7 +242,7 @@ class BaseAgentRunner:
         if agent_cfg is not None:
             if not isinstance(agent_cfg, dict):
                 raise ValueError("agent must be a dictionary")
-            allowed_agent_keys = {
+            _validate_keys(agent_cfg, "agent", {
                 "recent_messages",
                 "diary_write_batch",
                 "max_agent_loops",
@@ -252,11 +250,7 @@ class BaseAgentRunner:
                 "subconscious_activity",
                 "subconscious_interval_seconds",
                 "diary_context_days",
-            }
-            unsupported_agent_keys = sorted(set(agent_cfg) - allowed_agent_keys)
-            if unsupported_agent_keys:
-                joined_keys = ", ".join(unsupported_agent_keys)
-                raise ValueError(f"Unsupported agent key(s): {joined_keys}")
+            })
             for key in ("recent_messages", "diary_write_batch", "max_agent_loops", "max_concurrent_tools"):
                 if key in agent_cfg:
                     self._validate_positive_int(agent_cfg[key], f"agent.{key}")
@@ -303,7 +297,7 @@ class BaseAgentRunner:
         if not isinstance(observability_cfg, dict):
             raise ValueError("observability must be a dictionary")
 
-        allowed_observability_keys = {
+        _validate_keys(observability_cfg, "observability", {
             "enabled",
             "provider",
             "public_key",
@@ -314,11 +308,7 @@ class BaseAgentRunner:
             "tracing_enabled",
             "environment",
             "release",
-        }
-        unsupported_observability_keys = sorted(set(observability_cfg) - allowed_observability_keys)
-        if unsupported_observability_keys:
-            joined_keys = ", ".join(unsupported_observability_keys)
-            raise ValueError(f"Unsupported observability key(s): {joined_keys}")
+        })
 
         if "enabled" in observability_cfg and not isinstance(observability_cfg["enabled"], bool):
             raise ValueError("observability.enabled must be a boolean")
@@ -374,7 +364,7 @@ class BaseAgentRunner:
 
     @staticmethod
     def _validate_provider_config(provider_cfg: Dict[str, Any]) -> None:
-        allowed_provider_keys = {
+        _validate_keys(provider_cfg, "provider", {
             "name",
             "model_api",
             "base_url",
@@ -383,11 +373,7 @@ class BaseAgentRunner:
             "max_tokens",
             "reasoning",
             "supports_vision",
-        }
-        unsupported_provider_keys = sorted(set(provider_cfg) - allowed_provider_keys)
-        if unsupported_provider_keys:
-            joined_keys = ", ".join(unsupported_provider_keys)
-            raise ValueError(f"Unsupported provider key(s): {joined_keys}")
+        })
 
         provider_name = normalize_provider_name(provider_cfg.get("name"))
         if "model_api" in provider_cfg:
@@ -415,18 +401,7 @@ class BaseAgentRunner:
             raise ValueError("search must be a dictionary")
 
         search_provider = normalize_search_provider(search_cfg.get("provider"))
-        if search_provider == SEARCH_PROVIDER_OPENAI and not self._is_openai_provider(provider_cfg):
-            api_key = str(search_cfg.get("api_key") or "").strip()
-            if is_placeholder_api_key(api_key):
-                raise ValueError(
-                    "search.provider 'openai' requires search.api_key when provider is not OpenAI"
-                )
-        if search_provider == SEARCH_PROVIDER_DEEPSEEK and not self._is_deepseek_provider(provider_cfg):
-            api_key = str(search_cfg.get("api_key") or "").strip()
-            if is_placeholder_api_key(api_key):
-                raise ValueError(
-                    "search.provider 'deepseek' requires search.api_key when provider is not DeepSeek"
-                )
+        _validate_feature_key("search", search_cfg, search_provider, provider_cfg)
 
     def _validate_image_generation_config(
         self,
@@ -439,7 +414,7 @@ class BaseAgentRunner:
         if not isinstance(image_generation_cfg, dict):
             raise ValueError("image_generation must be a dictionary")
 
-        allowed_image_generation_keys = {
+        _validate_keys(image_generation_cfg, "image_generation", {
             "provider",
             "api_key",
             "base_url",
@@ -457,31 +432,10 @@ class BaseAgentRunner:
             "n",
             "seed",
             "style",
-        }
-        unsupported_keys = sorted(set(image_generation_cfg) - allowed_image_generation_keys)
-        if unsupported_keys:
-            joined_keys = ", ".join(unsupported_keys)
-            raise ValueError(f"Unsupported image_generation key(s): {joined_keys}")
+        })
 
         image_generation_provider = normalize_image_generation_provider(image_generation_cfg.get("provider"))
-        if image_generation_provider == IMAGE_GENERATION_PROVIDER_OPENAI and not self._is_openai_provider(provider_cfg):
-            api_key = str(image_generation_cfg.get("api_key") or "").strip()
-            if is_placeholder_api_key(api_key):
-                raise ValueError(
-                    "image_generation.provider 'openai' requires image_generation.api_key when provider is not OpenAI"
-                )
-        if image_generation_provider == IMAGE_GENERATION_PROVIDER_QWEN and not self._is_qwen_provider(provider_cfg):
-            api_key = str(image_generation_cfg.get("api_key") or "").strip()
-            if is_placeholder_api_key(api_key):
-                raise ValueError(
-                    "image_generation.provider 'qwen' requires image_generation.api_key when provider is not Qwen"
-                )
-        if image_generation_provider not in {
-            IMAGE_GENERATION_PROVIDER_NONE,
-            IMAGE_GENERATION_PROVIDER_OPENAI,
-            IMAGE_GENERATION_PROVIDER_QWEN,
-        }:
-            raise ValueError("image_generation.provider must be one of: none, openai, qwen")
+        _validate_feature_key("image_generation", image_generation_cfg, image_generation_provider, provider_cfg)
         if "size" in image_generation_cfg:
             value = str(image_generation_cfg["size"] or "").strip().lower()
             if image_generation_provider == IMAGE_GENERATION_PROVIDER_OPENAI:
@@ -528,18 +482,6 @@ class BaseAgentRunner:
         if "style" in image_generation_cfg and not isinstance(image_generation_cfg["style"], dict):
             raise ValueError("image_generation.style must be a dictionary")
 
-    @staticmethod
-    def _is_openai_provider(provider_cfg: Dict[str, Any]) -> bool:
-        return provider_is_official_openai(provider_cfg)
-
-    @staticmethod
-    def _is_deepseek_provider(provider_cfg: Dict[str, Any]) -> bool:
-        return normalize_provider_name(provider_cfg.get("name")) == PROVIDER_DEEPSEEK
-
-    @staticmethod
-    def _is_qwen_provider(provider_cfg: Dict[str, Any]) -> bool:
-        return normalize_provider_name(provider_cfg.get("name")) == PROVIDER_QWEN
-
     def _load_identity(self, identity_path: Path) -> str:
         """Load config-driven agent identity instructions from identity.md."""
         if not identity_path.is_file():
@@ -572,64 +514,34 @@ class BaseAgentRunner:
             if isinstance(voice_channel_cfg, dict)
             else AgentConfig.DEFAULT_VOICE
         )
-        agent = Agent(
+        provider = agent_cfg["provider"]
+        return Agent(
             system_prompt=self.identity,
-            model=self._get_agent_model(agent_cfg),
-            provider_name=self._get_provider_name(agent_cfg),
-            model_api=self._get_provider_model_api(agent_cfg),
+            model=provider.get("model"),
+            provider_name=resolved_provider_name(provider),
+            model_api=provider_model_api(provider),
             model_max_tokens=self._get_provider_max_tokens(agent_cfg),
-            reasoning=self._get_provider_reasoning(agent_cfg),
+            reasoning=normalize_reasoning_config(provider),
             client=client,
             tools=tools,
             message_storage=self.message_storage,
             workspace=str(self.workspace),
             skills_storage=self.skills_storage,
             observability=self.observability,
-            supports_vision=self._provider_supports_vision(agent_cfg),
-            recent_messages=agent_section.get("recent_messages", AgentConfig.DEFAULT_RECENT_MESSAGES),
-            max_agent_loops=agent_section.get("max_agent_loops", AgentConfig.DEFAULT_MAX_AGENT_LOOPS),
-            max_concurrent_tools=agent_section.get("max_concurrent_tools", AgentConfig.DEFAULT_MAX_CONCURRENT_TOOLS),
-            diary_write_batch=agent_section.get("diary_write_batch", AgentConfig.DIARY_WRITE_BATCH),
-            diary_context_days=agent_section.get("diary_context_days", AgentConfig.DIARY_CONTEXT_DAYS),
-            subconscious_interval_seconds=agent_section.get("subconscious_interval_seconds", AgentConfig.SUBCONSCIOUS_INTERVAL_SECONDS),
+            supports_vision=provider_supports_vision(provider),
             voice=voice_name,
+            **agent_section,
         )
-        return agent
 
     def _initialize_observability(self, agent_cfg: Dict[str, Any]) -> ObservabilityRuntime:
         """Build the optional observability runtime."""
         return create_observability_runtime(agent_cfg.get("observability"))
 
-    def _get_agent_model(self, agent_cfg: Dict[str, Any]) -> Optional[str]:
-        """Read the model from provider.model."""
-        provider_cfg = agent_cfg.get("provider") or {}
-        if isinstance(provider_cfg, dict) and provider_cfg.get("model"):
-            return provider_cfg.get("model")
-        return None
-
-    def _get_provider_model_api(self, agent_cfg: Dict[str, Any]) -> str:
-        provider_cfg = agent_cfg.get("provider") or {}
-        if isinstance(provider_cfg, dict):
-            return provider_model_api(provider_cfg)
-        return provider_model_api({})
-
-    def _get_provider_name(self, agent_cfg: Dict[str, Any]) -> str:
-        provider_cfg = agent_cfg.get("provider") or {}
-        if isinstance(provider_cfg, dict):
-            return resolved_provider_name(provider_cfg)
-        return ""
-
     def _get_provider_max_tokens(self, agent_cfg: Dict[str, Any]) -> int:
         provider_cfg = agent_cfg.get("provider") or {}
         if isinstance(provider_cfg, dict) and provider_cfg.get("max_tokens"):
             return int(provider_cfg["max_tokens"])
-        return default_model_max_tokens(self._get_provider_name(agent_cfg))
-
-    def _get_provider_reasoning(self, agent_cfg: Dict[str, Any]) -> Optional[ReasoningConfig]:
-        provider_cfg = agent_cfg.get("provider") or {}
-        if isinstance(provider_cfg, dict):
-            return normalize_reasoning_config(provider_cfg)
-        return None
+        return default_model_max_tokens(resolved_provider_name(provider_cfg) if isinstance(provider_cfg, dict) else "")
 
     def _initialize_client(self, agent_cfg: Dict[str, Any]) -> Optional[Any]:
         """Build an async model client from optional provider config."""
@@ -637,16 +549,8 @@ class BaseAgentRunner:
         if not provider_cfg or not isinstance(provider_cfg, dict):
             return None
 
-        client_kwargs: Dict[str, Any] = {}
-        base_url = provider_cfg.get("base_url")
-        if base_url:
-            client_kwargs["base_url"] = base_url
-
-        api_key = provider_cfg.get("api_key")
-        if api_key:
-            client_kwargs["api_key"] = api_key
-
-        if model_api_uses_anthropic_client(self._get_provider_model_api(agent_cfg)):
+        client_kwargs = {key: provider_cfg[key] for key in ("base_url", "api_key") if provider_cfg.get(key)}
+        if model_api_uses_anthropic_client(provider_model_api(provider_cfg)):
             return AsyncAnthropic(**client_kwargs)
 
         return self.observability.create_client(client_kwargs)
@@ -677,7 +581,7 @@ class BaseAgentRunner:
         *,
         model_client: Optional[Any],
     ) -> Optional[Any]:
-        is_openai_provider = isinstance(provider_cfg, dict) and self._is_openai_provider(provider_cfg)
+        is_openai_provider = isinstance(provider_cfg, dict) and provider_is_official_openai(provider_cfg)
         api_key = str(feature_cfg.get("api_key") or "").strip()
         if api_key and not is_placeholder_api_key(api_key):
             return self.observability.create_client({"api_key": api_key})
@@ -701,11 +605,11 @@ class BaseAgentRunner:
         configured_search_provider = search_cfg.get("provider") if isinstance(search_cfg, dict) else None
         search_provider = normalize_search_provider(configured_search_provider)
         if search_provider == SEARCH_PROVIDER_OPENAI:
-            if not isinstance(provider_cfg, dict) or not self._is_openai_provider(provider_cfg):
+            if not isinstance(provider_cfg, dict) or not provider_is_official_openai(provider_cfg):
                 return AgentConfig.DEFAULT_MODEL
         if search_provider == SEARCH_PROVIDER_DEEPSEEK:
             return None
-        return self._get_agent_model(agent_cfg)
+        return (provider_cfg.get("model") or None) if isinstance(provider_cfg, dict) else None
     
     @classmethod
     def configured_tool_names(
@@ -809,27 +713,22 @@ class BaseAgentRunner:
         search_provider = normalize_search_provider(search_cfg.get("provider"))
         provider_cfg = agent_cfg.get("provider") or {}
         if search_provider == SEARCH_PROVIDER_DEEPSEEK:
-            provider_matches_search = (
-                isinstance(provider_cfg, dict) and self._is_deepseek_provider(provider_cfg)
-            )
-        else:
-            return search_cfg
+            return self._inherit_feature_credentials(search_cfg, provider_cfg, search_provider)
+        return search_cfg
 
-        if not provider_matches_search:
-            return search_cfg
-
-        merged_config = dict(search_cfg)
-        configured_key = str(search_cfg.get("api_key") or "").strip()
-        if not configured_key or is_placeholder_api_key(configured_key):
-            provider_key = str(provider_cfg.get("api_key") or "").strip()
-            if not is_placeholder_api_key(provider_key):
-                merged_config["api_key"] = provider_key
-
-        provider_base_url_value = str(provider_cfg.get("base_url") or "").strip()
-        if provider_base_url_value and not merged_config.get("base_url"):
-            merged_config["base_url"] = provider_base_url_value
-
-        return merged_config
+    @staticmethod
+    def _inherit_feature_credentials(feature: dict, model: dict, provider: str, *, endpoint=None) -> dict:
+        if not isinstance(model, dict) or normalize_provider_name(model.get("name")) != provider:
+            return feature
+        merged = dict(feature)
+        if is_placeholder_api_key(str(feature.get("api_key") or "").strip()):
+            key = str(model.get("api_key") or "").strip()
+            if not is_placeholder_api_key(key):
+                merged["api_key"] = key
+        base_url = str(model.get("base_url") or "").strip()
+        if base_url and not feature.get("base_url") and not endpoint:
+            merged["base_url"] = base_url
+        return merged
 
     def _fetch_config_for_tools(self, agent_cfg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """Resolve optional DeepSeek credentials for web_fetch L2 fallback."""
@@ -849,7 +748,7 @@ class BaseAgentRunner:
                     return fetch_cfg
 
         provider_cfg = agent_cfg.get("provider")
-        if isinstance(provider_cfg, dict) and self._is_deepseek_provider(provider_cfg):
+        if isinstance(provider_cfg, dict) and normalize_provider_name(provider_cfg.get("name")) == PROVIDER_DEEPSEEK:
             provider_key = str(provider_cfg.get("api_key") or "").strip()
             if provider_key and not is_placeholder_api_key(provider_key):
                 fetch_cfg = {"api_key": provider_key}
@@ -869,30 +768,12 @@ class BaseAgentRunner:
             return image_generation_cfg
 
         image_generation_provider = normalize_image_generation_provider(image_generation_cfg.get("provider"))
-        if image_generation_provider != IMAGE_GENERATION_PROVIDER_QWEN:
-            return image_generation_cfg
-
-        configured_key = str(image_generation_cfg.get("api_key") or "").strip()
-        merged_config = dict(image_generation_cfg)
-
-        provider_cfg = agent_cfg.get("provider") or {}
-        if not isinstance(provider_cfg, dict):
-            return image_generation_cfg
-
-        if not self._is_qwen_provider(provider_cfg):
-            return image_generation_cfg
-
-        if not configured_key or is_placeholder_api_key(configured_key):
-            provider_key = str(provider_cfg.get("api_key") or "").strip()
-            if not is_placeholder_api_key(provider_key):
-                merged_config["api_key"] = provider_key
-
         if image_generation_provider == IMAGE_GENERATION_PROVIDER_QWEN:
-            provider_base_url = str(provider_cfg.get("base_url") or "").strip()
-            if provider_base_url and not merged_config.get("base_url") and not merged_config.get("endpoint"):
-                merged_config["base_url"] = provider_base_url
-
-        return merged_config
+            return self._inherit_feature_credentials(
+                image_generation_cfg, agent_cfg.get("provider") or {}, image_generation_provider,
+                endpoint=image_generation_cfg.get("endpoint"),
+            )
+        return image_generation_cfg
 
     def _initialize_message_storage(self) -> MessageStorage:
         """

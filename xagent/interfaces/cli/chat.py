@@ -215,63 +215,7 @@ class AgentCLI:
             )
             return
 
-        while True:
-            try:
-                user_input = ui.input("[grey70]You:[/grey70] ").strip()
-
-                if user_input.lower() in ["exit", "quit", "bye"]:
-                    ui.print_panel(
-                        "Thank you for using xAgent CLI. See you next time.",
-                        title="Session Ended",
-                    )
-                    break
-
-                if user_input.lower() == "clear":
-                    ui.print_panel(
-                        "The clear command has been removed. To start over, delete the Agent and create a new one.",
-                        title="Command Removed",
-                    )
-                    continue
-
-                if user_input.lower().startswith("stream "):
-                    stream_cmd = user_input.lower().split()
-                    if len(stream_cmd) == 2 and stream_cmd[1] in {"on", "off"}:
-                        stream = stream_cmd[1] == "on"
-                        ui.print_panel(
-                            f"Streaming {'enabled' if stream else 'disabled'}.",
-                            title="Chat Status",
-                        )
-                    else:
-                        ui.print_panel("Usage: stream on/off", title="Chat Status")
-                    continue
-
-                if user_input.lower() == "help":
-                    self._show_terminal_help(ui)
-                    continue
-
-                if not user_input:
-                    ui.print_panel("Enter a message to chat with the agent.", title="Empty Input")
-                    continue
-
-                await self._print_chat_events_terminal_ui(
-                    ui=ui,
-                    user_message=user_input,
-                    user_id=user_id,
-                    stream=stream,
-                )
-
-            except KeyboardInterrupt:
-                ui.print_panel(
-                    "Session interrupted by user.",
-                    title="Session Ended",
-                )
-                break
-            except Exception as exc:
-                ui.print_panel(f"An error occurred: {exc}", title="Error", border_style="red")
-                if verbose_mode:
-                    import traceback
-
-                    traceback.print_exc()
+        await self._chat_loop(ui, user_id=user_id, stream=stream, verbose_mode=verbose_mode)
 
     async def _chat_interactive_tty(
         self,
@@ -295,8 +239,18 @@ class AgentCLI:
             stop_reader = threading.Event()
             self._start_stdin_reader(lines, stop_reader)
         try:
-            while True:
-                try:
+            await self._chat_loop(ui, user_id=user_id, stream=stream, verbose_mode=verbose_mode, lines=lines)
+        finally:
+            if stop_reader is not None:
+                stop_reader.set()
+
+    async def _chat_loop(self, ui, *, user_id: str, stream: bool, verbose_mode: bool,
+                         lines: asyncio.Queue | None = None) -> None:
+        while True:
+            try:
+                if lines is None:
+                    user_input = ui.input("[grey70]You:[/grey70] ").strip()
+                else:
                     if ui.console is not None:
                         ui.console.print("[grey70]You:[/grey70] ", end="")
                     user_input = await lines.get()
@@ -304,54 +258,52 @@ class AgentCLI:
                         ui.print_panel("Session interrupted by user.", title="Session Ended")
                         break
                     user_input = str(user_input).strip()
-                    if user_input.lower() in ["exit", "quit", "bye"]:
-                        ui.print_panel(
-                            "Thank you for using xAgent CLI. See you next time.",
-                            title="Session Ended",
-                        )
-                        break
-                    if user_input.lower() == "clear":
-                        ui.print_panel(
-                            "The clear command has been removed. To start over, delete the Agent and create a new one.",
-                            title="Command Removed",
-                        )
-                        continue
-                    if user_input.lower().startswith("stream "):
-                        stream_cmd = user_input.lower().split()
-                        if len(stream_cmd) == 2 and stream_cmd[1] in {"on", "off"}:
-                            stream = stream_cmd[1] == "on"
-                            ui.print_panel(
-                                f"Streaming {'enabled' if stream else 'disabled'}.",
-                                title="Chat Status",
-                            )
-                        else:
-                            ui.print_panel("Usage: stream on/off", title="Chat Status")
-                        continue
-                    if user_input.lower() == "help":
-                        self._show_terminal_help(ui)
-                        continue
-                    if not user_input:
-                        ui.print_panel("Enter a message to chat with the agent.", title="Empty Input")
-                        continue
-                    await self._print_chat_events_terminal_ui(
-                        ui=ui,
-                        user_message=user_input,
-                        user_id=user_id,
-                        stream=stream,
-                        lines=lines,
+                command = user_input.lower()
+                if command in {"exit", "quit", "bye"}:
+                    ui.print_panel(
+                        "Thank you for using xAgent CLI. See you next time.",
+                        title="Session Ended",
                     )
-                except KeyboardInterrupt:
-                    ui.print_panel("Session interrupted by user.", title="Session Ended")
                     break
-                except Exception as exc:
-                    ui.print_panel(f"An error occurred: {exc}", title="Error", border_style="red")
-                    if verbose_mode:
-                        import traceback
+                if command == "clear":
+                    ui.print_panel(
+                        "The clear command has been removed. To start over, delete the Agent and create a new one.",
+                        title="Command Removed",
+                    )
+                    continue
+                if command.startswith("stream "):
+                    stream_cmd = command.split()
+                    if len(stream_cmd) == 2 and stream_cmd[1] in {"on", "off"}:
+                        stream = stream_cmd[1] == "on"
+                        ui.print_panel(
+                            f"Streaming {'enabled' if stream else 'disabled'}.",
+                            title="Chat Status",
+                        )
+                    else:
+                        ui.print_panel("Usage: stream on/off", title="Chat Status")
+                    continue
+                if command == "help":
+                    self._show_terminal_help(ui)
+                    continue
+                if not user_input:
+                    ui.print_panel("Enter a message to chat with the agent.", title="Empty Input")
+                    continue
+                await self._print_chat_events_terminal_ui(
+                    ui=ui,
+                    user_message=user_input,
+                    user_id=user_id,
+                    stream=stream,
+                    lines=lines,
+                )
+            except KeyboardInterrupt:
+                ui.print_panel("Session interrupted by user.", title="Session Ended")
+                break
+            except Exception as exc:
+                ui.print_panel(f"An error occurred: {exc}", title="Error", border_style="red")
+                if verbose_mode:
+                    import traceback
 
-                        traceback.print_exc()
-        finally:
-            if stop_reader is not None:
-                stop_reader.set()
+                    traceback.print_exc()
 
     def _start_stdin_reader(self, lines: asyncio.Queue, stop_reader: threading.Event) -> None:
         loop = asyncio.get_running_loop()
@@ -521,24 +473,14 @@ class AgentCLI:
         state = {"line_open": False, "line_has_streamed_text": False}
 
         with _cli_delivery_context(user_id):
+            events = self.agent.chat_events(
+                user_message=user_message, user_id=user_id, stream=stream, channel="cli", inbox_kind="user_turn",
+            )
             if lines is None:
-                async for event in self.agent.chat_events(
-                    user_message=user_message,
-                    user_id=user_id,
-                    stream=stream,
-                    channel="cli",
-                    inbox_kind="user_turn",
-                ):
+                async for event in events:
                     self._render_terminal_chat_event(ui, event, state)
             else:
-                iterator = self.agent.chat_events(
-                    user_message=user_message,
-                    user_id=user_id,
-                    stream=stream,
-                    channel="cli",
-                    inbox_kind="user_turn",
-                ).__aiter__()
-                await self._print_events_with_lines(ui, iterator, lines, user_id, state)
+                await self._print_events_with_lines(ui, events.__aiter__(), lines, user_id, state)
 
         if state["line_open"] and console is not None:
             console.print()

@@ -44,7 +44,7 @@ from .channels import (
 from .config_editor import (
     ConfigUpdate,
     ConfigChange,
-    image_generation_provider_needs_feature_key,
+    feature_api_key_available,
     load_config,
     prepare_image_generation_provider_update,
     prepare_model_provider_update,
@@ -625,18 +625,11 @@ def _run_api_config_launcher(ui: TerminalUI, config_dir: Path) -> None:
         ui.print_panel(f"Cannot configure API: {exc}", title="Channel")
 
 
-def _current_search_provider(config: dict[str, Any]) -> str:
-    search = config.get("search")
-    if not isinstance(search, dict):
+def _current_feature_provider(config: dict[str, Any], section: str) -> str:
+    feature = config.get(section)
+    if not isinstance(feature, dict):
         return "none"
-    return str(search.get("provider") or "none").strip().lower()
-
-
-def _current_image_generation_provider(config: dict[str, Any]) -> str:
-    image_generation = config.get("image_generation")
-    if not isinstance(image_generation, dict):
-        return "none"
-    return str(image_generation.get("provider") or "none").strip().lower()
+    return str(feature.get("provider") or "none").strip().lower()
 
 
 def _current_model_provider(config: dict[str, Any]) -> str:
@@ -763,23 +756,6 @@ def _run_managed_channel_launcher(
         ui.pause(f"Press Enter to return to {channel_title}")
 
 
-def _feature_api_key_available(config: dict[str, Any], section: str, provider: str) -> bool:
-    feature = config.get(section)
-    if isinstance(feature, dict):
-        feature_provider = normalize_provider_name(feature.get("provider"))
-        configured_key = str(feature.get("api_key") or "").strip()
-        if feature_provider == normalize_provider_name(provider) and configured_key and not is_placeholder_api_key(configured_key):
-            return True
-
-    provider_cfg = config.get("provider")
-    if isinstance(provider_cfg, dict) and normalize_provider_name(provider_cfg.get("name")) == normalize_provider_name(provider):
-        provider_key = str(provider_cfg.get("api_key") or "").strip()
-        if provider_key and not is_placeholder_api_key(provider_key):
-            return True
-
-    return False
-
-
 def _provider_option_descriptions(kind: str) -> dict[str, str]:
     return {
         "none": f"Disable {kind}.",
@@ -844,72 +820,39 @@ def _required_feature_api_key(ui: TerminalUI, *, provider: str, feature: str) ->
     return value
 
 
-def _run_search_config_launcher(ui: TerminalUI, config_dir: Path) -> bool:
+def _run_feature_config_launcher(ui: TerminalUI, config_dir: Path, section: str) -> bool:
     try:
         config = load_config(config_dir)
     except Exception as exc:
         ui.print_panel(f"Cannot load config: {exc}", title="Setup", border_style="red")
         return True
-    current = _current_search_provider(config)
-    options = _menu_option_rows(
-        SEARCH_PROVIDERS + ("back",),
-        _provider_option_descriptions("search"),
-    )
+
+    if section == "search":
+        providers, prepare_update = SEARCH_PROVIDERS, prepare_search_provider_update
+    else:
+        providers, prepare_update = IMAGE_GENERATION_PROVIDERS, prepare_image_generation_provider_update
+    label = section.replace("_", " ")
+    current = _current_feature_provider(config, section)
     choice = ui.select_menu(
-        title="xAgent Setup / Search",
+        title=f"xAgent Setup / {label.title()}",
         subtitle=f"Current provider: {current}",
-        options=options,
+        options=_menu_option_rows(providers + ("back",), _provider_option_descriptions(label)),
         footer="↑/↓ Move • Enter Select  •  q Back",
     )
     if choice is None or choice.key == "back":
         return False
     api_key = None
     if provider_needs_feature_key(config, choice.key):
-        current_key = str((config.get("search") or {}).get("api_key") or "") if isinstance(config.get("search"), dict) else ""
+        feature = config.get(section)
+        current_key = str(feature.get("api_key") or "") if isinstance(feature, dict) else ""
         if choice.key != current or is_placeholder_api_key(current_key):
-            api_key = _required_feature_api_key(ui, provider=choice.key, feature="search")
+            api_key = _required_feature_api_key(ui, provider=choice.key, feature=label)
             if api_key is None:
                 return True
     try:
-        update = prepare_search_provider_update(config, provider=choice.key, api_key=api_key)
+        update = prepare_update(config, provider=choice.key, api_key=api_key)
     except Exception as exc:
-        ui.print_panel(f"Search update is invalid: {exc}", title="Setup", border_style="red")
-        return True
-    return _apply_config_update(ui, config_dir, update, return_home_on_success=True)
-
-
-def _run_image_generation_config_launcher(ui: TerminalUI, config_dir: Path) -> bool:
-    try:
-        config = load_config(config_dir)
-    except Exception as exc:
-        ui.print_panel(f"Cannot load config: {exc}", title="Setup", border_style="red")
-        return True
-    current = _current_image_generation_provider(config)
-    choice = ui.select_menu(
-        title="xAgent Setup / Image Generation",
-        subtitle=f"Current provider: {current}",
-        options=_menu_option_rows(
-            IMAGE_GENERATION_PROVIDERS + ("back",),
-            _provider_option_descriptions("image generation"),
-        ),
-        footer="↑/↓ Move • Enter Select  •  q Back",
-    )
-    if choice is None or choice.key == "back":
-        return False
-    api_key = None
-    if image_generation_provider_needs_feature_key(config, choice.key):
-        current_key = ""
-        image_generation = config.get("image_generation")
-        if isinstance(image_generation, dict):
-            current_key = str(image_generation.get("api_key") or "")
-        if choice.key != current or is_placeholder_api_key(current_key):
-            api_key = _required_feature_api_key(ui, provider=choice.key, feature="image generation")
-            if api_key is None:
-                return True
-    try:
-        update = prepare_image_generation_provider_update(config, provider=choice.key, api_key=api_key)
-    except Exception as exc:
-        ui.print_panel(f"Image generation update is invalid: {exc}", title="Setup", border_style="red")
+        ui.print_panel(f"{label.capitalize()} update is invalid: {exc}", title="Setup", border_style="red")
         return True
     return _apply_config_update(ui, config_dir, update, return_home_on_success=True)
 
@@ -1092,18 +1035,18 @@ def _run_model_config_launcher(ui: TerminalUI, config_dir: Path) -> bool:
     ).strip() or None
 
     search_api_key = None
-    search_provider = _current_search_provider(config)
-    if search_provider != "none" and search_provider != provider and not _feature_api_key_available(config, "search", search_provider):
+    search_provider = _current_feature_provider(config, "search")
+    if search_provider != "none" and search_provider != provider and not feature_api_key_available(config, "search", search_provider):
         search_api_key = _required_feature_api_key(ui, provider=search_provider, feature="search")
         if search_api_key is None:
             return True
 
     image_generation_api_key = None
-    image_provider = _current_image_generation_provider(config)
+    image_provider = _current_feature_provider(config, "image_generation")
     if (
         image_provider != "none"
         and image_provider != provider
-        and not _feature_api_key_available(config, "image_generation", image_provider)
+        and not feature_api_key_available(config, "image_generation", image_provider)
     ):
         image_generation_api_key = _required_feature_api_key(
             ui, provider=image_provider, feature="image generation"
@@ -1304,10 +1247,8 @@ def _run_partial_update_launcher(ui: TerminalUI, config_dir: Path) -> None:
             should_pause = _run_model_config_launcher(ui, config_dir)
         elif option.key == "observability":
             should_pause = _run_observability_config_launcher(ui, config_dir)
-        elif option.key == "search":
-            should_pause = _run_search_config_launcher(ui, config_dir)
-        elif option.key == "image_generation":
-            should_pause = _run_image_generation_config_launcher(ui, config_dir)
+        elif option.key in {"search", "image_generation"}:
+            should_pause = _run_feature_config_launcher(ui, config_dir, option.key)
         elif option.key == "voice":
             _run_voice_config_launcher(ui, config_dir)
         if should_pause is True:
