@@ -628,7 +628,7 @@ def task_delivery_context(task: ScheduledTaskRecord, channel: str, user_id: str)
 async def run_scheduled_turn(
     agent, task: ScheduledTaskRecord, context: ScheduledDeliveryContext, *,
     channel: str | None = None, user_id: str | None = None, wrap_events=None, **options,
-) -> tuple[str, list[dict[str, Any]]]:
+) -> dict[str, Any]:
     """Run one scheduled chat within its delivery context and consume its final replies."""
     chat_events = getattr(agent, "chat_events", None)
     if not callable(chat_events):
@@ -639,14 +639,17 @@ async def run_scheduled_turn(
             channel=context.channel if channel is None else channel,
             user_id=context.user_id if user_id is None else user_id, **options,
         )
-        content, attachments, _ = await collect_scheduled_turn_events(wrap_events(events) if wrap_events else events)
-        return content, attachments
+        return await _scheduled_result(wrap_events(events) if wrap_events else events)
 
 
-async def collect_scheduled_turn_events(
-    event_stream,
-) -> tuple[str, list[dict[str, Any]], str]:
-    """Consume a scheduled agent turn event stream and return (final_content, raw_attachments, last_error)."""
+async def collect_scheduled_turn_events(event_stream) -> tuple[str, list[dict[str, Any]], str]:
+    """Compatibility view of the prepared text and attachments."""
+    result = await _scheduled_result(event_stream)
+    return result["content"], result["attachments"], ""
+
+
+async def _scheduled_result(event_stream) -> dict[str, Any]:
+    silent = False
     final_content = ""
     raw_attachments: list[dict[str, Any]] = []
     try:
@@ -659,7 +662,11 @@ async def collect_scheduled_turn_events(
                 attachments = event.get("attachments")
                 if isinstance(attachments, list):
                     raw_attachments.extend(item for item in attachments if isinstance(item, dict))
-            elif event_type == "error" and not final_content:
+            elif event_type == "done":
+                silent = event.get("output") == "silent"
+            elif event_type == "aborted":
+                raise ValueError("Scheduled agent turn was cancelled")
+            elif event_type == "error":
                 from .task_receipts import PreparationError
                 raise PreparationError(str(event.get("error") or "Agent processing error.").strip(),
                     retryable=event.get("error_code") in {"network_error", "model_unavailable", "empty_response", "timeout", "capacity"})
@@ -667,19 +674,24 @@ async def collect_scheduled_turn_events(
         close = getattr(event_stream, "aclose", None)
         if callable(close):
             await close()
-    return final_content, raw_attachments, ""
+    if not final_content and not raw_attachments:
+        if silent:
+            return {"output": "silent", "content": "", "attachments": []}
+        raise ValueError("Scheduled task produced no final result")
+    return {"content": final_content, "attachments": raw_attachments}
 
 
 class AsyncTaskScheduler:
     """One local worker: persist first, claim atomically, recover conservatively."""
 
-    def __init__(self, tasks_dir, *, can_handle, execute, deliver,
+    def __init__(self, tasks_dir, *, can_handle, execute, deliver, can_prepare=None,
                  shutdown_timeout_seconds=10.0, poll_interval_seconds=1.0,
                  max_concurrent_dispatches=4, logger_=None, now_provider=None):
         if poll_interval_seconds <= 0 or max_concurrent_dispatches <= 0:
             raise ValueError("poll interval and concurrency must be positive")
         self.tasks_dir = Path(tasks_dir).expanduser().resolve()
         self.store = TaskStore(self.tasks_dir)
+        self.can_prepare = can_prepare
         self.can_handle, self.execute, self.deliver = can_handle, execute, deliver
         self.shutdown_timeout_seconds = shutdown_timeout_seconds
         self.poll_interval_seconds, self.max_concurrent_dispatches = poll_interval_seconds, max_concurrent_dispatches
@@ -702,7 +714,11 @@ class AsyncTaskScheduler:
         self._wake_event.set()
 
     def channel_tasks(self, channel):
-        return {t for t, (r, _) in self._inflight_records.items() if r.delivery_channel == channel and not t.done()}
+        return {
+            task for task, (record, run) in self._inflight_records.items()
+            if record.delivery_channel == channel and not task.done()
+            and not (self.can_prepare is not None and record.task_type == TASK_TYPE_AGENT and run["phase"] == "prepare")
+        }
 
     def status_snapshot(self):
         records = list_task_records(self.tasks_dir)
@@ -758,6 +774,10 @@ class AsyncTaskScheduler:
                 except asyncio.TimeoutError:
                     pass
 
+    def _can_claim(self, payload, *, prepared=False):
+        check = self.can_handle if prepared or self.can_prepare is None else self.can_prepare
+        return check(_record(self.tasks_dir, dict(payload, status="active")))
+
     async def tick(self, *, wait_for_dispatches=True):
         now = self._now()
         for run_id in list(self._orphaned_runs):
@@ -766,14 +786,14 @@ class AsyncTaskScheduler:
         self.store.materialize(now)
         started = []
         while len(self._inflight) < self.max_concurrent_dispatches:
-            run = self.store.claim(now, lambda payload: self.can_handle(_record(self.tasks_dir, dict(payload, status="active"))))
+            run = self.store.claim(now, self._can_claim, can_deliver=lambda payload: self._can_claim(payload, prepared=True))
             if run is None:
                 break
             payload = dict(run["snapshot"], status="active", next_due=run["due_at"], scheduled_at=run["due_at"])
             record = _record(self.tasks_dir, payload)
             task = asyncio.create_task(self._run(run, record))
             self._inflight.add(task)
-            self._inflight_records[task] = (record, run["id"])
+            self._inflight_records[task] = (record, run)
             task.add_done_callback(self._done)
             started.append(task)
         if wait_for_dispatches and started:
@@ -784,10 +804,11 @@ class AsyncTaskScheduler:
         self._inflight.discard(task)
         entry = self._inflight_records.pop(task, None)
         if entry and (task.cancelled() or task.exception()):
-            self._orphaned_runs.add(entry[1])
+            run_id = entry[1]["id"]
+            self._orphaned_runs.add(run_id)
             try:
-                self.store.recover(self._now(), entry[1])
-                self._orphaned_runs.discard(entry[1])
+                self.store.recover(self._now(), run_id)
+                self._orphaned_runs.discard(run_id)
             except Exception:
                 self.logger.exception("Task recovery deferred until storage is available")
         self.wake()
@@ -805,10 +826,22 @@ class AsyncTaskScheduler:
                 )):
                     if not run.get("result"):
                         result = await self.execute(record)
+                        if isinstance(result, dict) and result.get("output") == "silent" and not (
+                            result.get("content") or result.get("attachments")
+                        ) and record.task_type == TASK_TYPE_AGENT:
+                            finished = stamp(self._now())
+                            run.update(status="succeeded", phase="completed", error=None, result=result,
+                                       finished_at=finished, attempt_finished_at=finished)
+                            self.store.save_run(run)
+                            return
                         if not isinstance(result, dict) or not (result.get("content") or result.get("attachments")):
                             raise ValueError("Scheduled task produced no final result")
                         run.update(status="result_ready", phase="deliver", result=result)
                         self.store.save_run(run)
+                    if not self.can_handle(record):
+                        run.update(status="waiting_channel", phase="deliver", attempt_finished_at=stamp(self._now()))
+                        self.store.save_run(run)
+                        return
                     run.update(status="delivering", phase="deliver")
                     self.store.save_run(run)
                     with strict_task_delivery():

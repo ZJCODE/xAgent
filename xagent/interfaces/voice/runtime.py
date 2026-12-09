@@ -505,7 +505,6 @@ class VoiceRuntime:
             steer_task: asyncio.Task[None] | None = None
             if self._duplex_capture_enabled:
                 steer_task = asyncio.create_task(self._steer_during_think(transcript, steer_event))
-            still_working = asyncio.create_task(self._still_working_guard(timing))
             interrupted = {"value": False}
             adopted_events = await self._preemptive.adopt_events(transcript)
             if adopted_events is None:
@@ -536,8 +535,6 @@ class VoiceRuntime:
                 self._active_steer_event = None
                 if steer_task is not None:
                     await asyncio.gather(steer_task, return_exceptions=True)
-                still_working.cancel()
-                await asyncio.gather(still_working, return_exceptions=True)
                 metrics.turn_end_at = time.monotonic()
                 metrics.first_text_at = timing.first_text_at
                 metrics.first_audio_at = timing.first_audio_at
@@ -831,7 +828,10 @@ class VoiceRuntime:
                 playback_stop_event.set()
                 if not failed and playback_task is not None:
                     await asyncio.gather(playback_task, return_exceptions=True)
-                await self._release_microphone_after_playback()
+                if playback_task is not None:
+                    await self._release_microphone_after_playback()
+                else:
+                    self.pause_event.clear()
                 await self._execute_floor_commands(
                     self._floor.handle(FloorEvent(FloorEventKind.PLAYBACK_STOPPED))
                 )
@@ -1094,7 +1094,6 @@ class VoiceRuntime:
             except Exception:
                 pass
 
-        self.output("Agent: ", end="")
         started = False
         message_delta_seen: set[str] = set()
         sanitizer = StreamingTTSSanitizer()
@@ -1135,6 +1134,8 @@ class VoiceRuntime:
                     raw_reply_parts.append(delta)
                     if reply_buffer is not None:
                         reply_buffer.append(delta)
+                    if not started:
+                        self.output("Agent: ", end="")
                     self.output(delta, end="")
                     started = True
                     for spoken in sanitizer.feed(delta):
@@ -1145,6 +1146,8 @@ class VoiceRuntime:
                         raw_reply_parts.append(content)
                         if reply_buffer is not None:
                             reply_buffer.append(content)
+                        if not started:
+                            self.output("Agent: ", end="")
                         self.output(content, end="")
                         started = True
                         for spoken in sanitizer.feed(content):
@@ -1176,10 +1179,13 @@ class VoiceRuntime:
             text = task.content.strip()
         elif task.task_type == "agent":
             user_id = task.delivery_user_id or self.options.user_id
-            text, _ = await run_scheduled_turn(
+            result = await run_scheduled_turn(
                 self.agent, task, task_delivery_context(task, "voice", user_id),
                 user_id=user_id or AgentConfig.DEFAULT_USER_ID, channel_instructions=VOICE_CHANNEL_INSTRUCTIONS,
             )
+            if result.get("output") == "silent":
+                return result
+            text = result["content"]
         else:
             raise ValueError(f"unsupported scheduled voice task type: {task.task_type}")
         if not text:
@@ -1259,15 +1265,6 @@ class VoiceRuntime:
     def _play_notice_audio(self, chunks: Iterable[bytes]) -> None:
         stop = threading.Event()
         self.player.play_chunks(iter(chunks), stop_event=stop)
-
-    async def _still_working_guard(self, timing: _TurnTiming) -> None:
-        try:
-            await asyncio.sleep(25.0)
-            while timing.first_text_at is None and not self.stop_event.is_set():
-                await self._speak_notice("still_working")
-                await asyncio.sleep(25.0)
-        except asyncio.CancelledError:
-            return
 
 
 async def _single_text_stream(text: str) -> AsyncIterator[str]:

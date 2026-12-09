@@ -205,7 +205,7 @@ class RuntimeHost:
                 except Exception as exc:
                     self._channel_failed(channel, exc)
             self.scheduler = AsyncTaskScheduler(
-                self.runner.tasks_dir, can_handle=self._can_handle_task,
+                self.runner.tasks_dir, can_handle=self._can_handle_task, can_prepare=self._can_prepare_task,
                 execute=self._execute_task, deliver=self._deliver_task,
                 shutdown_timeout_seconds=10.0,
             )
@@ -641,7 +641,19 @@ class RuntimeHost:
             return self.api.tasks.can_handle(task)
         return bool(check(task)) if callable(check) else False
 
+    def _can_prepare_task(self, task):
+        if task.task_type == "agent" and task.delivery_channel in {"weixin", "voice"}:
+            return self.api is not None
+        return self._can_handle_task(task)
+
     async def _execute_task(self, task):
+        if task.task_type == "agent" and task.delivery_channel in {"weixin", "voice"}:
+            # Preparation belongs to the persistent agent, even with no live transport.
+            options = {}
+            if task.delivery_channel == "voice":
+                from ...interfaces.voice.speech_text import VOICE_CHANNEL_INSTRUCTIONS
+                options["channel_instructions"] = VOICE_CHANNEL_INSTRUCTIONS
+            return await self.api.tasks.execute(task, **options)
         adapter = self._task_adapter(task)
         if adapter is None:
             raise RuntimeError("Task channel is unavailable")
@@ -655,7 +667,14 @@ class RuntimeHost:
             raise RuntimeError("Task channel is unavailable")
         if adapter is self.api:
             return await self.api.tasks.deliver(task, result, run_id)
-        return await adapter.deliver_scheduled_task(task, result, run_id)
+        receipt = await adapter.deliver_scheduled_task(task, result, run_id)
+        if task.task_type == "agent" and receipt.get("accepted"):
+            from .task_receipts import DeliveryUncertainError
+            try:
+                await self.api.tasks.store_delivery(task, result, run_id, channel=task.delivery_channel)
+            except Exception as exc:
+                raise DeliveryUncertainError("Channel accepted the result but history could not be saved") from exc
+        return receipt
 
     async def _deliver_subconscious(self, delivery):
         channel = delivery.recipient.channel

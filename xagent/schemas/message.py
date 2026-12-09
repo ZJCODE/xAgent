@@ -4,6 +4,7 @@ from typing import Any, Dict, List, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from .attachment import ATTACHMENT_METADATA_KEY, attachment_manifest_markdown
 from ..utils.image_utils import (
     MAX_IMAGES_PER_MESSAGE,
     classify_source,
@@ -143,13 +144,20 @@ class Message(BaseModel):
             metadata=event_metadata,
         )
 
+    def experience_content(self) -> str:
+        """Include the file manifest in internal history for an attachment-only reply."""
+        if self.content.strip() or self.role != RoleType.ASSISTANT or self.type != MessageType.MESSAGE:
+            return self.content
+        attachments = self.metadata.get(ATTACHMENT_METADATA_KEY)
+        return attachment_manifest_markdown(attachments) if isinstance(attachments, list) else self.content
+
     def to_experience_record(self) -> dict:
         return {
             "role": self.role.value,
             "type": self.type.value,
             "sender_id": self.sender_id,
             "recipient_id": self.recipient_id,
-            "content": self.content,
+            "content": self.experience_content(),
             "timestamp": self.timestamp,
             "channel": self.channel,
             "room_name": self.room_name,

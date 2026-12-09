@@ -248,12 +248,8 @@ class AgentHTTPServerLimitTests(unittest.IsolatedAsyncioTestCase):
                                 self.assertEqual(calls[-1], ("r", expected_id))
                                 self.assertEqual(reply["event_id"], expected_id)
                                 self.assertEqual(reply["request_id"], "r")
-                                if app is public:
-                                    self.assertEqual(reply["reply"], "reply")
-                                    self.assertEqual(reply["attachments"][0]["path"], "a.txt")
-                                else:
-                                    self.assertEqual(reply["reply"], "later")
-                                    self.assertNotIn("attachments", reply)
+                                self.assertEqual(reply["reply"], "reply")
+                                self.assertEqual(reply["attachments"][0]["path"], "a.txt")
 
     async def test_observe_endpoint_returns_ingestion_result(self):
         agent = ObservingAgent()

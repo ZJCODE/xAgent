@@ -375,29 +375,25 @@ class AgentCLI:
                 if event_type == "message_start":
                     if line_open:
                         print()
-                    print("🤖 Agent: ", end="", flush=True)
-                    line_open = True
+                    line_open = False
                     line_has_streamed_text = False
                     continue
                 if event_type == "message_delta":
+                    delta = self._format_cli_output(event.get("delta", ""))
+                    if not delta:
+                        continue
                     if not line_open:
                         print("🤖 Agent: ", end="", flush=True)
                         line_open = True
                         line_has_streamed_text = False
-                    delta = self._format_cli_output(event.get("delta", ""))
-                    if delta:
-                        print(delta, end="", flush=True)
-                        line_has_streamed_text = True
+                    print(delta, end="", flush=True)
+                    line_has_streamed_text = True
                     continue
                 if event_type == "message_done":
                     attachments_text = self._format_cli_event_attachments(event.get("attachments"))
-                    if not line_open:
-                        print("🤖 Agent: ", end="", flush=True)
-                        line_open = True
-                    if not line_has_streamed_text:
-                        content = event.get("content", "")
-                        if content:
-                            print(self._format_cli_output(content), end="", flush=True)
+                    content = self._format_cli_output(event.get("content", ""))
+                    if content and not line_has_streamed_text:
+                        print(f"🤖 Agent: {content}")
                     if line_open:
                         print()
                         line_open = False
@@ -425,18 +421,18 @@ class AgentCLI:
         if event_type == "message_start":
             if state["line_open"] and console is not None:
                 console.print()
-            if console is not None:
-                console.print("[magenta]xAgent[/magenta]: ", end="")
-            state["line_open"] = True
+            state["line_open"] = False
             state["line_has_streamed_text"] = False
             return
         if event_type == "message_delta":
+            delta = self._format_cli_output(event.get("delta", ""))
+            if not delta:
+                return
             if not state["line_open"] and console is not None:
                 console.print("[magenta]xAgent[/magenta]: ", end="")
                 state["line_open"] = True
                 state["line_has_streamed_text"] = False
-            delta = self._format_cli_output(event.get("delta", ""))
-            if delta and console is not None:
+            if console is not None:
                 console.print(delta, end="", markup=False, highlight=False, soft_wrap=True)
                 state["line_has_streamed_text"] = True
             return
@@ -448,8 +444,6 @@ class AgentCLI:
                     console.print()
             elif content:
                 ui.print_panel(content, title="xAgent", border_style="green")
-            else:
-                ui.print_panel("", title="xAgent", border_style="green")
             if attachments_text:
                 ui.print_panel(attachments_text, title="Attachments")
             state["line_open"] = False

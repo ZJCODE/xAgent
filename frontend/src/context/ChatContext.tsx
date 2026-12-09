@@ -367,6 +367,7 @@ export function ChatProvider({ children, activeAgent = "default" }: { children: 
       const remoteToLocalMessageId = new Map<string, string>();
       let claimedPlaceholder = false;
       let steeredStream = false;
+      let silent = false;
       let activeToolCalls = 0;
       const followup = Boolean(options?.followup);
       const followupUserId = options?.userMessageId;
@@ -424,7 +425,7 @@ export function ChatProvider({ children, activeAgent = "default" }: { children: 
             progress: followup ? panel.progress : undefined,
             messages: messages.flatMap((message) => {
               if (!localMessageIds.has(message.id) || !message.pending) return [message];
-              if ((aborted || steeredStream) && !message.content) return [];
+              if ((aborted || steeredStream || silent) && !message.content && !message.attachments?.length) return [];
               return [{
                 ...message,
                 pending: false,
@@ -567,6 +568,7 @@ export function ChatProvider({ children, activeAgent = "default" }: { children: 
 
         if (parsed.type === "done") {
           if (parsed.steered && !followup) return;
+          silent = parsed.output === "silent";
           finish();
         }
       });

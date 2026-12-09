@@ -39,7 +39,7 @@ class TaskDispatchService:
         # the default home surface, so it adopts them instead of leaving them undeliverable.
         return task.delivery_channel in (CHANNEL_API, "", "local")
 
-    async def execute(self, task) -> dict[str, Any]:
+    async def execute(self, task, **turn_options) -> dict[str, Any]:
         if task.task_type == "message":
             content = task.content.strip()
             if not content:
@@ -54,21 +54,19 @@ class TaskDispatchService:
         await self.chat.acquire_slot()
         try:
             deadline = time.monotonic() + self.chat.turn_timeout_seconds
-            content, raw = await run_scheduled_turn(
-                self.agent, task, context, channel=channel,
+            result = await run_scheduled_turn(
+                self.agent, task, context, channel=channel, **turn_options,
                 wrap_events=lambda events: self.chat._iterate_before_deadline(events, deadline),
             )
         finally:
             self.chat.release_slot()
-        attachments = dedupe_attachments(raw)
-        if not content and not attachments:
-            raise ValueError("scheduled task produced no final result")
-        return {"content": content, "attachments": attachments}
+        result["attachments"] = dedupe_attachments(result["attachments"])
+        return result
 
-    async def deliver(self, task, result: dict[str, Any], run_id: str) -> dict[str, Any]:
+    async def store_delivery(self, task, result: dict[str, Any], run_id: str, *, channel: str):
         user_id = task.delivery_user_id or str(task.target.get("user_id") or "")
         if not user_id:
-            raise ValueError("scheduled API task is missing user_id")
+            raise ValueError("scheduled delivery is missing user_id")
         metadata = {
             "scheduled_run_id": run_id,
             "scheduled_task": {
@@ -89,7 +87,7 @@ class TaskDispatchService:
             if stored_message is None:
                 message = Message.create(content=str(result.get("content") or ""), role=RoleType.ASSISTANT,
                                          sender_id=getattr(self.agent, "_assistant_sender_id", "agent"))
-                message.channel = CHANNEL_API
+                message.channel = channel
                 message.recipient_id = user_id
                 message.metadata.update(metadata)
                 if result.get("attachments"):
@@ -104,11 +102,15 @@ class TaskDispatchService:
                     getattr(self.agent, "_assistant_sender_id", "agent"),
                     metadata=metadata,
                     attachments=result.get("attachments") or [],
-                    channel=CHANNEL_API,
+                    channel=channel,
                     recipient_id=user_id,
                 )
         if stored_message is None:
-            raise ValueError("scheduled API delivery requires durable message storage")
+            raise ValueError("scheduled delivery requires durable message storage")
+        return stored_message
+
+    async def deliver(self, task, result: dict[str, Any], run_id: str) -> dict[str, Any]:
+        stored_message = await self.store_delivery(task, result, run_id, channel=CHANNEL_API)
         await self.delivery.broadcast_scheduled_message(
             task,
             str(result.get("content") or ""),

@@ -358,7 +358,7 @@ class WorkingContextCompactor:
 
     @staticmethod
     def _is_summarizable(message: Message) -> bool:
-        if not str(message.content or "").strip():
+        if not message.experience_content().strip():
             return False
         if message.type == MessageType.MESSAGE:
             return message.role in (RoleType.USER, RoleType.ASSISTANT)

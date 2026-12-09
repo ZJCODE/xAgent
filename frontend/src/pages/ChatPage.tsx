@@ -70,6 +70,8 @@ function ChatMessageView({
     return trBackend(message.meta);
   }, [message.meta, t, trBackend]);
 
+  if (message.pending && showProgress && !message.content && !images.length && !files.length) return null;
+
   return (
     <div className={classNames("chat-message-group", isUser && "from-user")}>
       {!isUser && showSpeakerHeader ? (

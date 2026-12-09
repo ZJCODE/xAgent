@@ -964,6 +964,20 @@ class VoiceRuntimeTests(unittest.TestCase):
             self.assertTrue(runtime._duplex_capture_enabled)
         asyncio.run(run())
 
+    def test_silent_turn_releases_microphone_without_playback_or_notice(self):
+        class QuietAgent:
+            async def chat_events(self, **kwargs):
+                yield {"type": "done", "output": "silent"}
+
+        runtime = self.make_runtime(agent=QuietAgent(), recognizer=FakeRecognizer([VoiceUtterance("好的", "zh")]))
+        runtime._speak_notice = AsyncMock()
+        asyncio.run(runtime.run_forever())
+        self.assertFalse(runtime.pause_event.is_set())
+        self.assertEqual(runtime._floor.state, FloorState.IDLE)
+        self.assertEqual(runtime.synthesizer.calls, [])
+        self.assertEqual(runtime.player.played, [])
+        runtime._speak_notice.assert_not_awaited()
+
     def test_routes_endpoint_to_agent_and_streamed_tts(self):
         agent = FakeAgent()
         synth = FakeSynthesizer()

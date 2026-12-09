@@ -317,7 +317,7 @@ class TaskStore:
             run["finished_at"] = stamp(now)
         c.execute("INSERT OR IGNORE INTO runs VALUES(?,?,?,?,?,?)", (run_id, payload["id"], stamp(due), status, "prepare", encode(run)))
 
-    def claim(self, now, can_handle=lambda payload: True):
+    def claim(self, now, can_handle=lambda payload: True, *, can_deliver=None):
         with self.transaction() as c:
             rows = c.execute("SELECT r.* FROM runs r JOIN tasks t ON t.id=r.task_id WHERE t.status='active' AND r.status IN ('pending','result_ready','retry_wait','waiting_channel') ORDER BY r.due_at").fetchall()
             for row in rows:
@@ -331,7 +331,8 @@ class TaskStore:
                     self.put_run(c, run)
                     self._finish_task(c, run)
                     continue
-                if not can_handle(run["snapshot"]):
+                check = can_deliver if run.get("result") and can_deliver else can_handle
+                if not check(run["snapshot"]):
                     if run["status"] != "waiting_channel":
                         run.update(status="waiting_channel", retry_at=None, error="Delivery channel is unavailable")
                         self.put_run(c, run)

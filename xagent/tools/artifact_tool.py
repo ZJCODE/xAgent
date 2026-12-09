@@ -68,7 +68,7 @@ def artifact_attachment_description(tool_name: str, result: dict) -> str:
     artifact = result.get("artifact") or {}
     path = str(artifact.get("path") or "").strip()
     caption = str(artifact.get("caption") or "").strip()
-    description = f"[Artifact attached by tool `{tool_name}` and displayed to user."
+    description = f"[Artifact attached by tool `{tool_name}` for delivery to the current recipient."
     if path:
         description += f" Saved path: {path}."
     if caption:

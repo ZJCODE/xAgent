@@ -758,8 +758,11 @@ class WeixinAdapter:
             channel="weixin", user_id=user_id, target=task.target,
             metadata={**(parent.metadata if parent else {}), "source": "scheduled_task", "task_id": task.task_id},
         )
-        content, raw = await run_scheduled_turn(self.agent, task, context)
-        attachments = self._outbound_attachments_from_event({"attachments": raw})
+        result = await run_scheduled_turn(self.agent, task, context)
+        if result.get("output") == "silent":
+            return result
+        content = result["content"]
+        attachments = self._outbound_attachments_from_event(result)
         if not content and not attachments:
             raise ValueError("scheduled Weixin task produced no final result")
         return {"content": content, "attachments": [
@@ -774,11 +777,7 @@ class WeixinAdapter:
         if not context_token:
             raise ValueError(f"scheduled Weixin task cannot send to {user_id}: no cached context_token")
         content = str(prepared.get("content") or "")
-        attachments = [
-            _WeixinOutboundAttachment(kind=item["kind"], path=Path(item["path"]),
-                                      caption=str(item.get("caption") or ""), blob_url=str(item.get("blob_url") or ""))
-            for item in prepared.get("attachments", [])
-        ]
+        attachments = self._outbound_attachments_from_event(prepared)
         if not content and not attachments:
             raise ValueError("scheduled Weixin task produced no content")
         await self._send_text_and_attachments(

@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 import httpx
 from fastapi import FastAPI
@@ -14,6 +15,8 @@ from xagent.integrations.api.chat_service import ChatService
 from xagent.integrations.api.config import ChatLimits
 from xagent.integrations.api.task_dispatch import TaskDispatchService
 from xagent.integrations.weixin.adapter import WeixinAdapter
+from xagent.interfaces.web.proxy import register_api_proxy
+from xagent.tools.artifact_tool import create_attach_artifact_tool
 
 
 class ArtifactContinuationDeliveryTests(unittest.IsolatedAsyncioTestCase):
@@ -70,6 +73,33 @@ class ArtifactContinuationDeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.json(), duplicate.json())
         self.assertEqual(response.json()["reply"], "Both reports are ready.")
         self.assertEqual([attachment["path"] for attachment in response.json()["attachments"]], ["first.txt", "second.txt"])
+
+    async def test_http_and_local_web_replay_silence_and_attachment_only(self):
+        finish = (chat_test.ReplyType.TOOL_CALL, [chat_test.FakeToolCall(name="finish_without_reply", arguments="{}")])
+        send_file = (chat_test.ReplyType.TOOL_CALL, [chat_test.FakeToolCall(name="attach_artifact", arguments='{"path":"first.txt"}')])
+        model = chat_test.SnapshotModelClient([finish, send_file, finish])
+        storage = chat_test.InMemoryMessageStorage()
+        agent = chat_test.AgentChatFlowTests()._vision_agent(
+            self.root, storage, model, [create_attach_artifact_tool(workspace_dir=str(self.root))]
+        )
+        api, web = FastAPI(), FastAPI()
+        ApiChannelAdapter(agent, contacts_file=self.root / "contacts.json", tasks_dir=self.root / "tasks").register_routes(api)
+        register_api_proxy(web, resolve_api_url=lambda: "", resolve_runtime_root=lambda: self.root)
+        with patch("xagent.interfaces.cli.agent_runtime.ensure_runtime", new=AsyncMock(return_value=agent)):
+            for outcome in ("silent", "reply"):
+                responses = []
+                for app in (api, web):
+                    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                        response = await client.post("/chat", json={"user_message": outcome, "user_id": "alice", "event_id": outcome})
+                    self.assertEqual(response.status_code, 200)
+                    responses.append(response.json())
+                self.assertEqual(responses[0], responses[1])
+                self.assertEqual(responses[0]["output"], outcome)
+                self.assertEqual(responses[0]["reply"], "")
+                paths = [a["path"] for a in responses[0].get("attachments", [])]
+                self.assertEqual(paths, ["first.txt"] if outcome == "reply" else [])
+        self.assertEqual(len(model.calls), 3)
+        self.assertEqual([m.content for m in storage.messages], ["silent", "reply", ""])
 
 
 if __name__ == "__main__":

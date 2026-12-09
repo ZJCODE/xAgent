@@ -41,6 +41,29 @@ class PublicHTTPException(HTTPException):
         )
 
 
+async def collect_chat_response(event_stream) -> dict[str, Any]:
+    """Build the same synchronous response for the API and local web proxy."""
+    payload: dict[str, Any] = {"reply": ""}
+    async with aclosing(event_stream) as events:
+        async for event in events:
+            payload.update(turn_identifiers(event))
+            event_type = event.get("type")
+            if event_type == "error":
+                raise PublicHTTPException(event)
+            if event_type == "done" and event.get("output"):
+                payload["output"] = event["output"]
+            elif event_type == "steered":
+                payload["steered"] = True
+            elif event_type == "message_done" and event.get("phase", "final") == "final":
+                payload["reply"] = str(event.get("content") or "") or payload["reply"]
+                attachments = event.get("attachments")
+                if isinstance(attachments, list) and attachments:
+                    payload["attachments"] = dedupe_attachments([
+                        *payload.get("attachments", []), *attachments,
+                    ])
+    return payload
+
+
 class ChatService:
     """Owns chat concurrency limits and agent turn execution."""
 
@@ -73,22 +96,7 @@ class ChatService:
 
     async def run_chat_response(self, input_data: ChatInput, *, client: str = CLIENT_HTTP) -> dict:
         """Return the durable turn identifiers alongside a synchronous reply."""
-        payload = {"reply": ""}
-        async with aclosing(self.chat_event_stream(input_data, client=client)) as events:
-            async for event in events:
-                payload.update(turn_identifiers(event))
-                if event.get("type") == "error":
-                    raise PublicHTTPException(event)
-                if event.get("type") == "steered":
-                    payload["steered"] = True
-                if event.get("type") == "message_done" and event.get("phase") == "final":
-                    payload["reply"] = str(event.get("content") or "") or payload["reply"]
-                    attachments = event.get("attachments")
-                    if isinstance(attachments, list) and attachments:
-                        payload["attachments"] = dedupe_attachments([
-                            *payload.get("attachments", []), *attachments,
-                        ])
-        return payload
+        return await collect_chat_response(self.chat_event_stream(input_data, client=client))
 
     def abort_turn(self, turn_id: str | None = None) -> dict[str, bool]:
         """Ask the in-flight agent turn to stop at the next iteration boundary."""

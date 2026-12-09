@@ -1560,7 +1560,7 @@ class AgentChatFlowTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(attachment["path"].startswith("assets/inbound/local/images/"))
             self.assertTrue((workspace_dir / attachment["path"]).is_file())
 
-    async def test_chat_events_streams_preface_then_tool_then_final_reply(self):
+    async def test_chat_events_streams_only_committed_output_after_tools(self):
         storage = InMemoryMessageStorage()
         memory_handler = FakeMemoryHandler()
         model_client = CapturingStreamingModelClient([
@@ -1599,37 +1599,17 @@ class AgentChatFlowTests(unittest.IsolatedAsyncioTestCase):
             )
         ]
 
-        self.assertEqual(
-            [event["type"] for event in events],
-            [
-                "accepted",
-                "message_start",
-                "message_delta",
-                "message_done",
-                "tool_call",
-                "tool_result",
-                "message_start",
-                "message_delta",
-                "message_done",
-                "done",
-            ],
-        )
-        self.assertEqual(events[3]["phase"], "preface")
-        self.assertEqual(events[3]["content"], "I will check.")
-        self.assertEqual(events[4]["name"], "lookup")
-        self.assertEqual(events[8]["phase"], "final")
-        self.assertEqual(events[8]["content"], "We are in /tmp.")
-        self.assertEqual([message.role for message in storage.messages], [
-            RoleType.USER,
-            RoleType.ASSISTANT,
-            RoleType.ASSISTANT,
+        self.assertEqual([e["type"] for e in events], [
+            "accepted", "tool_call", "tool_result", "message_start", "message_delta", "message_done", "done",
         ])
-        self.assertEqual(storage.messages[1].metadata["turn_phase"], "preface")
-        self.assertEqual(storage.messages[2].metadata["turn_phase"], "final")
-        self.assertEqual(memory_handler.experience_messages, [storage.messages[0], storage.messages[2]])
+        self.assertEqual(events[-2]["content"], "We are in /tmp.")
+        self.assertEqual(events[-1]["output"], "reply")
+        self.assertNotIn("I will check.", repr(events))
+        self.assertEqual([m.role for m in storage.messages], [RoleType.USER, RoleType.ASSISTANT])
+        self.assertEqual(memory_handler.experience_messages, storage.messages)
         self.assertEqual(model_client.stream_calls, [True, True])
 
-    async def test_chat_events_emits_delta_before_model_turn_finishes(self):
+    async def test_chat_events_waits_for_commit_before_releasing_deltas(self):
         storage = InMemoryMessageStorage()
         release_event = asyncio.Event()
         model_client = PausingStreamingModelClient(release_event)
@@ -1650,24 +1630,16 @@ class AgentChatFlowTests(unittest.IsolatedAsyncioTestCase):
         accepted = await asyncio.wait_for(events.__anext__(), timeout=0.2)
         self.assertEqual(accepted["type"], "accepted")
         self.assertTrue(accepted["turn_id"])
-        first_event = await asyncio.wait_for(events.__anext__(), timeout=0.2)
-        second_event = await asyncio.wait_for(events.__anext__(), timeout=0.2)
-
-        self.assertEqual(first_event["type"], "message_start")
-        self.assertEqual(second_event["type"], "message_delta")
-        self.assertEqual(second_event["delta"], "Hel")
-        self.assertFalse(release_event.is_set())
-
+        pending = asyncio.create_task(anext(events))
+        while not model_client.calls:
+            await asyncio.sleep(0)
+        self.assertFalse(pending.done())
         release_event.set()
-        remaining_events = [event async for event in events]
-
-        self.assertEqual(remaining_events[0]["type"], "message_delta")
-        self.assertEqual(remaining_events[0]["delta"], "lo")
-        self.assertEqual(remaining_events[1]["type"], "message_done")
-        self.assertEqual(remaining_events[1]["phase"], "final")
-        self.assertEqual(remaining_events[1]["content"], "Hello")
-        self.assertEqual(remaining_events[2]["type"], "done")
-        self.assertEqual(remaining_events[2]["turn_id"], accepted["turn_id"])
+        self.assertEqual((await pending)["type"], "message_start")
+        remaining = [event async for event in events]
+        self.assertEqual([e["delta"] for e in remaining if e["type"] == "message_delta"], ["Hel", "lo"])
+        self.assertEqual(remaining[-2]["content"], "Hello")
+        self.assertEqual(remaining[-1]["output"], "reply")
         self.assertEqual(model_client.stream_calls, [True])
 
     async def test_chat_stream_true_returns_live_text_generator(self):
@@ -1731,11 +1703,99 @@ class AgentChatFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             [(event["type"], event.get("phase"), event.get("content")) for event in events if event["type"] == "message_done"],
             [
-                ("message_done", "preface", "I will check."),
                 ("message_done", "final", "We are in /tmp."),
             ],
         )
         self.assertEqual(model_client.stream_calls, [False, False])
+
+    async def test_finish_without_reply_after_work_commits_no_message_and_replays(self):
+        finish = ModelStreamEvent(type="tool_calls", tool_calls=[
+            ChatToolCall("finish", "finish_without_reply", "{}"),
+        ])
+        for stream in (True, False):
+            with self.subTest(stream=stream):
+                model = CapturingStreamingModelClient([
+                    [ModelStreamEvent(type="delta", delta="Checking..."),
+                     ModelStreamEvent(type="tool_calls", tool_calls=[ChatToolCall("work", "lookup", "{}")])],
+                    [ModelStreamEvent(type="delta", delta="Private draft"), finish],
+                ])
+                storage = InMemoryMessageStorage()
+                agent = self._build_agent(storage, model)
+                options = dict(user_message="Only tell me when it changes.", channel="api",
+                               user_id="alice", event_id="check", stream=stream)
+                events = [e async for e in agent.chat_events(**options)]
+                self.assertEqual([e["type"] for e in events], ["accepted", "tool_call", "tool_result", "done"])
+                self.assertEqual(events[-1]["output"], "silent")
+                self.assertEqual([m.role for m in storage.messages], [RoleType.USER])
+                self.assertEqual(agent.memory_handler.experience_messages, storage.messages)
+                self.assertEqual([e async for e in agent.chat_events(**options)], [events[-1]])
+                self.assertEqual(len(agent.tool_executor.seen_input_messages), 1)
+                self.assertEqual(len(model.calls), 2)
+                self.assertEqual((await agent.turn_store.list_records())[0]["state"], "completed")
+
+    async def test_only_attachment_then_finish_without_reply(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            workspace = Path(tmpdir)
+            (workspace / "report.txt").write_text("result")
+            storage = InMemoryMessageStorage()
+            model = SnapshotModelClient([
+                (ReplyType.TOOL_CALL, [FakeToolCall(name="attach_artifact", arguments='{"path":"report.txt"}')]),
+                (ReplyType.TOOL_CALL, [FakeToolCall(name="finish_without_reply", arguments="{}")]),
+            ])
+            agent = self._vision_agent(workspace, storage, model, [create_attach_artifact_tool(workspace_dir=tmpdir)])
+            opts = dict(user_message="Send just the file", user_id="alice", channel="weixin", event_id="report")
+            events = [e async for e in agent.chat_events(**opts)]
+            messages = [e for e in events if e["type"] == "message_done"]
+            self.assertEqual([m["content"] for m in messages], [""])
+            self.assertEqual([a["path"] for a in messages[0]["attachments"]], ["report.txt"])
+            self.assertEqual(events[-1]["output"], "reply")
+            replay = [e async for e in agent.chat_events(**opts)]
+            self.assertEqual(replay, [*messages, events[-1]])
+            self.assertEqual(len(storage.messages), 2)
+            self.assertEqual(len(model.calls), 2)
+
+    async def test_mixed_finish_call_cannot_execute_sibling_tool(self):
+        model = CapturingStreamingModelClient([[ModelStreamEvent(type="tool_calls", tool_calls=[
+            ChatToolCall("work", "lookup", "{}"), ChatToolCall("end", "finish_without_reply", "{}"),
+        ])]])
+        agent = self._build_agent(InMemoryMessageStorage(), model)
+        events = [e async for e in agent.chat_events("Check", user_id="alice")]
+        self.assertEqual([e["type"] for e in events], ["accepted", "error", "done"])
+        self.assertNotIn("output", events[-1])
+        self.assertEqual(len(agent.tool_executor.seen_input_messages), 0)
+
+    async def test_accepted_followup_preempts_silence_at_last_iteration(self):
+        waiting, release = asyncio.Event(), asyncio.Event()
+        calls = []
+
+        async def decide(messages, tool_specs, **options):
+            calls.append(copy.deepcopy(messages))
+            if len(calls) == 1:
+                self.assertIn("finish_without_reply", [s["function"]["name"] for s in tool_specs])
+                waiting.set()
+                await release.wait()
+                yield ModelStreamEvent(type="tool_calls", tool_calls=[ChatToolCall("end", "finish_without_reply", "{}")])
+            else:
+                yield ModelStreamEvent(type="text", delta="The count is 7.")
+
+        storage = InMemoryMessageStorage()
+        agent = self._build_agent(storage, SimpleNamespace(model_turn_events=decide))
+        async def send(text):
+            return [e async for e in agent.chat_events(text, user_id="alice", channel="api", max_agent_loops=1)]
+
+        first = asyncio.create_task(send("No need to report."))
+        await asyncio.wait_for(waiting.wait(), 1)
+        try:
+            followup = await asyncio.wait_for(send("Actually, tell me the count."), 1)
+        finally:
+            release.set()
+        events = await asyncio.wait_for(first, 1)
+        self.assertEqual(followup[0]["type"], "steered")
+        self.assertEqual(events[-1]["turn_id"], followup[0]["turn_id"])
+        self.assertIn("Actually, tell me the count.", repr(calls[1]))
+        self.assertEqual([e["content"] for e in events if e["type"] == "message_done"], ["The count is 7."])
+        self.assertEqual(events[-1]["output"], "reply")
+        self.assertEqual([m.role for m in storage.messages], [RoleType.USER, RoleType.USER, RoleType.ASSISTANT])
 
     async def test_chat_events_includes_tool_attachments_on_done_event(self):
         storage = InMemoryMessageStorage()
@@ -1783,7 +1843,8 @@ class AgentChatFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(done_events[0]["attachments"], [attachment])
         self.assertEqual(done_events[1]["content"], "The processed image is ready.")
         self.assertNotIn("attachments", done_events[1])
-        self.assertEqual(storage.messages[-2].content, tool_result.description)
+        self.assertEqual(storage.messages[-2].content, "")
+        self.assertIn(attachment["path"], storage.messages[-2].to_experience_record()["content"])
         self.assertEqual(storage.messages[-2].metadata["attachments"], [attachment])
         self.assertEqual(storage.messages[-1].content, "The processed image is ready.")
         self.assertEqual(len(model_client.calls), 2)
@@ -2374,7 +2435,7 @@ class AgentChatFlowTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(storage.messages[-1].content, "Both reports are attached.")
             self.assertEqual([event["type"] for event in events].count("done"), 1)
 
-    async def test_chat_returns_description_after_generated_image_delivery(self):
+    async def test_generation_makes_image_available_without_automatically_delivering_it(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             workspace = Path(tmpdir).resolve()
             self._write_png(workspace / "assets" / "shot.png")
@@ -2399,7 +2460,8 @@ class AgentChatFlowTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(reply, "The image shows a desk.")
             self.assertEqual(len(model_client.calls), 2)
             self.assertIn("Image generated", model_client.calls[1][-1]["content"])
-            self.assertEqual(storage.messages[-2].metadata["attachments"][0]["path"], "assets/shot.png")
+            self.assertEqual(len(storage.messages), 2)
+            self.assertFalse(any(msg.metadata.get("attachments") for msg in storage.messages))
 
     async def test_chat_events_preserves_delivery_when_continuation_fails_or_exhausts(self):
         for continuation in ("error", "empty", "exhausted", "cancelled"):

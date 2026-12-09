@@ -72,6 +72,18 @@ class _FakeWeixinClient:
 
 
 class WeixinAdapterTests(unittest.TestCase):
+    def test_quiet_turn_never_sends_text_or_media(self):
+        async def run():
+            with tempfile.TemporaryDirectory() as root:
+                adapter, agent, client, _ = self._adapter(root)
+                async def quiet(**kwargs):
+                    yield {"type": "done", "output": "silent"}
+                agent.chat_events = quiet
+                await adapter._send_event_replies(user_id="alice", context_token="ctx", source_message_id="quiet")
+                self.assertEqual(client.sent_text, [])
+                self.assertEqual(client.sent_items, [])
+        asyncio.run(run())
+
     def test_timeout_uses_core_budget_and_closes_unfinished_event_source(self):
         async def run_case():
             with tempfile.TemporaryDirectory() as root:

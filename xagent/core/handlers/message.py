@@ -554,7 +554,7 @@ class MessageHandler:
             covers_through_cursor=covers_through_cursor,
         )
         return [
-            (msg, msg.content.strip() or "[Empty message]")
+            (msg, msg.experience_content().strip() or "[Empty message]")
             for msg in selected
         ], omitted_count
 

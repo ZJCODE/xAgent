@@ -629,7 +629,7 @@ function TaskRunHistory({ taskId, onUpdated }: { taskId: string; onUpdated: () =
       {runs.map((run) => (
         <div key={run.id} className="task-editor-notice">
           <Button type="button" variant="ghost" onClick={() => void inspect(run)}>
-            {formatRunAt(run.due_at)} · {run.status}
+            {formatRunAt(run.due_at)} · {run.result?.output === "silent" ? t("已完成，无需通知", "Completed without notification") : run.status}
           </Button>
           {run.error ? (
             <p className="m-0 mt-1">

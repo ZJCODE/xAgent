@@ -82,7 +82,7 @@ def _on_speaking_barge_in(floor: ConversationFloor, _event: FloorEvent) -> list[
     ]
 
 
-def _on_speaking_playback_stopped(floor: ConversationFloor, _event: FloorEvent) -> list[FloorCommand]:
+def _return_to_listening(floor: ConversationFloor, _event: FloorEvent) -> list[FloorCommand]:
     floor.state = FloorState.IDLE
     return [FloorCommand(FloorCommandKind.MIC_OPEN)]
 
@@ -92,5 +92,6 @@ _HANDLERS = {
     (FloorState.THINKING, FloorEventKind.STT_ENDPOINT): _on_thinking_stt_endpoint,
     (FloorState.THINKING, FloorEventKind.AGENT_FIRST_TEXT): _on_thinking_agent_first_text,
     (FloorState.SPEAKING, FloorEventKind.BARGE_IN_CONFIRMED): _on_speaking_barge_in,
-    (FloorState.SPEAKING, FloorEventKind.PLAYBACK_STOPPED): _on_speaking_playback_stopped,
+    (FloorState.THINKING, FloorEventKind.PLAYBACK_STOPPED): _return_to_listening,
+    (FloorState.SPEAKING, FloorEventKind.PLAYBACK_STOPPED): _return_to_listening,
 }

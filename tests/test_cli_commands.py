@@ -280,6 +280,7 @@ class CLICommandTests(unittest.TestCase):
         output = stdout.getvalue()
         self.assertIn(str(workspace / "assets" / "generated" / "images" / "result.png"), output)
         self.assertIn("Attachments:", output)
+        self.assertNotIn("🤖 Agent:", output)
         self.assertNotIn("/api/workspace/blob", output)
 
     def test_parser_supports_weixin_setup_command(self):

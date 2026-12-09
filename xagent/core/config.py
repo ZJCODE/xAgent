@@ -257,7 +257,7 @@ class AgentConfig:
     # ============================================================
     TURN_REPLY_PROMPT_TEMPLATE = (
         "Focus on what {current_user_id} just said within the actual conversation and audience. "
-        "Reply to the current situation in {current_user_id}'s language from this exchange."
+        "Reply to the current situation in {current_user_id}'s language from this exchange. When this exchange needs no further reply, use finish_without_reply."
     )
 
     IDENTITY_CONTEXT_TEMPLATE = (
@@ -320,7 +320,7 @@ class AgentConfig:
         "Current time: {current_time}\n"
         "\n"
         "This turn is a due scheduled task you set up earlier, not something {current_user_id} just said. "
-        "Carry out the task and return the message to deliver in the target's language.\n"
+        "Carry out the task. Honor the agreed notification conditions and audience; deliver any requested result or call finish_without_reply when no notification is due.\n"
         "</current_task>"
     )
 

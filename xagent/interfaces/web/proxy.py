@@ -13,7 +13,8 @@ import httpx
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from starlette.responses import JSONResponse, Response
 
-from ...integrations.api.input_normalization import chat_arguments, turn_arguments, turn_identifiers
+from ...integrations.api.chat_service import PublicHTTPException, collect_chat_response
+from ...integrations.api.input_normalization import chat_arguments, turn_arguments
 from ..cli.web_client import api_url_to_ws_url
 
 _HOP_BY_HOP_HEADERS = {
@@ -131,21 +132,9 @@ async def _local_http_request(request: Request, path: str, root: Path) -> Respon
         client = await ensure_runtime(root)
         if path == "/observe":
             return JSONResponse(await client.observe(**payload))
-        final = ""
-        identifiers = {}
-        steered = False
-        async for event in client.chat_events(**_chat_kwargs(payload)):
-            identifiers.update(turn_identifiers(event))
-            if event.get("type") == "steered":
-                steered = True
-            if event.get("type") == "error":
-                return JSONResponse(event, status_code=int(event.get("status_code") or 500))
-            if event.get("type") == "message_done":
-                final = str(event.get("content") or "")
-        body = {"reply": final, **identifiers}
-        if steered:
-            body["steered"] = True
-        return JSONResponse(body)
+        return JSONResponse(await collect_chat_response(client.chat_events(**_chat_kwargs(payload))))
+    except PublicHTTPException as exc:
+        return JSONResponse(exc.payload, status_code=exc.status_code)
     except httpx.HTTPStatusError as exc:
         return Response(exc.response.content, status_code=exc.response.status_code, media_type="application/json")
     except ValueError as exc:

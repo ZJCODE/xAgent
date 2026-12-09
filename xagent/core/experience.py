@@ -26,7 +26,7 @@ def is_routine_event(metadata: dict) -> bool:
 
 def is_memory_worthy(message: Message) -> bool:
     if message.type == MessageType.MESSAGE:
-        return bool(message.content.strip())
+        return bool(message.experience_content().strip())
     if message.type != MessageType.CONTEXT_EVENT:
         return False
 

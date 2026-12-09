@@ -18,7 +18,6 @@ from ...tools.artifact_tool import (
     is_artifact_attachment_result,
 )
 from ...tools.image_generation_tool import (
-    generated_image_attachments,
     generated_image_description,
     is_generated_image_result,
 )
@@ -250,7 +249,6 @@ class ToolExecutor:
                 preview = output = json.dumps(result, ensure_ascii=False) if isinstance(result, (dict, list)) else str(result)
                 if is_generated_image_result(result):
                     output = generated_image_description(name, result)
-                    display = ToolDisplayResult("", output, generated_image_attachments(result))
                 elif is_artifact_attachment_result(result):
                     output = artifact_attachment_description(name, result)
                     display = ToolDisplayResult("", output, artifact_attachments(result))

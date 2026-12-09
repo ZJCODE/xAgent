@@ -37,6 +37,7 @@ from .config import AgentConfig, ReplyType
 from .errors import (
     ERROR_EMPTY_RESPONSE,
     ERROR_INVALID_INPUT,
+    ERROR_MODEL_UNAVAILABLE,
     ERROR_TURN_EXHAUSTED,
     build_public_error,
     map_model_error,
@@ -76,6 +77,20 @@ from .working_context import (
 )
 
 logger = logging.getLogger(__name__)
+
+_FINISH_WITHOUT_REPLY = "finish_without_reply"
+_FINISH_SPEC = {
+    "type": "function",
+    "function": {
+        "name": _FINISH_WITHOUT_REPLY,
+        "description": (
+            "Finish this completed turn without sending another message. Call alone with no arguments. "
+            "Use when nothing needs saying to this audience, including after sharing a requested attachment. "
+            "Honor requests, promises, and notification conditions. Deliver an answer when someone is waiting for it."
+        ),
+        "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+}
 
 class _TurnStepTimeout(Exception):
     """An operation inside a turn timed out before the turn deadline."""
@@ -802,10 +817,15 @@ class Agent:
                     terminal = "cancelled"
                 if event.get("type") in {"error", "aborted"} and side_effect_started:
                     event["needs_review"] = True
+                if event.get("type") == "done":
+                    if terminal != "completed":
+                        event.pop("output", None)
+                    elif any(e["type"] == "message_done" for e in final_events):
+                        event["output"] = "reply"
                 if event.get("type") in {"message_done", "error", "aborted", "done"}:
                     final_events.append(event)
                 if event.get("type") == "done":
-                    await self.turn_store.update(ticket.turn_id, state=terminal, events=final_events,
+                    await self.turn_store.update(ticket.turn_id, state=terminal, events=final_events, output=event.get("output"),
                         input_cursor=(user_msg.metadata or {}).get("storage_cursor"),
                         needs_review=side_effect_started and terminal != "completed")
                     finished = True
@@ -834,7 +854,7 @@ class Agent:
             event.update(event_ids, **review)
             done = {"type": "done", **event_ids}
             if record is not None or state != "failed":
-                await self.turn_store.update(ticket.turn_id, state=state, events=[event, done], **review)
+                await self.turn_store.update(ticket.turn_id, state=state, events=[*final_events, event, done], **review)
             finished = True
             yield event
             yield done
@@ -895,6 +915,7 @@ class Agent:
                 user_id=user_id,
                 channel_instructions=channel_instructions,
             )
+            tool_specs = [*(tool_specs or []), _FINISH_SPEC]
             turn_obs.set_input(input_messages)
             begin_see_image_turn = getattr(self.tool_executor, "begin_see_image_turn", None)
             if callable(begin_see_image_turn):
@@ -918,7 +939,10 @@ class Agent:
             extra_rounds = 0
             held_error: Optional[dict] = None
 
-            async def store_reply(content: str, phase: str, attachments: list[dict] | None = None) -> Message:
+            async def store_reply(content: str, phase: str, attachments: list[dict] | None = None) -> Optional[Message]:
+                # The scheduler persists one public message at delivery, after preparation.
+                if inbox_item.kind is InboxKind.SCHEDULED_TURN and trace_metadata.get("run_id"):
+                    return None
                 return await msg_handler.store_model_reply(
                     content, self._assistant_sender_id,
                     metadata={**trace_metadata, "turn_phase": phase},
@@ -926,11 +950,11 @@ class Agent:
                     channel=channel, recipient_id=room_name or user_id,
                 )
 
-            def end_turn(*events: dict):
+            def end_turn(*events: dict, silent: bool = False):
                 yield from events
                 if held_error is not None:
                     yield held_error
-                yield {"type": "done"}
+                yield {"type": "done", **({"output": "silent"} if silent else {})}
 
             def grant_extra() -> bool:
                 nonlocal allow_extra, extra_rounds
@@ -994,7 +1018,6 @@ class Agent:
                 message_id = self._turn_message_id(user_msg, iteration_index)
                 text_parts: list[str] = []
                 tool_calls = []
-                message_started = False
 
                 logger.info(
                     "Model iteration turn_id=%s iteration=%s current_task_images=%s",
@@ -1009,15 +1032,6 @@ class Agent:
                 ):
                     if model_event.type in {"delta", "text"} and model_event.delta:
                         text_parts.append(model_event.delta)
-                        if stream:
-                            if not message_started:
-                                message_started = True
-                                yield self._message_start_event(message_id, "assistant")
-                            yield self._message_delta_event(
-                                message_id,
-                                "assistant",
-                                model_event.delta,
-                            )
                         continue
 
                     if model_event.type == "tool_calls":
@@ -1050,13 +1064,26 @@ class Agent:
                     return
 
                 if tool_calls:
-                    if visible_text:
-                        for event in self._message_events(
-                            message_id, "preface", visible_text, stream, text_parts,
-                            started=message_started,
-                        ):
+                    calls = [ChatToolCall.for_execution(call) for call in tool_calls]
+                    if any(call.name == _FINISH_WITHOUT_REPLY for call in calls):
+                        # The control action has no external effect. It must be unambiguous
+                        # before any sibling tool can run or any draft can become public.
+                        try:
+                            valid = len(calls) == 1 and json.loads(calls[0].arguments) == {}
+                        except (TypeError, ValueError):
+                            valid = False
+                        if not valid:
+                            for event in end_turn(turn_error(code=ERROR_MODEL_UNAVAILABLE,
+                                    cause="Invalid finish_without_reply tool call")):
+                                yield event
+                            return
+                        self.inbox.close_steering()
+                        if advance_for_steer():
+                            continue
+                        self.memory_handler.schedule_experience_write(messages=turn_experience())
+                        for event in end_turn(silent=True):
                             yield event
-                        await store_reply(visible_text, "preface")
+                        return
 
                     for tool_call in tool_calls:
                         tool_event = self._tool_event("tool_call", tool_call)
@@ -1102,8 +1129,11 @@ class Agent:
                                 attachments=attachments,
                             ):
                                 yield event
-                            assistant_msg = await store_reply(tool_result.description, "final", attachments)
-                            delivered_messages.append(assistant_msg)
+                            # Legacy inline image previews use a compact description in storage.
+                            history_text = tool_result.description if tool_result.content else ""
+                            assistant_msg = await store_reply(history_text, "final", attachments)
+                            if assistant_msg is not None:
+                                delivered_messages.append(assistant_msg)
                             self.memory_handler.schedule_experience_write(messages=turn_experience())
                         # Completing a displayed message does not complete the turn.
                         # Replay the tool result so the model can finish the user's request.
@@ -1119,18 +1149,27 @@ class Agent:
                     iteration_index += 1
                     continue
 
-                if visible_text:
+                if visible_text.strip():
                     cleaned_text, extracted_attachments = normalize_outbound_reply(
                         visible_text,
                         workspace_dir=getattr(self, "workspace_dir", None),
                         channel=channel,
                         delivered_paths=delivered_paths,
                     )
-                    stored_text = cleaned_text or (
-                        f"[Delivered attachment(s): {', '.join(str(a.get('path') or a.get('file_name') or 'file') for a in extracted_attachments)}]"
-                        if extracted_attachments
-                        else visible_text
-                    )
+                    if not cleaned_text.strip() and not extracted_attachments:
+                        self.inbox.close_steering()
+                        if advance_for_steer():
+                            continue
+                        # A repeated Markdown link may refer to an attachment already sent.
+                        if delivered_paths:
+                            self.memory_handler.schedule_experience_write(messages=turn_experience())
+                            for event in end_turn():
+                                yield event
+                        else:
+                            for event in end_turn(turn_error(code=ERROR_EMPTY_RESPONSE,
+                                    cause="Model reply contained no deliverable text or attachments")):
+                                yield event
+                        return
                     # Stop accepting, then drain once. Text already queued
                     # stays in this generator. A later steer returns false
                     # and the sender's own stream carries that reply.
@@ -1140,22 +1179,22 @@ class Agent:
                     for event in self._message_events(
                         message_id, phase, cleaned_text, stream,
                         deltas=text_parts if cleaned_text == visible_text else None,
-                        attachments=extracted_attachments or None, started=message_started,
+                        attachments=extracted_attachments or None,
                     ):
                         yield event
                     if drain_steers:
                         # The model sees assistant-then-steer. Persist the steer first
                         # so a history reload shows the user message above this reply.
-                        iteration_messages.append({"role": "assistant", "content": stored_text})
+                        iteration_messages.append({"role": "assistant", "content": cleaned_text or visible_text})
                         await take_steers()
-                    assistant_msg = await store_reply(stored_text, phase, extracted_attachments or None)
+                    assistant_msg = await store_reply(cleaned_text, phase, extracted_attachments or None)
                     if drain_steers:
                         input_messages = msg_handler.sanitize_input_messages(list(iteration_messages))
                         iteration_index += 1
                         continue
 
                     self.memory_handler.schedule_experience_write(messages=turn_experience(assistant_msg))
-                    turn_obs.set_output(stored_text)
+                    turn_obs.set_output(cleaned_text)
                     if self.inbox.abort_requested():
                         yield {"type": "aborted"}
                     for event in end_turn():
@@ -1492,12 +1531,8 @@ class Agent:
         stream: bool,
         deltas: Optional[list[str]] = None,
         attachments: Optional[list[dict]] = None,
-        *,
-        started: bool = False,
     ) -> list[dict]:
         done = cls._message_done_event(message_id, phase, content, attachments=attachments)
-        if started:
-            return [done]
         events = [cls._message_start_event(message_id, phase)]
         if stream:
             chunks = deltas if deltas is not None else [content]

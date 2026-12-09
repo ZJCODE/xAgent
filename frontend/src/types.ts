@@ -80,6 +80,7 @@ export interface AgentCapabilities {
 }
 
 export interface ChatEvent {
+  output?: "reply" | "silent";
   type?: string;
   event?: string;
   delta?: string;
@@ -117,6 +118,7 @@ export interface TaskExecutionSettings {
 }
 
 export interface TaskRun {
+  result?: { output?: "silent"; content?: string; attachments?: AttachmentAsset[] } | null;
   id: string;
   task_id: string;
   due_at: string;
