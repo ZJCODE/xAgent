@@ -44,6 +44,7 @@ class PublicHTTPException(HTTPException):
 async def collect_chat_response(event_stream) -> dict[str, Any]:
     """Build the same synchronous response for the API and local web proxy."""
     payload: dict[str, Any] = {"reply": ""}
+    last_preface = ""
     async with aclosing(event_stream) as events:
         async for event in events:
             payload.update(turn_identifiers(event))
@@ -54,6 +55,8 @@ async def collect_chat_response(event_stream) -> dict[str, Any]:
                 payload["output"] = event["output"]
             elif event_type == "steered":
                 payload["steered"] = True
+            elif event_type == "message_done" and event.get("phase") == "preface":
+                last_preface = str(event.get("content") or "")
             elif event_type == "message_done" and event.get("phase", "final") == "final":
                 payload["reply"] = str(event.get("content") or "") or payload["reply"]
                 attachments = event.get("attachments")
@@ -61,6 +64,9 @@ async def collect_chat_response(event_stream) -> dict[str, Any]:
                     payload["attachments"] = dedupe_attachments([
                         *payload.get("attachments", []), *attachments,
                     ])
+    if payload.get("output") == "reply" and not (payload["reply"] or payload.get("attachments")):
+        # Replaying a streamed turn that ended immediately after a visible preamble.
+        payload["reply"] = last_preface
     return payload
 
 

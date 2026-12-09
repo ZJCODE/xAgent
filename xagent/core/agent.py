@@ -86,6 +86,7 @@ _FINISH_SPEC = {
         "description": (
             "Finish this completed turn without sending another message. Call alone with no arguments. "
             "Use when nothing needs saying to this audience, including after sharing a requested attachment. "
+            "When the task may need no notification, do the work without a spoken preamble. "
             "Honor requests, promises, and notification conditions. Deliver an answer when someone is waiting for it."
         ),
         "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
@@ -1017,6 +1018,7 @@ class Agent:
 
                 message_id = self._turn_message_id(user_msg, iteration_index)
                 text_parts: list[str] = []
+                message_started = False
                 tool_calls = []
 
                 logger.info(
@@ -1031,7 +1033,16 @@ class Agent:
                     stream=stream,
                 ):
                     if model_event.type in {"delta", "text"} and model_event.delta:
-                        text_parts.append(model_event.delta)
+                        delta = model_event.delta
+                        text_parts.append(delta)
+                        if stream:
+                            if not message_started:
+                                if not delta.strip():
+                                    continue
+                                message_started = True
+                                yield self._message_start_event(message_id, "assistant")
+                                delta = "".join(text_parts)
+                            yield self._message_delta_event(message_id, "assistant", delta)
                         continue
 
                     if model_event.type == "tool_calls":
@@ -1056,6 +1067,13 @@ class Agent:
                     trace_metadata.get("turn_id"), iteration_index + 1,
                     len(visible_text), len(tool_calls),
                 )
+                if tool_calls and message_started:
+                    # Already visible on the stream, even if the next action ends the turn.
+                    yield self._message_done_event(message_id, "preface", visible_text)
+                    preface = await store_reply(visible_text, "preface")
+                    if preface is not None:
+                        delivered_messages.append(preface)
+
                 if self.inbox.abort_requested() and tool_calls:
                     if advance_for_steer():
                         continue
@@ -1066,8 +1084,7 @@ class Agent:
                 if tool_calls:
                     calls = [ChatToolCall.for_execution(call) for call in tool_calls]
                     if any(call.name == _FINISH_WITHOUT_REPLY for call in calls):
-                        # The control action has no external effect. It must be unambiguous
-                        # before any sibling tool can run or any draft can become public.
+                        # Validate the control action before executing any sibling tool.
                         try:
                             valid = len(calls) == 1 and json.loads(calls[0].arguments) == {}
                         except (TypeError, ValueError):
@@ -1125,7 +1142,6 @@ class Agent:
                                 message_id=artifact_message_id,
                                 phase="final",
                                 content=tool_result.content,
-                                stream=False,
                                 attachments=attachments,
                             ):
                                 yield event
@@ -1158,6 +1174,8 @@ class Agent:
                     )
                     if not cleaned_text.strip() and not extracted_attachments:
                         self.inbox.close_steering()
+                        if message_started:
+                            yield self._message_done_event(message_id, "final", "")
                         if advance_for_steer():
                             continue
                         # A repeated Markdown link may refer to an attachment already sent.
@@ -1177,8 +1195,7 @@ class Agent:
                     drain_steers = self.inbox.has_pending_steer() and can_drain()
                     phase = "interim" if drain_steers else "final"
                     for event in self._message_events(
-                        message_id, phase, cleaned_text, stream,
-                        deltas=text_parts if cleaned_text == visible_text else None,
+                        message_id, phase, cleaned_text, started=message_started,
                         attachments=extracted_attachments or None,
                     ):
                         yield event
@@ -1528,21 +1545,12 @@ class Agent:
         message_id: str,
         phase: str,
         content: str,
-        stream: bool,
-        deltas: Optional[list[str]] = None,
+        *,
+        started: bool = False,
         attachments: Optional[list[dict]] = None,
     ) -> list[dict]:
         done = cls._message_done_event(message_id, phase, content, attachments=attachments)
-        events = [cls._message_start_event(message_id, phase)]
-        if stream:
-            chunks = deltas if deltas is not None else [content]
-            events.extend(
-                cls._message_delta_event(message_id, phase, chunk)
-                for chunk in chunks
-                if chunk
-            )
-        events.append(done)
-        return events
+        return [done] if started else [cls._message_start_event(message_id, phase), done]
 
     @staticmethod
     def _tool_event(event_type: str, tool_call: Any) -> dict:

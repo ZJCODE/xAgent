@@ -534,6 +534,11 @@ export function ChatProvider({ children, activeAgent = "default" }: { children: 
           const attachments = Array.isArray(parsed.attachments) ? parsed.attachments : undefined;
           const imageUrls = attachments ? attachmentImageUrls(attachments) : undefined;
           textByMessageId.set(localId, nextText);
+          if (!nextText && !attachments?.length) {
+            // Final normalization can remove a link to a file already shared in this turn.
+            setPanel((panel) => ({ ...panel, messages: panel.messages.filter((message) => message.id !== localId) }));
+            return;
+          }
           setPanel((panel) => ({
             ...panel,
             messages: panel.messages.map((message) =>
