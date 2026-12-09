@@ -13,6 +13,7 @@ import httpx
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from starlette.responses import JSONResponse, Response
 
+from ...integrations.api.input_normalization import chat_arguments, turn_arguments, turn_identifiers
 from ..cli.web_client import api_url_to_ws_url
 
 _HOP_BY_HOP_HEADERS = {
@@ -108,17 +109,9 @@ def register_api_proxy(
 
 def _chat_kwargs(payload: dict) -> dict:
     from ..server.models import AgentInput
-    from ...integrations.api.input_normalization import input_attachments, input_image_sources
     data = AgentInput.model_validate(payload)
-    attachments = input_attachments(data)
-    return {
-        "user_message": data.user_message, "user_id": data.user_id,
-        "channel": "api", "stream": bool(data.stream), "attachments": attachments,
-        "image_source": input_image_sources(data, attachments=attachments),
-        "event_id": getattr(data, "event_id", None) or getattr(data, "request_id", None),
-        "turn_id": getattr(data, "turn_id", None),
-        "request_id": getattr(data, "request_id", None),
-    }
+    return {**chat_arguments(data), **turn_arguments(data)}
+
 
 
 async def _local_http_request(request: Request, path: str, root: Path) -> Response:
@@ -142,7 +135,7 @@ async def _local_http_request(request: Request, path: str, root: Path) -> Respon
         identifiers = {}
         steered = False
         async for event in client.chat_events(**_chat_kwargs(payload)):
-            identifiers.update({key: event[key] for key in ("turn_id", "event_id", "request_id") if event.get(key)})
+            identifiers.update(turn_identifiers(event))
             if event.get("type") == "steered":
                 steered = True
             if event.get("type") == "error":
@@ -205,25 +198,11 @@ async def _local_websocket(websocket: WebSocket, path: str, root: Path, logger) 
             return
         client = await ensure_runtime(root)
         if path == "chat":
-            from pydantic import ValidationError
-
-            from ...integrations.api.chat_relay import ChatPayloadError, relay_chat_socket
-            from ..server.models import AgentInput
+            from ...integrations.api.chat_relay import parse_chat_frame, relay_chat_socket, steer_text
 
             async def steer_payload(turn_id: str, payload: dict) -> bool:
-                if not isinstance(payload, dict):
-                    raise ChatPayloadError("Invalid chat payload.", status_code=422)
-                try:
-                    data = AgentInput.model_validate(payload)
-                except ValidationError as exc:
-                    raise ChatPayloadError(
-                        "Invalid chat payload.",
-                        status_code=422,
-                        details=exc.errors(),
-                    ) from exc
-                if data.attachments or data.image_source or data.images:
-                    return False
-                text = str(data.user_message or "").strip()
+                data = parse_chat_frame(payload)
+                text = steer_text(data)
                 if not text:
                     return False
                 result = await client.steer(

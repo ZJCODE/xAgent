@@ -9,9 +9,9 @@ from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
 from pydantic import BaseModel
 
-from .models import AgentInput, ChatInput, ObserveInput
+from .models import ChatInput, ObserveInput
 from .serializers import response_payload
-from ...integrations.api.chat_relay import ChatPayloadError, relay_chat_socket
+from ...integrations.api.chat_relay import parse_chat_frame, relay_chat_socket, steer_text
 from ...integrations.api.constants import CHANNEL_API, CLIENT_HTTP, CLIENT_WS
 
 
@@ -57,16 +57,7 @@ def register_runtime_routes(app: FastAPI, adapter: "ApiChannelAdapter") -> None:
         adapter.logger.info("WebSocket chat connected")
 
         def start_stream(payload: dict):
-            if not isinstance(payload, dict):
-                raise ChatPayloadError("Invalid chat payload.", status_code=422)
-            try:
-                input_data = AgentInput.model_validate(payload)
-            except ValidationError as exc:
-                raise ChatPayloadError(
-                    "Invalid chat payload.",
-                    status_code=422,
-                    details=exc.errors(),
-                ) from exc
+            input_data = parse_chat_frame(payload)
             adapter.logger.info(
                 "WebSocket chat request from %s, stream=%s",
                 input_data.user_id,
@@ -75,19 +66,8 @@ def register_runtime_routes(app: FastAPI, adapter: "ApiChannelAdapter") -> None:
             return adapter.chat.chat_event_stream(input_data, client=CLIENT_WS)
 
         async def steer_payload(turn_id: str, payload: dict) -> bool:
-            if not isinstance(payload, dict):
-                raise ChatPayloadError("Invalid chat payload.", status_code=422)
-            try:
-                input_data = AgentInput.model_validate(payload)
-            except ValidationError as exc:
-                raise ChatPayloadError(
-                    "Invalid chat payload.",
-                    status_code=422,
-                    details=exc.errors(),
-                ) from exc
-            if input_data.attachments or input_data.image_source or input_data.images:
-                return False
-            text = str(input_data.user_message or "").strip()
+            input_data = parse_chat_frame(payload)
+            text = steer_text(input_data)
             if not text:
                 return False
             return bool(await adapter.chat.agent.steer(

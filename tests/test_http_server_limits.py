@@ -1,11 +1,15 @@
 import asyncio
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import httpx
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from xagent.interfaces.server import AgentHTTPServer
+from xagent.interfaces.web.proxy import register_api_proxy
 from xagent.schemas import AgentTurnResult
 
 
@@ -215,6 +219,41 @@ class AgentHTTPServerLimitTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {"reply": "done"})
+
+    async def test_public_and_local_chat_retries_keep_identifiers_and_reply_contracts(self):
+        calls = []
+
+        class RecordingAgent(FastStreamingAgent):
+            async def chat_events(self, **kwargs):
+                calls.append((kwargs["request_id"], kwargs["event_id"]))
+                yield {"type": "accepted", "event_id": kwargs["event_id"], "request_id": kwargs["request_id"]}
+                yield {"type": "message_done", "phase": "final", "content": "reply",
+                       "attachments": [{"path": "a.txt", "kind": "file"}]}
+                yield {"type": "message_done", "phase": "preface", "content": "later"}
+
+        agent = RecordingAgent()
+        public = AgentHTTPServer(agent=agent).app
+        local = FastAPI()
+        with TemporaryDirectory() as tmp:
+            register_api_proxy(local, resolve_api_url=lambda: "", resolve_runtime_root=lambda: Path(tmp))
+            with patch("xagent.interfaces.cli.agent_runtime.ensure_runtime", return_value=agent):
+                for app in (public, local):
+                    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                        for ids in ({"request_id": "r"}, {"request_id": "r", "event_id": "e"}):
+                            expected_id = ids.get("event_id", "r")
+                            for _ in range(2):
+                                result = await client.post("/chat", json={"user_id": "u", "user_message": "hi", **ids})
+                                self.assertEqual(result.status_code, 200)
+                                reply = result.json()
+                                self.assertEqual(calls[-1], ("r", expected_id))
+                                self.assertEqual(reply["event_id"], expected_id)
+                                self.assertEqual(reply["request_id"], "r")
+                                if app is public:
+                                    self.assertEqual(reply["reply"], "reply")
+                                    self.assertEqual(reply["attachments"][0]["path"], "a.txt")
+                                else:
+                                    self.assertEqual(reply["reply"], "later")
+                                    self.assertNotIn("attachments", reply)
 
     async def test_observe_endpoint_returns_ingestion_result(self):
         agent = ObservingAgent()

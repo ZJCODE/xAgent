@@ -15,6 +15,10 @@ from typing import Any, Awaitable, Callable
 
 from fastapi import WebSocket, WebSocketDisconnect
 
+from pydantic import ValidationError
+
+from ...interfaces.server.models import AgentInput
+
 logger = logging.getLogger(__name__)
 
 _STREAM_END = object()
@@ -27,6 +31,21 @@ class ChatPayloadError(Exception):
         super().__init__(message)
         self.status_code = status_code
         self.details = details
+
+
+def parse_chat_frame(payload: dict) -> AgentInput:
+    if not isinstance(payload, dict):
+        raise ChatPayloadError("Invalid chat payload.")
+    try:
+        return AgentInput.model_validate(payload)
+    except ValidationError as exc:
+        raise ChatPayloadError("Invalid chat payload.", details=exc.errors()) from exc
+
+
+def steer_text(frame: AgentInput) -> str:
+    if frame.attachments or frame.image_source or frame.images:
+        return ""
+    return frame.user_message.strip()
 
 
 def _error_event(error: ChatPayloadError) -> dict[str, Any]:

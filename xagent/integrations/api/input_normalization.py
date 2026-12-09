@@ -13,7 +13,7 @@ from ...schemas.attachment import (
     dedupe_attachments,
 )
 from ...utils.image_utils import MAX_IMAGES_PER_MESSAGE, data_uri_to_bytes
-from .constants import CLIENT_WEB
+from .constants import CHANNEL_API, CLIENT_WEB
 
 
 def input_image_sources(
@@ -78,3 +78,25 @@ def input_attachments(input_data: ChatInput) -> Optional[List[Dict[str, Any]]]:
     if total_size > MAX_MESSAGE_ATTACHMENT_BYTES:
         raise HTTPException(status_code=413, detail="Message attachments exceed 200MB")
     return attachments
+
+
+def turn_identifiers(data: dict[str, Any]) -> dict[str, Any]:
+    return {key: data[key] for key in ("turn_id", "event_id", "request_id") if data.get(key)}
+
+
+def chat_arguments(data: ChatInput) -> dict[str, Any]:
+    attachments = input_attachments(data)
+    return {
+        "user_message": data.user_message,
+        "user_id": data.user_id,
+        "channel": CHANNEL_API,
+        "attachments": attachments,
+        "image_source": input_image_sources(data, attachments=attachments),
+    }
+
+
+def turn_arguments(data: ChatInput) -> dict[str, Any]:
+    return {
+        "stream": bool(getattr(data, "stream", False)),
+        **turn_identifiers({"turn_id": data.turn_id, "event_id": data.event_id, "request_id": data.request_id}),
+    }

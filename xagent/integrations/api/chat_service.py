@@ -27,7 +27,7 @@ from ...interfaces.server.serializers import response_payload
 from ...schemas.attachment import dedupe_attachments
 from .config import ChatLimits
 from .constants import CHANNEL_API, CLIENT_HTTP, CLIENT_WS
-from .input_normalization import input_attachments, input_image_sources
+from .input_normalization import chat_arguments, turn_arguments, turn_identifiers
 
 
 class PublicHTTPException(HTTPException):
@@ -76,7 +76,7 @@ class ChatService:
         payload = {"reply": ""}
         async with aclosing(self.chat_event_stream(input_data, client=client)) as events:
             async for event in events:
-                payload.update({key: event[key] for key in ("turn_id", "event_id", "request_id") if event.get(key)})
+                payload.update(turn_identifiers(event))
                 if event.get("type") == "error":
                     raise PublicHTTPException(event)
                 if event.get("type") == "steered":
@@ -184,24 +184,12 @@ class ChatService:
             deadline = time.monotonic() + self.turn_timeout_seconds
 
             chat_events = getattr(self.agent, "chat_events", None)
-            attachments = input_attachments(input_data)
-            image_source = input_image_sources(input_data, attachments=attachments)
+            arguments = chat_arguments(input_data)
             self._record_contact(input_data.user_id)
             context = self._scheduled_delivery_context(input_data, client=client)
             with scheduled_delivery_context(context):
                 if callable(chat_events):
-                    response = chat_events(
-                        user_message=input_data.user_message,
-                        user_id=input_data.user_id,
-                        image_source=image_source,
-                        attachments=attachments,
-                        stream=bool(getattr(input_data, "stream", False)),
-                        channel=CHANNEL_API,
-                        inbox_kind="user_turn",
-                        **({"event_id": input_data.event_id} if input_data.event_id else {}),
-                        **({"turn_id": input_data.turn_id} if input_data.turn_id else {}),
-                        **({"request_id": input_data.request_id} if input_data.request_id else {}),
-                    )
+                    response = chat_events(**arguments, **turn_arguments(input_data), inbox_kind="user_turn")
                     async with aclosing(self._iterate_before_deadline(response, deadline)) as events:
                         async for event in events:
                             if event.get("type") == "done":
@@ -209,13 +197,7 @@ class ChatService:
                             yield event
                 elif callable(self.agent):
                     reply = await self._await_before_deadline(
-                        self.agent(
-                            user_message=input_data.user_message,
-                            user_id=input_data.user_id,
-                            image_source=image_source,
-                            attachments=attachments,
-                            channel=CHANNEL_API,
-                        ),
+                        self.agent(**arguments),
                         deadline,
                     )
                     yield {
