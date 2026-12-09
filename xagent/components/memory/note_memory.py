@@ -23,6 +23,7 @@ import os
 import re
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
+from functools import cached_property
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
@@ -97,6 +98,102 @@ class Note:
         }
 
 
+@dataclass(frozen=True)
+class NoteSnapshot:
+    """Resolved cards from one directory scan, ordered newest id first."""
+
+    notes: tuple[Note, ...]
+
+    @cached_property
+    def _by_id(self) -> dict[str, Note]:
+        return {note.id: note for note in self.notes}
+
+    def read(self, note_id: str) -> Optional[Note]:
+        """Read one note by id."""
+        normalized = str(note_id or "").strip()
+        if not normalized:
+            return None
+        for note in self.notes:
+            if note.id == normalized:
+                return note
+        return None
+
+    def neighbours(self, note: Note, limit: int = 3) -> List[Note]:
+        """Return one hop of links plus backlinks, outbound links first."""
+        notes = self._by_id
+        ordered: List[Note] = []
+        seen = {note.id}
+        for link_id in note.links:
+            linked = notes.get(link_id)
+            if linked is not None and linked.id not in seen:
+                seen.add(linked.id)
+                ordered.append(linked)
+        for candidate in notes.values():
+            if candidate.id in seen:
+                continue
+            if note.id in candidate.links:
+                seen.add(candidate.id)
+                ordered.append(candidate)
+        return ordered[: max(0, int(limit))]
+
+    # ------------------------------------------------------------------
+    # Retrieval
+    # ------------------------------------------------------------------
+
+    def recall(self, text: str, limit: Optional[int] = 4) -> List[Note]:
+        """Recall notes whose declared keys appear in *text*.
+
+        The match runs in reverse — each note's own trigger keys are searched
+        for inside the message — so no tokenizer is needed and Chinese behaves
+        the same as English.
+        """
+        haystack = str(text or "").strip()
+        if not haystack:
+            return []
+
+        folded = haystack.casefold()
+        scored: List[Tuple[int, str, str, Note]] = []
+        for note in self.notes:
+            keys = note.match_keys
+            if not keys:
+                continue
+            hits = sum(1 for key in keys if key.casefold() in folded)
+            if hits <= 0:
+                continue
+            scored.append((hits, note.updated or note.id, note.id, note))
+        scored.sort(key=lambda item: item[:3], reverse=True)
+        if limit is not None:
+            scored = scored[:max(0, int(limit))]
+        return [item[3] for item in scored]
+
+    def search(
+        self,
+        terms: Sequence[str],
+        limit: int = 10,
+    ) -> List[Note]:
+        """Forward search over title, keys, and body.
+
+        An empty query browses the notebook by recency (newest ``updated`` first).
+        """
+        normalized_terms = normalize_terms(list(terms or []))
+        if not normalized_terms:
+            notes = sorted(self.notes, key=lambda note: (note.updated or note.id, note.id), reverse=True)
+            return notes[: max(0, int(limit))]
+
+        scored: List[Tuple[int, str, str, Note]] = []
+        for note in self.notes:
+            score = (
+                3 * score_text(note.title, normalized_terms)
+                + 2 * score_text(" ".join(note.keys), normalized_terms)
+                + score_text(note.body, normalized_terms)
+            )
+            if score <= 0:
+                continue
+            scored.append((score, note.updated or note.id, note.id, note))
+        scored.sort(key=lambda item: item[:3], reverse=True)
+        return [item[3] for item in scored[: max(0, int(limit))]]
+
+
 class NoteStore:
     """Store notes as one markdown file per note under a flat directory.
 
@@ -113,8 +210,7 @@ class NoteStore:
         self.root = Path(notes_dir).expanduser()
         self._write_lock = asyncio.Lock()
         self.root.mkdir(parents=True, exist_ok=True)
-        self._cache_signature: Optional[Tuple[Any, ...]] = None
-        self._cache_notes: Tuple[Note, ...] = ()
+        self._cache: tuple[tuple, NoteSnapshot] | None = None
 
     # ------------------------------------------------------------------
     # Id / path helpers
@@ -165,23 +261,15 @@ class NoteStore:
     # Read
     # ------------------------------------------------------------------
 
-    async def read(self, note_id: str) -> Optional[Note]:
-        """Read one note by id."""
-        normalized = str(note_id or "").strip()
-        if not normalized:
-            return None
-        for note in await self.list_notes():
-            if note.id == normalized:
-                return note
-        return None
+    async def snapshot(self) -> NoteSnapshot:
+        """Read one consistent notebook view for a compound query."""
+        return await asyncio.to_thread(self._load_snapshot)
 
     async def list_notes(self) -> List[Note]:
-        """Return all live notes, newest id first."""
-        notes = list(await asyncio.to_thread(self._load_all_sync))
-        valid_ids = {note.id for note in notes}
-        return [replace(note, links=tuple(link for link in note.links
-                                         if link in valid_ids and link != note.id))
-                for note in notes]
+        return list((await self.snapshot()).notes)
+
+    async def read(self, note_id: str) -> Optional[Note]:
+        return (await self.snapshot()).read(note_id) if str(note_id or "").strip() else None
 
     async def backlinks(self, note_id: str) -> List[Note]:
         """Return notes linking to *note_id*."""
@@ -192,82 +280,16 @@ class NoteStore:
         return [note for note in notes if normalized in note.links]
 
     async def neighbours(self, note: Note, limit: int = 3) -> List[Note]:
-        """Return one hop of links plus backlinks, outbound links first."""
-        notes = {item.id: item for item in await self.list_notes()}
-        ordered: List[Note] = []
-        seen = {note.id}
-        for link_id in note.links:
-            linked = notes.get(link_id)
-            if linked is not None and linked.id not in seen:
-                seen.add(linked.id)
-                ordered.append(linked)
-        for candidate in notes.values():
-            if candidate.id in seen:
-                continue
-            if note.id in candidate.links:
-                seen.add(candidate.id)
-                ordered.append(candidate)
-        return ordered[: max(0, int(limit))]
-
-    # ------------------------------------------------------------------
-    # Retrieval
-    # ------------------------------------------------------------------
+        return (await self.snapshot()).neighbours(note, limit)
 
     async def recall(self, text: str, limit: Optional[int] = 4) -> List[Note]:
-        """Recall notes whose declared keys appear in *text*.
+        return (await self.snapshot()).recall(text, limit) if str(text or "").strip() else []
 
-        The match runs in reverse — each note's own trigger keys are searched
-        for inside the message — so no tokenizer is needed and Chinese behaves
-        the same as English.
-        """
-        haystack = str(text or "").strip()
-        if not haystack:
-            return []
-
-        scored: List[Tuple[int, str, str, Note]] = []
-        for note in await self.list_notes():
-            keys = note.match_keys
-            if not keys:
-                continue
-            hits = score_text(haystack, list(keys))
-            if hits <= 0:
-                continue
-            scored.append((hits, note.updated or note.id, note.id, note))
-        scored.sort(key=lambda item: item[:3], reverse=True)
-        if limit is not None:
-            scored = scored[:max(0, int(limit))]
-        return [item[3] for item in scored]
-
-    async def search(
-        self,
-        terms: Sequence[str],
-        limit: int = 10,
-    ) -> List[Note]:
-        """Forward search over title, keys, and body.
-
-        An empty query browses the notebook by recency (newest ``updated`` first).
-        """
-        normalized_terms = normalize_terms(list(terms or []))
-        notes = await self.list_notes()
-        if not normalized_terms:
-            notes.sort(key=lambda note: (note.updated or note.id, note.id), reverse=True)
-            return notes[: max(0, int(limit))]
-
-        scored: List[Tuple[int, str, str, Note]] = []
-        for note in notes:
-            score = (
-                3 * score_text(note.title, normalized_terms)
-                + 2 * score_text(" ".join(note.keys), normalized_terms)
-                + score_text(note.body, normalized_terms)
-            )
-            if score <= 0:
-                continue
-            scored.append((score, note.updated or note.id, note.id, note))
-        scored.sort(key=lambda item: item[:3], reverse=True)
-        return [item[3] for item in scored[: max(0, int(limit))]]
+    async def search(self, terms: Sequence[str], limit: int = 10) -> List[Note]:
+        return (await self.snapshot()).search(terms, limit)
 
     async def count(self) -> int:
-        return len(await self.list_notes())
+        return len((await self.snapshot()).notes)
 
     # ------------------------------------------------------------------
     # Write
@@ -284,7 +306,7 @@ class NoteStore:
             prepared = self.normalize(replace(note, id=self.next_id()))
             path = self.path_for(prepared.id, prepared.title)
             await asyncio.to_thread(write_markdown, path, self._render(prepared))
-            self._cache_signature = None
+            self._cache = None
         logger.debug("Created note %s (%d chars)", prepared.id, len(prepared.body))
         return prepared
 
@@ -296,7 +318,7 @@ class NoteStore:
         rendered = self._render(note)
         async with self._write_lock:
             await asyncio.to_thread(write_markdown, path, rendered)
-            self._cache_signature = None
+            self._cache = None
         logger.debug("Wrote note %s (%d chars)", note.id, len(note.body))
         return path
 
@@ -305,7 +327,7 @@ class NoteStore:
             raise ValueError("Invalid note id")
         async with self._write_lock:
             await asyncio.to_thread(delete_markdown, self.path_for(note_id))
-            self._cache_signature = None
+            self._cache = None
 
     # ------------------------------------------------------------------
     # Normalization
@@ -470,10 +492,11 @@ class NoteStore:
     # Sync I/O primitives
     # ------------------------------------------------------------------
 
-    def _load_all_sync(self) -> Tuple[Note, ...]:
+    def _load_snapshot(self) -> NoteSnapshot:
         signature = self._signature_sync()
-        if signature == self._cache_signature:
-            return self._cache_notes
+        cached = self._cache
+        if cached is not None and signature == cached[0]:
+            return cached[1]
 
         notes: List[Note] = []
         for path in sorted(self.root.glob("*.md")):
@@ -489,13 +512,13 @@ class NoteStore:
                 notes.append(note)
         notes.sort(key=lambda note: note.id, reverse=True)
 
-        # Publish the notes before the signature they belong to. Loads run on
-        # worker threads, so a reader that saw a fresh signature next to stale
-        # notes would return them.
-        loaded = tuple(notes)
-        self._cache_notes = loaded
-        self._cache_signature = signature
-        return loaded
+        valid_ids = {note.id for note in notes}
+        snapshot = NoteSnapshot(tuple(
+            replace(note, links=tuple(link for link in note.links if link in valid_ids and link != note.id))
+            for note in notes
+        ))
+        self._cache = (signature, snapshot)
+        return snapshot
 
     def _signature_sync(self) -> Tuple[Any, ...]:
         """Cheap directory fingerprint: names plus mtimes, no file reads."""

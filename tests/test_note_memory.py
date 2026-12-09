@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from datetime import date, datetime
 from pathlib import Path
+from unittest.mock import patch
 
 from xagent.components.memory import (
     MAX_BODY_CHARS,
@@ -104,7 +105,6 @@ class NoteStoreTests(unittest.IsolatedAsyncioTestCase):
         first = self.store.next_id(stamp)
         self.assertEqual(first, "202608190930")
         (Path(self._tmpdir.name) / f"{first}-taken.md").write_text("x", encoding="utf-8")
-        self.store._cache_signature = None
         self.assertEqual(self.store.next_id(stamp), "202608190931")
 
     async def test_parse_tolerates_broken_frontmatter(self):
@@ -268,6 +268,15 @@ class NoteToolTests(unittest.IsolatedAsyncioTestCase):
         opened = await self.read_note(row["id"])
         self.assertEqual(opened["note"]["body"], body.strip())
         self.assertEqual(opened["note"]["source"], note.source)
+
+    async def test_tools_use_one_directory_snapshot_per_call(self):
+        note = await self.store.create(Note(id="", title="SQLite", body="Offline storage"))
+        with patch.object(self.store, "_signature_sync", wraps=self.store._signature_sync) as scans:
+            self.assertEqual((await self.search_note(["SQLite"]))["total"], 1)
+            self.assertEqual(scans.call_count, 1)
+            scans.reset_mock()
+            self.assertEqual((await self.read_note(note.id))["note"]["title"], "SQLite")
+            self.assertEqual(scans.call_count, 1)
 
     async def test_read_shows_both_directions_once_and_never_recurses(self):
         target = await self.store.create(Note(id="", title="Target", body="Conclusion."))

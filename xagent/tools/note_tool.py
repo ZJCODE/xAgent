@@ -2,7 +2,7 @@
 
 from typing import Optional
 
-from xagent.components.memory.note_memory import Note, NoteStore
+from xagent.components.memory.note_memory import Note, NoteSnapshot, NoteStore
 from xagent.core.config import AgentConfig
 from xagent.utils.search_terms import normalize_terms
 from xagent.utils.tool_decorator import function_tool
@@ -22,9 +22,9 @@ def note_summary(note: Note) -> dict:
     }
 
 
-async def related_summaries(store: NoteStore, note: Note) -> list[dict]:
+def _related_summaries(snapshot: NoteSnapshot, note: Note) -> list[dict]:
     summaries = []
-    for neighbour in await store.neighbours(note, limit=_NEIGHBOUR_LIMIT):
+    for neighbour in snapshot.neighbours(note, limit=_NEIGHBOUR_LIMIT):
         outgoing = neighbour.id in note.links
         incoming = note.id in neighbour.links
         summaries.append({
@@ -32,6 +32,10 @@ async def related_summaries(store: NoteStore, note: Note) -> list[dict]:
             "direction": "both" if outgoing and incoming else "outgoing" if outgoing else "incoming",
         })
     return summaries
+
+
+async def related_summaries(store: NoteStore, note: Note) -> list[dict]:
+    return _related_summaries(await store.snapshot(), note)
 
 
 def create_search_note_tool(store: NoteStore):
@@ -50,8 +54,9 @@ def create_search_note_tool(store: NoteStore):
     )
     async def search_note(query: Optional[list[str]] = None, limit: int = _SEARCH_DEFAULT_LIMIT) -> dict:
         resolved_limit = max(1, min(int(limit or _SEARCH_DEFAULT_LIMIT), _SEARCH_MAX_LIMIT))
-        notes = await store.search(terms=normalize_terms(query), limit=resolved_limit)
-        return {"notes": [note_summary(note) for note in notes], "total": await store.count()}
+        snapshot = await store.snapshot()
+        notes = snapshot.search(terms=normalize_terms(query), limit=resolved_limit)
+        return {"notes": [note_summary(note) for note in notes], "total": len(snapshot.notes)}
 
     return search_note
 
@@ -68,9 +73,10 @@ def create_read_note_tool(store: NoteStore):
         param_descriptions={"note_id": "The 12-digit id of the card to open."},
     )
     async def read_note(note_id: str) -> dict:
-        note = await store.read(str(note_id or "").strip())
+        snapshot = await store.snapshot()
+        note = snapshot.read(str(note_id or "").strip())
         if note is None:
             return {"status": "not_found", "message": f"No note with id {note_id}."}
-        return {"status": "ok", "note": note.to_dict(), "neighbours": await related_summaries(store, note)}
+        return {"status": "ok", "note": note.to_dict(), "neighbours": _related_summaries(snapshot, note)}
 
     return read_note

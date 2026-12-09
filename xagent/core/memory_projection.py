@@ -170,9 +170,10 @@ class MemoryProjector:
             used += size
 
         # Dual-path note retrieval: exact trigger keys + topic term search over title/body.
-        recalled = await self.notes.recall(text, limit=None)
+        notebook = await self.notes.snapshot()
+        recalled = notebook.recall(text, limit=None)
         terms = _extract_search_terms(text)
-        searched = await self.notes.search(terms, limit=_SEARCH_NOTE_LIMIT) if terms else []
+        searched = notebook.search(terms, limit=_SEARCH_NOTE_LIMIT) if terms else []
         seen_candidates: set[str] = set()
         candidate_notes: list[Note] = []
         for note in [*recalled, *searched]:
@@ -194,10 +195,10 @@ class MemoryProjector:
 
         summary_candidates: list[Note] = []
         for record in existing:
-            note = await self.notes.read(record["id"])
+            note = notebook.read(record["id"])
             if note is not None:
-                summary_candidates.extend(await self.notes.neighbours(note, limit=3))
-        summary_candidates.extend(await self.notes.search([], limit=_RECENT_RELATED_LIMIT))
+                summary_candidates.extend(notebook.neighbours(note, limit=3))
+        summary_candidates.extend(notebook.search([], limit=_RECENT_RELATED_LIMIT))
 
         for item in summary_candidates:
             if item.id in allowed:
