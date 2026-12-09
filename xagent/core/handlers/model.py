@@ -170,7 +170,7 @@ class ModelClient:
         )
         self.model = model
         self.provider_name = normalize_provider_name(provider_name) or PROVIDER_OPENAI
-        self.model_api = self._normalize_model_api(model_api)
+        self.model_api = normalize_provider_model_api(model_api or MODEL_API_OPENAI_CHAT_COMPLETIONS)
         self.max_tokens = default_model_max_tokens(self.provider_name) if max_tokens is None else max_tokens
         self.reasoning = reasoning
 
@@ -194,12 +194,13 @@ class ModelClient:
             Tuple of (ReplyType, response_object).
         """
         try:
-            return await self._call_once(
+            response = await self._create_non_stream_response(
                 messages,
                 tool_specs,
                 instructions=instructions,
                 response_format=response_format,
             )
+            return self._handle_non_stream(response, self.model_api)
         except Exception as e:
             logger.exception("Model call failed: %s", e)
             return ReplyType.ERROR, _model_error_event(e)
@@ -355,22 +356,6 @@ class ModelClient:
                 except Exception:
                     logger.debug("Could not close model stream", exc_info=True)
 
-    async def _call_once(
-        self,
-        messages: list,
-        tool_specs: Optional[list],
-        instructions: Optional[Union[str, list[dict]]] = None,
-        *,
-        response_format: Optional[dict] = None,
-    ) -> tuple[ReplyType, object]:
-        response = await self._create_non_stream_response(
-            messages=messages,
-            tool_specs=tool_specs,
-            instructions=instructions,
-            response_format=response_format,
-        )
-        return self._handle_non_stream(response, self.model_api)
-
     async def model_turn_events(
         self,
         messages: list,
@@ -386,38 +371,30 @@ class ModelClient:
         Per-call budgets can reduce the configured ceiling without mutating the
         shared foreground client. Maintenance calls may also disable reasoning.
         """
+        client = self
         if max_tokens is not None or reasoning is not None:
-            bounded = copy.copy(self)
+            client = copy.copy(self)
             if max_tokens is not None:
                 if max_tokens <= 0:
                     raise ValueError("Model output budget must be positive")
-                bounded.max_tokens = min(self.max_tokens, max_tokens)
+                client.max_tokens = min(self.max_tokens, max_tokens)
             if reasoning is not None:
-                bounded.reasoning = reasoning
-            events = bounded.model_turn_events(
-                messages, tool_specs, instructions=instructions, stream=stream,
-                response_format=response_format,
-            )
-            try:
-                async for event in events:
-                    yield event
-            finally:
-                await events.aclose()
-            return
+                client.reasoning = reasoning
 
         emitted = False
         try:
             if not stream:
-                async for event in self._non_stream_turn_events(
-                    messages=messages, tool_specs=tool_specs, instructions=instructions,
-                    response_format=response_format,
-                ):
+                response = await client._create_non_stream_response(
+                    messages, tool_specs, instructions, response_format=response_format,
+                )
+                text, calls = client._non_stream_output(response, client.model_api)
+                for event in client._completed_turn_events(text, calls):
                     yield event
                 return
 
-            async for attempt in self._retries(lambda: not emitted):
+            async for attempt in client._retries(lambda: not emitted):
                 with attempt:
-                    events = self._stream_response_once(
+                    events = client._stream_response_once(
                         messages, tool_specs, instructions, response_format=response_format,
                     )
                     try:
@@ -432,24 +409,6 @@ class ModelClient:
                 type="error",
                 error=_model_error_event(exc, stream=True),
             )
-
-    async def _non_stream_turn_events(
-        self,
-        messages: list,
-        tool_specs: Optional[list],
-        instructions: Optional[Union[str, list[dict]]] = None,
-        *,
-        response_format: Optional[dict] = None,
-    ) -> AsyncGenerator[ModelStreamEvent, None]:
-        response = await self._create_non_stream_response(
-            messages=messages,
-            tool_specs=tool_specs,
-            instructions=instructions,
-            response_format=response_format,
-        )
-        text, tool_calls = self._non_stream_output(response, self.model_api)
-        for event in self._completed_turn_events(text, tool_calls):
-            yield event
 
     def _build_create_params(
         self,
@@ -970,30 +929,8 @@ class ModelClient:
             ))
         return events
 
-    async def _iter_chat_turn_events(self, response) -> AsyncGenerator[ModelStreamEvent, None]:
-        text_parts: list[str] = []
-        reasoning_parts: list[str] = []
-        tool_call_parts: dict[int, dict] = {}
-
-        async for chunk in response:
-            reasoning_delta = self._extract_stream_reasoning_delta(chunk)
-            if reasoning_delta:
-                reasoning_parts.append(reasoning_delta)
-
-            self._merge_stream_tool_calls(tool_call_parts, chunk)
-
-            content = self._extract_stream_text_delta(chunk)
-            if content:
-                text_parts.append(content)
-                yield ModelStreamEvent(type="delta", delta=content)
-
-        reasoning_content = "".join(reasoning_parts) if reasoning_parts else None
-        assistant_content = "".join(text_parts) or None
-        tool_calls = self._finalize_stream_tool_calls(
-            tool_call_parts,
-            reasoning_content=reasoning_content,
-            assistant_content=assistant_content,
-        )
+    @staticmethod
+    def _stream_end_events(tool_calls: list[ChatToolCall], text_parts: list[str]):
         if tool_calls:
             yield ModelStreamEvent(type="tool_calls", tool_calls=tool_calls)
             return
@@ -1006,6 +943,33 @@ class ModelClient:
                     message="No valid output from model response.",
                 ),
             )
+
+    async def _iter_chat_turn_events(self, response) -> AsyncGenerator[ModelStreamEvent, None]:
+        text_parts: list[str] = []
+        reasoning_parts: list[str] = []
+        tool_call_parts: dict[int, dict] = {}
+
+        async for chunk in response:
+            reasoning_delta = self._chat_delta(chunk, "reasoning_content")
+            if reasoning_delta:
+                reasoning_parts.append(reasoning_delta)
+
+            self._merge_stream_tool_calls(tool_call_parts, chunk)
+
+            content = self._chat_delta(chunk, "content")
+            if content:
+                text_parts.append(content)
+                yield ModelStreamEvent(type="delta", delta=content)
+
+        reasoning_content = "".join(reasoning_parts) if reasoning_parts else None
+        assistant_content = "".join(text_parts) or None
+        tool_calls = self._finalize_stream_tool_calls(
+            tool_call_parts,
+            reasoning_content=reasoning_content,
+            assistant_content=assistant_content,
+        )
+        for event in self._stream_end_events(tool_calls, text_parts):
+            yield event
 
     async def _iter_responses_turn_events(self, response) -> AsyncGenerator[ModelStreamEvent, None]:
         text_parts: list[str] = []
@@ -1036,24 +1000,14 @@ class ModelClient:
             if assistant_content:
                 self._set_tool_calls_assistant_content(tool_calls, assistant_content)
 
-        if tool_calls:
-            yield ModelStreamEvent(type="tool_calls", tool_calls=tool_calls)
-            return
-
-        if not text_parts and completed_response is not None:
+        if not tool_calls and not text_parts and completed_response is not None:
             text = self._extract_responses_text(completed_response)
             if text:
                 yield ModelStreamEvent(type="delta", delta=text)
                 return
 
-        if not text_parts:
-            yield ModelStreamEvent(
-                type="error",
-                error=ModelErrorEvent(
-                    code="empty_stream_response",
-                    message="No valid output from model response.",
-                ),
-            )
+        for event in self._stream_end_events(tool_calls, text_parts):
+            yield event
 
     async def _iter_anthropic_turn_events(self, response) -> AsyncGenerator[ModelStreamEvent, None]:
         text_parts: list[str] = []
@@ -1071,18 +1025,8 @@ class ModelClient:
             content_blocks,
             assistant_content=assistant_content,
         )
-        if tool_calls:
-            yield ModelStreamEvent(type="tool_calls", tool_calls=tool_calls)
-            return
-
-        if not text_parts:
-            yield ModelStreamEvent(
-                type="error",
-                error=ModelErrorEvent(
-                    code="empty_stream_response",
-                    message="No valid output from model response.",
-                ),
-            )
+        for event in self._stream_end_events(tool_calls, text_parts):
+            yield event
 
     # ---- Static helpers ----
 
@@ -1118,10 +1062,6 @@ class ModelClient:
         if isinstance(value, list):
             return [cls._to_plain_data(item) for item in value if item is not None]
         return value
-
-    @staticmethod
-    def _normalize_model_api(model_api: Optional[str]) -> str:
-        return normalize_provider_model_api(model_api or MODEL_API_OPENAI_CHAT_COMPLETIONS)
 
     @staticmethod
     def _json_loads(value: Any) -> Any:
@@ -1253,22 +1193,10 @@ class ModelClient:
     def _chunk_choices(chunk) -> list:
         return ModelClient._field(chunk, "choices") or []
 
-    @staticmethod
-    def _extract_stream_text_delta(chunk) -> str:
-        """Return a text delta from a Chat Completions chunk when present."""
-        for choice in ModelClient._chunk_choices(chunk):
-            delta = ModelClient._field(choice, "delta")
-            content = ModelClient._field(delta, "content")
-            if isinstance(content, str) and content:
-                return content
-        return ""
-
-    @staticmethod
-    def _extract_stream_reasoning_delta(chunk) -> str:
-        """Return a DeepSeek thinking-mode reasoning delta when present."""
-        for choice in ModelClient._chunk_choices(chunk):
-            delta = ModelClient._field(choice, "delta")
-            content = ModelClient._field(delta, "reasoning_content")
+    @classmethod
+    def _chat_delta(cls, chunk, field: str) -> str:
+        for choice in cls._chunk_choices(chunk):
+            content = cls._field(cls._field(choice, "delta"), field)
             if isinstance(content, str) and content:
                 return content
         return ""
