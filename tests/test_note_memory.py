@@ -269,6 +269,21 @@ class NoteToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(opened["note"]["body"], body.strip())
         self.assertEqual(opened["note"]["source"], note.source)
 
+    async def test_read_exact_title_opens_the_same_card_and_links_as_its_id(self):
+        note = await self.store.create(Note(id="", title="Alpha", body="First record"))
+        await self.store.create(Note(id="", title="Beta", body="Refers to Alpha", links=(note.id,)))
+        self.assertEqual(await self.read_note(title=" alpha "), await self.read_note(note.id))
+        self.assertEqual((await self.read_note(title="Alp"))["status"], "not_found")
+        self.assertEqual((await self.read_note("999999999999", title="Alpha"))["status"], "not_found")
+
+    async def test_read_duplicate_titles_returns_candidates_without_choosing_one(self):
+        for title in ("Alpha", "ALPHA"):
+            await self.store.create(Note(id="", title=title, body="Different record " + title))
+        result = await self.read_note(title="Alpha")
+        self.assertEqual(result["status"], "ambiguous")
+        self.assertEqual(result["notes"], (await self.search_note(["Alpha"]))["notes"])
+        self.assertEqual(result["total"], 2)
+
     async def test_tools_use_one_directory_snapshot_per_call(self):
         note = await self.store.create(Note(id="", title="SQLite", body="Offline storage"))
         with patch.object(self.store, "_signature_sync", wraps=self.store._signature_sync) as scans:

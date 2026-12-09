@@ -44,8 +44,8 @@ def create_search_note_tool(store: NoteStore):
         description=(
             "Find notebook cards by concrete words or short phrases. Returns ids, "
             "titles and short summaries; open a card with read_note for its full "
-            "conclusion, sources and references. Skip searching when the notebook "
-            "index already gives you the id. An empty query browses recent cards."
+            "conclusion, sources and references. Open a known id or exact title "
+            "directly with read_note. An empty query browses recent cards."
         ),
         param_descriptions={
             "query": "Verbatim words or phrases, e.g. [\"SQLite\", \"offline\"]. Empty browses recent cards.",
@@ -65,18 +65,34 @@ def create_read_note_tool(store: NoteStore):
     @function_tool(
         name="read_note",
         description=(
-            "Open one notebook card by id: its full conclusion, diary sources, and "
+            "Open one notebook card directly by id or exact title: its full conclusion, diary sources, and "
             "up to three summaries of cards it references or that reference it. "
             "Directions are outgoing, incoming, or both. Open another id to follow "
             "a reference; references are never expanded recursively."
         ),
-        param_descriptions={"note_id": "The 12-digit id of the card to open."},
+        param_descriptions={
+            "note_id": "The 12-digit id of the card to open.",
+            "title": "Exact card title when its id is unknown. Duplicate titles return candidates.",
+        },
     )
-    async def read_note(note_id: str) -> dict:
+    async def read_note(note_id: Optional[str] = None, title: Optional[str] = None) -> dict:
         snapshot = await store.snapshot()
-        note = snapshot.read(str(note_id or "").strip())
-        if note is None:
-            return {"status": "not_found", "message": f"No note with id {note_id}."}
+        if note_id or not title:
+            note = snapshot.read(str(note_id or "").strip())
+            if note is None:
+                return {"status": "not_found", "message": f"No note with id {note_id}."}
+        else:
+            target = title.strip().casefold()
+            matches = [card for card in snapshot.notes if card.title.strip().casefold() == target]
+            if not matches:
+                return {"status": "not_found", "message": f"No note titled {title}. Use search_note for keywords."}
+            if len(matches) > 1:
+                return {
+                    "status": "ambiguous",
+                    "notes": [note_summary(card) for card in matches[:_SEARCH_MAX_LIMIT]],
+                    "total": len(matches),
+                }
+            note = matches[0]
         return {"status": "ok", "note": note.to_dict(), "neighbours": _related_summaries(snapshot, note)}
 
     return read_note
