@@ -1124,15 +1124,6 @@ class MemoryHandler:
     def _journal_cursor_file_exists(self) -> bool:
         return self._state_path().is_file()
 
-    def _daily_diary_has_content(self) -> bool:
-        daily_root = self.memory.root / "daily"
-        if not daily_root.exists():
-            return False
-        return any(
-            path.is_file() and path.stat().st_size > 0
-            for path in daily_root.rglob("*.md")
-        )
-
     def _diary_has_historical_days(self) -> bool:
         """True when durable daily files exist for a day other than today."""
         daily_root = self.memory.root / "daily"

@@ -109,6 +109,16 @@ Future unattended host audio can be an ordinary paired WS client running on the
 Agent computer. It must implement the same audio and playback confirmation
 contract; it does not require reinstating a managed Host voice channel.
 
+## Playback checks
+
+Run the browser worklet tests with `npm test` in `frontend/`. They exercise
+24 and 48 kHz audio with simulated 20 and 500 ms round trips. The current
+buffers cover a 500 ms round trip without underruns in those traces. A
+30-minute simulated stream checks that buffer usage stays bounded and sample
+counters stay exact. These measurements cover the transport. For live devices,
+measure speech endpoint to first audible sample and interruption to last
+audible sample separately, using playback acknowledgements.
+
 ## Goal check
 
 - **Identity:** all endpoints use the same Agent and shared speaking voice.
