@@ -11,6 +11,8 @@ import yaml
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
+from tests import WEB_FIXTURE
+
 from xagent.interfaces.cli.agents import register_agent
 from xagent.interfaces.web import WebClientServer
 
@@ -32,6 +34,7 @@ def _write_agent(path: Path, *, model: str, port: int) -> None:
 class WebClientServerTests(unittest.IsolatedAsyncioTestCase):
     async def test_web_client_serves_spa_shell(self):
         server = WebClientServer(
+            static_dir=WEB_FIXTURE,
             host="127.0.0.1",
             port=1415,
             api_url="http://127.0.0.1:8010",
@@ -70,6 +73,7 @@ class WebClientMultiAgentTests(unittest.IsolatedAsyncioTestCase):
 
     def _server(self) -> WebClientServer:
         return WebClientServer(
+            static_dir=WEB_FIXTURE,
             host="127.0.0.1",
             port=1415,
             api_url="http://127.0.0.1:8010",
@@ -274,6 +278,7 @@ class WebClientEmptyRegistryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_web_client_serves_ui_with_empty_registry(self):
         server = WebClientServer(
+            static_dir=WEB_FIXTURE,
             host="127.0.0.1",
             port=1415,
             api_url="http://127.0.0.1:8010",

@@ -46,7 +46,7 @@ class WebClientServer:
         if not index_path.is_file():
             raise FileNotFoundError(
                 f"Web client UI assets missing at {self.static_dir}. "
-                "Reinstall the backend with: pip install --user --force-reinstall myxagent"
+                "From source, run npm ci and npm run build in frontend/. For packaged installations, run: pip install --user --force-reinstall myxagent"
             )
         self.logger = logging.getLogger(self.__class__.__name__)
         self.session = WebAgentSession(

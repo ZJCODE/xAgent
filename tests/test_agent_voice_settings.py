@@ -12,6 +12,8 @@ from fastapi.testclient import TestClient
 
 from tests.test_agent_edit_setup import _write_agent
 from tests.test_voice_runtime import FakeAgent
+from tests import WEB_FIXTURE
+
 from xagent.interfaces.cli.config_editor import apply_agent_edit_setup, load_config
 from xagent.interfaces.cli.setup import build_voice_setup_schema
 from xagent.interfaces.voice.config import VoiceChannelConfig
@@ -26,7 +28,7 @@ class AgentVoiceSettingsTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
         self.agent_dir = _write_agent(self.root)
-        server = WebClientServer(host="127.0.0.1", port=1416, api_url="http://127.0.0.1:8010",
+        server = WebClientServer(static_dir=WEB_FIXTURE, host="127.0.0.1", port=1416, api_url="http://127.0.0.1:8010",
                                  config_dir=str(self.agent_dir), registry_root=self.root)
         self.server = server
         self.client = TestClient(server.app)

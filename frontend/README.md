@@ -40,7 +40,7 @@ The build writes directly to:
 ../xagent/interfaces/static/
 ```
 
-The generated files stay in the local checkout. Build them before running the Web client or the full backend test suite from source. Published Python packages include the UI and voice workers. Users installing those packages only need Python.
+The generated files stay in the local checkout. Build them before running the Web client from source. Published Python packages include the UI and voice workers. Users installing those packages only need Python.
 
 ## Release build
 

@@ -9,6 +9,8 @@ from pathlib import Path
 import yaml
 from fastapi.testclient import TestClient
 
+from tests import WEB_FIXTURE
+
 from xagent.interfaces.cli.config_editor import (
     apply_agent_edit_setup,
     build_agent_edit_setup_schema,
@@ -187,6 +189,7 @@ class AgentEditSetupRouteTests(unittest.TestCase):
             root = Path(tmpdir)
             agent_dir = _write_agent(root)
             client = TestClient(WebClientServer(
+                static_dir=WEB_FIXTURE,
                 host="127.0.0.1", port=1416, api_url="http://127.0.0.1:8010",
                 config_dir=str(agent_dir), registry_root=root,
             ).app)
@@ -206,6 +209,7 @@ class AgentEditSetupRouteTests(unittest.TestCase):
             root = Path(tmpdir)
             agent_dir = _write_agent(root)
             server = WebClientServer(
+                static_dir=WEB_FIXTURE,
                 host="127.0.0.1",
                 port=1416,
                 api_url="http://127.0.0.1:8010",

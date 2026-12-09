@@ -9,6 +9,8 @@ import yaml
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from tests import WEB_FIXTURE
+
 from xagent.core.runtime.client import RuntimeUnavailable
 from xagent.core.runtime.ownership import RuntimeOwnership
 from xagent.interfaces.base import BaseAgentRunner
@@ -38,6 +40,7 @@ class AgentInfoToolsTests(unittest.IsolatedAsyncioTestCase):
 
     def web(self):
         return WebClientServer(
+            static_dir=WEB_FIXTURE,
             host="127.0.0.1", port=1415, api_url="http://127.0.0.1:8010",
             config_dir=str(self.agent_dir), initial_agent="demo", registry_root=self.root,
         )

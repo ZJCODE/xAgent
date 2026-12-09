@@ -10,6 +10,8 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import yaml
 
+from tests import WEB_FIXTURE
+
 from xagent.interfaces.cli.agents import register_agent
 from xagent.interfaces.web.server import WebClientServer
 
@@ -48,6 +50,7 @@ class WebChannelRouteTests(unittest.IsolatedAsyncioTestCase):
         register_agent("agent_a", path=self.agent_a_path, make_active=True, root=self.root)
         register_agent("agent_b", path=self.agent_b_path, root=self.root)
         self.server = WebClientServer(
+            static_dir=WEB_FIXTURE,
             host="127.0.0.1",
             port=1415,
             api_url="http://127.0.0.1:8010",

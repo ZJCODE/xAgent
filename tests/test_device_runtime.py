@@ -26,6 +26,8 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
+from tests import WEB_FIXTURE
+
 from xagent.core.config import AgentConfig, ReplyType
 from xagent.core.runtime.client import RuntimeClient
 from xagent.integrations.devices.service import CallRequest
@@ -500,7 +502,7 @@ class DeviceRuntimeTests(unittest.IsolatedAsyncioTestCase):
         from xagent.interfaces.cli.agents import register_agent
         host, _, root, url = await self.start_host([], seed_credentials=False)
         register_agent("test_agent", path=root, make_active=True, root=root / "registry")
-        server = WebClientServer(host="127.0.0.1", port=1415, api_url=url.replace("ws://", "http://"), config_dir=str(root), initial_agent="test_agent", registry_root=root / "registry")
+        server = WebClientServer(static_dir=WEB_FIXTURE, host="127.0.0.1", port=1415, api_url=url.replace("ws://", "http://"), config_dir=str(root), initial_agent="test_agent", registry_root=root / "registry")
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url="http://web") as client:
             state = (await client.get("/api/devices")).json()
             self.assertTrue(state["runtime_available"])

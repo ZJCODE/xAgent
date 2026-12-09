@@ -13,6 +13,8 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from tests.test_agent_edit_setup import _write_agent
+from tests import WEB_FIXTURE
+
 from xagent.interfaces.server.voice_settings import (
     VOICE_PREVIEW_MAX_BYTES, VOICE_PREVIEW_TEXT, VoicePreviewInput, register_voice_settings_routes,
 )
@@ -57,7 +59,7 @@ class VoicePreviewTests(unittest.TestCase):
         config['channels']['voice'] = {'api_key': 'saved-key', 'voice': 'Daniel'}
         (self.directory / 'config.yaml').write_text(yaml.safe_dump(config))
         self.original = (self.directory / 'config.yaml').read_text()
-        server = WebClientServer(host='127.0.0.1', port=1416, api_url='http://127.0.0.1:8010',
+        server = WebClientServer(static_dir=WEB_FIXTURE, host='127.0.0.1', port=1416, api_url='http://127.0.0.1:8010',
                                  config_dir=str(self.directory), registry_root=self.root)
         self.client = TestClient(server.app)
         FakePreviewTTS.instances = []

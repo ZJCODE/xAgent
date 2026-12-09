@@ -12,6 +12,8 @@ from fastapi.testclient import TestClient
 
 from tests.test_agent_edit_setup import _write_agent
 from tests.test_voice_runtime import FakeAgent
+from tests import WEB_FIXTURE
+
 from xagent.core.runtime.host import RuntimeHost
 from xagent.integrations.devices.service import DeviceService
 from xagent.interfaces.cli.agent_runtime import handle_channel_connection
@@ -40,7 +42,7 @@ class VoiceWSMigrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             directory = _write_agent(root)
-            server = WebClientServer(host="127.0.0.1", port=1416, api_url="http://127.0.0.1:8010",
+            server = WebClientServer(static_dir=WEB_FIXTURE, host="127.0.0.1", port=1416, api_url="http://127.0.0.1:8010",
                                      config_dir=str(directory), registry_root=root)
             client = TestClient(server.app)
             for method, path in (("post", "connect"), ("post", "disconnect"),
