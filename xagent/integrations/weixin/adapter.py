@@ -7,6 +7,7 @@ import logging
 import mimetypes
 import re
 import time
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Optional
@@ -46,7 +47,7 @@ from .client import SESSION_EXPIRED_ERRCODE, WeixinApiError, WeixinClient, _erro
 from .config import WeixinAdapterConfig
 from .media import ITEM_FILE, ITEM_IMAGE, ITEM_TEXT, ITEM_VIDEO, ITEM_VOICE, InboundMedia, download_inbound_media, upload_outbound_media
 from .send import extract_text, make_client_id, split_text
-from .state import WeixinCredentials, WeixinStateStore
+from .state import ReplyReceipt, WeixinCredentials, WeixinStateStore
 
 
 WEIXIN_INBOUND_IMAGE_DIR = "assets/inbound/weixin/images"
@@ -107,6 +108,9 @@ class _MessageDeduplicator:
             return True
         self._seen[key] = now
         return False
+
+    def forget(self, key: tuple[str, str]) -> None:
+        self._seen.pop(key, None)
 
 
 class _UserChatLock:
@@ -321,6 +325,13 @@ class WeixinAdapter:
         if not self._should_route_message(message):
             return
         user_id = str(message.get("from_user_id") or "").strip()
+        try:
+            await self._route_dm(message, user_id)
+        except BaseException:
+            self._dedup.forget((user_id, _inbound_message_id(message)))
+            raise
+
+    async def _route_dm(self, message: dict[str, Any], user_id: str) -> None:
         if self._should_join_running_turn(user_id, message):
             await self._handle_dm(message, user_id=user_id)
             return
@@ -395,6 +406,15 @@ class WeixinAdapter:
         assert self._credentials is not None
         context_token = str(message.get("context_token") or "").strip()
         self._remember_context(user_id, context_token)
+        source_message_id = _inbound_message_id(message)
+        receipt = None
+        if source_message_id:
+            receipt = ReplyReceipt(
+                self.state_store.root / "replies", self._credentials.account_id,
+                user_id, source_message_id, self.config.text_max_chars,
+            )
+            if await receipt.completed():
+                return
         inbound = await self._build_inbound_payload(message)
         text = inbound.text.strip()
         if not text and inbound.attachments:
@@ -415,7 +435,6 @@ class WeixinAdapter:
         except Exception:
             self.logger.debug("Failed to record contact for subconscious", exc_info=True)
 
-        source_message_id = _inbound_message_id(message)
         chat_kwargs = self._chat_kwargs(user_id=user_id, text=text, inbound=inbound)
         context = ScheduledDeliveryContext(
             channel="weixin",
@@ -439,6 +458,7 @@ class WeixinAdapter:
                     context_token=context_token,
                     source_message_id=source_message_id,
                     chat_kwargs=chat_kwargs,
+                    receipt=receipt,
                 )
         finally:
             if typing_task is not None:
@@ -558,6 +578,7 @@ class WeixinAdapter:
         context_token: str,
         source_message_id: str,
         chat_kwargs: Optional[dict[str, Any]] = None,
+        receipt: ReplyReceipt | None = None,
     ) -> None:
         chat_events = getattr(self.agent, "chat_events", None)
         if not callable(chat_events):
@@ -570,45 +591,56 @@ class WeixinAdapter:
             delivery_timeout=AgentConfig.WEIXIN_DELIVERY_TIMEOUT_SECONDS,
         )
         sent_count = 0
+        delivered_reply = False
         try:
-            async with asyncio.timeout(timeout_seconds):
+            async with asyncio.timeout(timeout_seconds) as deadline:
                 async for event in event_source:
                     event_type = event.get("type")
-                    if event_type in {"steered", "accepted"}:
+                    if event_type == "done" and receipt and delivered_reply:
+                        async with receipt.locked():
+                            await receipt.confirm("done")
+                    if event_type not in {"message_done", "error"}:
                         continue
-                    if event_type == "message_done":
-                        content = str(event.get("content") or "").strip()
-                        attachments = self._outbound_attachments_from_event(event)
-                        if not content and not attachments:
-                            continue
-                        sent_count += 1
-                        await self._send_text_and_attachments(
-                            user_id=user_id,
-                            context_token=context_token,
-                            content=content,
-                            attachments=attachments,
-                            stable_key=f"{source_message_id or 'message'}:{sent_count}",
-                        )
-                    elif event_type == "error":
-                        sent_count += 1
-                        await self._send_text(
-                            user_id=user_id,
-                            context_token=context_token,
-                            text=str(event.get("error") or "Agent processing error."),
-                            stable_key=f"{source_message_id or 'message'}:error:{sent_count}",
-                        )
+                    sent_count += 1
+                    try:
+                        async with receipt.locked() if receipt else nullcontext():
+                            if receipt and "done" in receipt.parts:
+                                continue
+                            if event_type == "message_done":
+                                text = str(event.get("content") or "").strip()
+                                attachments = self._outbound_attachments_from_event(event)
+                                if not text and not attachments:
+                                    continue
+                                await self._send_text_and_attachments(
+                                    user_id=user_id, context_token=context_token,
+                                    content=text, attachments=attachments,
+                                    stable_key=f"{source_message_id or 'message'}:{sent_count}", receipt=receipt,
+                                )
+                                delivered_reply = True
+                            else:
+                                await self._send_text(
+                                    user_id=user_id, context_token=context_token,
+                                    text=str(event.get("error") or "Agent processing error."),
+                                    stable_key=f"{source_message_id or 'message'}:error:{sent_count}", receipt=receipt,
+                                )
+                    except Exception:
+                        # Finish the agent turn so a redelivery can replay its result.
+                        async for _ in event_source:
+                            pass
+                        raise
         except asyncio.TimeoutError:
+            if not deadline.expired() or sent_count:
+                raise
             self.logger.error(
                 "Agent call timed out after %ss for user=%s",
                 timeout_seconds,
                 _safe_id(user_id),
             )
-            if sent_count == 0:
+            async with receipt.locked() if receipt else nullcontext():
                 await self._send_text(
-                    user_id=user_id,
-                    context_token=context_token,
+                    user_id=user_id, context_token=context_token,
                     text="Agent processing timed out. Please try again.",
-                    stable_key=f"{source_message_id or 'message'}:timeout",
+                    stable_key=f"{source_message_id or 'message'}:timeout", receipt=receipt,
                 )
         finally:
             close = getattr(event_source, "aclose", None)
@@ -623,21 +655,30 @@ class WeixinAdapter:
         content: str,
         attachments: list[_WeixinOutboundAttachment],
         stable_key: str,
+        receipt: ReplyReceipt | None = None,
     ) -> None:
         explicit_attachments = self._dedupe_outbound_attachments(attachments)
         seen_paths = {attachment.path for attachment in explicit_attachments}
         text, parsed = self._split_outbound_attachments(content, seen_paths=seen_paths)
         if text.strip():
-            await self._send_text(user_id=user_id, context_token=context_token, text=text, stable_key=stable_key)
+            await self._send_text(user_id=user_id, context_token=context_token, text=text, stable_key=stable_key, receipt=receipt)
         for index, attachment in enumerate([*explicit_attachments, *parsed], start=1):
-            await self._send_attachment(user_id=user_id, context_token=context_token, attachment=attachment, stable_key=f"{stable_key}:media:{index}")
+            await self._send_attachment(
+                user_id=user_id, context_token=context_token, attachment=attachment,
+                stable_key=f"{stable_key}:media:{index}", receipt=receipt,
+            )
 
-    async def _send_text(self, *, user_id: str, context_token: str, text: str, stable_key: str) -> None:
+    async def _send_text(
+        self, *, user_id: str, context_token: str, text: str, stable_key: str, receipt: ReplyReceipt | None = None,
+    ) -> None:
         assert self.client is not None
-        chunks = split_text(self._format_message(text), self.config.text_max_chars)
+        chunks = split_text(self._format_message(text), receipt.text_limit if receipt else self.config.text_max_chars)
         for index, chunk in enumerate(chunks, start=1):
-            client_id = make_client_id(stable_key=f"{stable_key}:text:{index}")
-            await journal_delivery(f"{stable_key}:text:{index}", lambda: self._call_send_with_retries(
+            part = f"{stable_key}:text:{index}"
+            if receipt and part in receipt.parts:
+                continue
+            client_id = make_client_id(stable_key=part)
+            await journal_delivery(part, lambda: self._call_send_with_retries(
                 lambda cid=client_id, body=chunk: self.client.send_text_message(
                     to_user_id=user_id,
                     text=body,
@@ -647,13 +688,20 @@ class WeixinAdapter:
                 ),
                 label=f"text:{index}",
             ), description=f"Text part {index}", payload=chunk)
+            if receipt:
+                await receipt.confirm(part)
             if index < len(chunks) and self.config.send_chunk_delay_seconds > 0:
                 await asyncio.sleep(self.config.send_chunk_delay_seconds)
 
-    async def _send_attachment(self, *, user_id: str, context_token: str, attachment: _WeixinOutboundAttachment, stable_key: str) -> None:
+    async def _send_attachment(
+        self, *, user_id: str, context_token: str, attachment: _WeixinOutboundAttachment,
+        stable_key: str, receipt: ReplyReceipt | None = None,
+    ) -> None:
         assert self.client is not None
+        if receipt and stable_key in receipt.parts:
+            return
         if attachment.caption.strip():
-            await self._send_text(user_id=user_id, context_token=context_token, text=attachment.caption.strip(), stable_key=f"{stable_key}:caption")
+            await self._send_text(user_id=user_id, context_token=context_token, text=attachment.caption.strip(), stable_key=f"{stable_key}:caption", receipt=receipt)
         try:
             async def upload():
                 outbound = await upload_outbound_media(
@@ -684,8 +732,13 @@ class WeixinAdapter:
                 user_id=user_id,
                 context_token=context_token,
                 text=f"Attachment send failed, saved in workspace: {attachment.blob_url or self._path_to_workspace_blob_url(attachment.path)}",
-                stable_key=f"{stable_key}:error",
+                stable_key=f"{stable_key}:error", receipt=receipt,
             )
+            if receipt:
+                raise
+        else:
+            if receipt:
+                await receipt.confirm(stable_key)
 
     async def _call_send_with_retries(self, call, *, label: str) -> dict[str, Any]:
         last_error: Optional[Exception] = None

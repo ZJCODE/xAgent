@@ -1,12 +1,19 @@
 """Disk-backed state for the Weixin iLink adapter."""
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import json
 import os
 import time
+from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any, Optional
+
+from ...core.journal_commits import atomic_write_bytes
+from ...utils.file_lock import acquire_file_lock, finish_write, hold_file_lock
 
 
 @dataclass(frozen=True)
@@ -27,6 +34,42 @@ class WeixinCredentials:
         if not token or not base_url or not account_id or not user_id:
             raise ValueError("Invalid Weixin credential payload")
         return cls(token=token, base_url=base_url, account_id=account_id, user_id=user_id, saved_at=saved_at)
+
+
+class ReplyReceipt:
+    """Confirmed parts of one DM reply. Only the lock holder updates the receipt."""
+
+    def __init__(self, directory: Path, account_id: str, user_id: str, message_id: str, text_limit: int):
+        identity = json.dumps([account_id, user_id, message_id], ensure_ascii=False).encode()
+        digest = hashlib.sha256(identity).hexdigest()
+        self.path = directory / digest[:2] / (digest + ".json")
+        # A bounded set of OS locks also covers overlapping adapter lifetimes.
+        self.lock_path = self.path.parent / "delivery.lock"
+        self.parts: set[str] = set()
+        self.text_limit = text_limit
+
+    def _load(self) -> dict:
+        try:
+            return json.loads(self.path.read_bytes())
+        except FileNotFoundError:
+            return {}
+
+    async def completed(self) -> bool:
+        return "done" in (await asyncio.to_thread(self._load)).get("parts", ())
+
+    @asynccontextmanager
+    async def locked(self):
+        async with hold_file_lock(partial(acquire_file_lock, self.lock_path)):
+            data = await asyncio.to_thread(self._load)
+            self.parts = set(data.get("parts", ()))
+            self.text_limit = data.get("text_limit", self.text_limit)
+            yield self
+
+    async def confirm(self, part: str) -> None:
+        if part not in self.parts:
+            self.parts.add(part)
+            data = {"parts": sorted(self.parts), "text_limit": self.text_limit}
+            await finish_write(asyncio.to_thread(atomic_write_bytes, self.path, json.dumps(data).encode()))
 
 
 class WeixinStateStore:
