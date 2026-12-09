@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 import inspect
 import re
 from pathlib import Path
@@ -84,6 +85,18 @@ def strip_diary_headings(text: str) -> str:
     return "\n".join(lines).strip()
 
 
+def workspace_markdown_links(
+    text: str, workspace_root: str | Path | None,
+) -> Iterator[tuple[tuple[int, int], Path, str]]:
+    """Yield validated links, visiting images first to preserve attachment order."""
+    for pattern in (_MARKDOWN_IMAGE_RE, _MARKDOWN_LINK_RE):
+        for match in pattern.finditer(text):
+            path = resolve_outbound_workspace_path(match.group(2), workspace_root)
+            if path is not None:
+                caption = match.group(1).strip() if pattern is _MARKDOWN_IMAGE_RE else ""
+                yield match.span(), path, caption
+
+
 def extract_outbound_workspace_attachments(
     text: str,
     workspace_root: str | Path | None,
@@ -98,31 +111,15 @@ def extract_outbound_workspace_attachments(
     attachments: list[dict[str, Any]] = []
     spans: list[tuple[int, int]] = []
 
-    def collect(match: re.Match[str], *, is_image: bool) -> None:
-        label = (match.group(1) or "").strip()
-        target = (match.group(2) or "").strip()
-        resolved = resolve_outbound_workspace_path(target, root)
-        if resolved is None:
-            return
-        spans.append(match.span())
-        attachment = workspace_attachment_from_path(
-            resolved,
-            root,
-            caption=label if is_image else "",
-        )
+    for span, path, caption in workspace_markdown_links(text, root):
+        spans.append(span)
+        attachment = workspace_attachment_from_path(path, root, caption=caption)
         if not attachment:
-            return
+            continue
         key = str(attachment.get("path") or attachment.get("blob_url") or "")
         if key and key not in seen:
             seen.add(key)
             attachments.append(attachment)
-
-    for match in _MARKDOWN_IMAGE_RE.finditer(text):
-        collect(match, is_image=True)
-    for match in _MARKDOWN_LINK_RE.finditer(text):
-        collect(match, is_image=False)
-    if not spans:
-        return text, []
     return remove_text_spans(text, spans), attachments
 
 

@@ -231,7 +231,7 @@ export function formStateToCreateInput(state: TaskFormState): TaskCreateInput {
     title: normalizedTitle(state.title),
     content: state.content.trim(),
     channel: "api",
-    ...schedulePayloadForCreate(state),
+    ...schedulePayload(state),
   };
 }
 
@@ -251,7 +251,7 @@ export function formStateToUpdateInput(state: TaskFormState, original: Scheduled
 
   return {
     ...patch,
-    ...schedulePayloadForUpdate(state, original),
+    ...schedulePayload(state, original),
   };
 }
 
@@ -283,7 +283,7 @@ export function toApiTime(value: string): string {
   return text.length === 5 ? `${text}:00` : text;
 }
 
-function schedulePayloadForCreate(state: TaskFormState): Partial<TaskCreateInput> {
+function schedulePayload(state: TaskFormState, original?: ScheduledTaskItem): Partial<TaskUpdateInput> {
   if (state.scheduleKind === "oneshot") {
     return state.oneShotMode === "delay"
       ? { delay_seconds: minutesToSeconds(state.delayMinutes) }
@@ -302,29 +302,7 @@ function schedulePayloadForCreate(state: TaskFormState): Partial<TaskCreateInput
     return { recurrence: [monthlyRecurrenceRule(state)] };
   }
 
-  return intervalPayload(state);
-}
-
-function schedulePayloadForUpdate(state: TaskFormState, original: ScheduledTaskItem): Partial<TaskUpdateInput> {
-  if (state.scheduleKind === "oneshot") {
-    return state.oneShotMode === "delay"
-      ? { delay_seconds: minutesToSeconds(state.delayMinutes) }
-      : { run_at: toApiDateTime(state.runAt) };
-  }
-
-  if (state.scheduleKind === "daily") {
-    return { recurrence: [{ kind: "daily", time: toApiTime(state.dailyTime) }] };
-  }
-
-  if (state.scheduleKind === "weekly") {
-    return { recurrence: [{ kind: "weekly", time: toApiTime(state.weeklyTime), weekdays: state.weekdays }] };
-  }
-
-  if (state.scheduleKind === "monthly") {
-    return { recurrence: [monthlyRecurrenceRule(state)] };
-  }
-
-  if (inferScheduleKind(original) === "interval") {
+  if (!original || inferScheduleKind(original) === "interval") {
     return intervalPayload(state);
   }
 

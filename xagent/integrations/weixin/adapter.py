@@ -7,22 +7,21 @@ import logging
 import mimetypes
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Optional
-from urllib.parse import unquote, urlparse
 
 import httpx
 
 from ...core.agent import Agent
 from ...core.config import AgentConfig
-from ...core.outbound import remove_text_spans, resolve_outbound_workspace_path
+from ...core.outbound import remove_text_spans, resolve_outbound_workspace_path, workspace_markdown_links
+from ...core.runtime.tasks import run_scheduled_turn
 from ...core.runtime.task_receipts import (
     DeliveryRejectedError, DeliveryUncertainError, is_strict_task_delivery, journal_delivery, strict_task_delivery,
 )
 from ...core.runtime import (
     ScheduledDeliveryContext,
-    collect_scheduled_turn_events,
     current_delivery_context,
     SubconsciousDelivery,
     persist_subconscious_delivery,
@@ -41,7 +40,6 @@ from ...utils.image_utils import (
     DEFAULT_IMAGE_TRANSPORT_MAX_BYTES,
     DEFAULT_IMAGE_TRANSPORT_MAX_EDGE,
     compress_image_bytes_for_transport,
-    workspace_blob_relative_path,
     workspace_blob_url,
 )
 from .client import SESSION_EXPIRED_ERRCODE, WeixinApiError, WeixinClient, _error_code, raise_for_api_error
@@ -53,8 +51,6 @@ from .state import WeixinCredentials, WeixinStateStore
 
 WEIXIN_INBOUND_IMAGE_DIR = "assets/inbound/weixin/images"
 WEIXIN_ATTACHMENT_DIR = "assets/inbound/weixin/files"
-_MARKDOWN_IMAGE_RE = re.compile(r"!\[[^\]]*\]\(([^)]+)\)")
-_MARKDOWN_LINK_RE = re.compile(r"(?<!!)\[[^\]]+\]\(([^)]+)\)")
 _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
 
@@ -64,12 +60,6 @@ class _WeixinOutboundAttachment:
     path: Path
     caption: str = ""
     blob_url: str = ""
-
-
-@dataclass(frozen=True)
-class _WeixinScheduledTaskResult:
-    content: str
-    attachments: list[_WeixinOutboundAttachment]
 
 
 @dataclass(frozen=True)
@@ -755,13 +745,25 @@ class WeixinAdapter:
         return task.kind == "task" and task.delivery_channel == "weixin" and self.client is not None
 
     async def execute_scheduled_task(self, task) -> dict[str, Any]:
+        if task.task_type == "message":
+            content = task.content.strip()
+            if not content:
+                raise ValueError("scheduled Weixin task produced no content")
+            return {"content": content, "attachments": []}
+        if task.task_type != "agent":
+            raise ValueError(f"unsupported scheduled Weixin task type: {task.task_type}")
         user_id = str(task.target.get("user_id") or task.delivery_user_id or "").strip()
-        result = await self._scheduled_task_result(task, user_id=user_id)
-        if not result.content and not result.attachments:
-            raise ValueError("scheduled Weixin task produced no content")
-        return {"content": result.content, "attachments": [
-            {"kind": attachment.kind, "path": str(attachment.path), "caption": attachment.caption,
-             "blob_url": attachment.blob_url} for attachment in result.attachments
+        parent = current_delivery_context()
+        context = ScheduledDeliveryContext(
+            channel="weixin", user_id=user_id, target=task.target,
+            metadata={**(parent.metadata if parent else {}), "source": "scheduled_task", "task_id": task.task_id},
+        )
+        content, raw = await run_scheduled_turn(self.agent, task, context)
+        attachments = self._outbound_attachments_from_event({"attachments": raw})
+        if not content and not attachments:
+            raise ValueError("scheduled Weixin task produced no final result")
+        return {"content": content, "attachments": [
+            {**asdict(item), "path": str(item.path)} for item in attachments
         ]}
 
     async def deliver_scheduled_task(self, task, prepared: dict[str, Any], run_id: str) -> dict[str, Any]:
@@ -771,18 +773,19 @@ class WeixinAdapter:
         context_token = self._context_tokens.get(user_id)
         if not context_token:
             raise ValueError(f"scheduled Weixin task cannot send to {user_id}: no cached context_token")
-        result = _WeixinScheduledTaskResult(str(prepared.get("content") or ""), [
+        content = str(prepared.get("content") or "")
+        attachments = [
             _WeixinOutboundAttachment(kind=item["kind"], path=Path(item["path"]),
                                       caption=str(item.get("caption") or ""), blob_url=str(item.get("blob_url") or ""))
             for item in prepared.get("attachments", [])
-        ])
-        if not result.content and not result.attachments:
+        ]
+        if not content and not attachments:
             raise ValueError("scheduled Weixin task produced no content")
         await self._send_text_and_attachments(
             user_id=user_id,
             context_token=context_token,
-            content=result.content,
-            attachments=result.attachments,
+            content=content,
+            attachments=attachments,
             stable_key=f"scheduled:{run_id}",
         )
         return {"accepted": True, "transport": "weixin", "request_id": run_id}
@@ -820,41 +823,6 @@ class WeixinAdapter:
         except Exception:
             self.logger.debug("Failed to persist Weixin subconscious delivery", exc_info=True)
 
-    async def _scheduled_task_result(self, task, *, user_id: str) -> _WeixinScheduledTaskResult:
-        if task.task_type == "message":
-            return _WeixinScheduledTaskResult(task.content.strip(), [])
-        if task.task_type != "agent":
-            raise ValueError(f"unsupported scheduled Weixin task type: {task.task_type}")
-        chat_events = getattr(self.agent, "chat_events", None)
-        if not callable(chat_events):
-            raise RuntimeError("Agent does not support chat_events().")
-        prompt = str(task.content or "").strip()
-        context = ScheduledDeliveryContext(
-            channel="weixin",
-            user_id=user_id,
-            target=task.target,
-            metadata={**(current_delivery_context().metadata if current_delivery_context() else {}),
-                      "source": "scheduled_task", "task_id": task.task_id},
-        )
-        with scheduled_delivery_context(context):
-            content, raw_attachments, last_error = await collect_scheduled_turn_events(
-                chat_events(
-                    user_message=prompt,
-                    user_id=user_id,
-                    stream=False,
-                    channel="weixin",
-                    inbox_kind="scheduled_turn",
-                )
-            )
-        attachments = self._dedupe_outbound_attachments(
-            self._outbound_attachments_from_event({"attachments": raw_attachments})
-        )
-        if not content and not attachments:
-            if last_error:
-                raise RuntimeError(last_error)
-            raise ValueError("scheduled Weixin task produced no final result")
-        return _WeixinScheduledTaskResult(content, attachments)
-
     def _split_outbound_attachments(self, text: str, *, seen_paths: Optional[set[Path]] = None) -> tuple[str, list[_WeixinOutboundAttachment]]:
         if not isinstance(text, str) or not text:
             return "", []
@@ -862,14 +830,10 @@ class WeixinAdapter:
         attachments: list[_WeixinOutboundAttachment] = []
         spans: list[tuple[int, int]] = []
 
-        def add(match: re.Match[str]) -> None:
-            source = match.group(1).strip()
-            path = self._resolve_outbound_workspace_path(source)
-            if path is None:
-                return
-            spans.append(match.span())
+        for span, path, _ in workspace_markdown_links(text, self._agent_workspace_root()):
+            spans.append(span)
             if path in seen_paths:
-                return
+                continue
             attachments.append(_WeixinOutboundAttachment(
                 kind="image" if self._is_outbound_image(path) else "file",
                 path=path,
@@ -877,13 +841,7 @@ class WeixinAdapter:
             ))
             seen_paths.add(path)
 
-        for match in _MARKDOWN_IMAGE_RE.finditer(text):
-            add(match)
-        for match in _MARKDOWN_LINK_RE.finditer(text):
-            add(match)
-        if not spans:
-            return text, []
-        return _remove_spans(text, spans), attachments
+        return remove_text_spans(text, spans), attachments
 
     def _outbound_attachments_from_event(self, event: dict[str, Any]) -> list[_WeixinOutboundAttachment]:
         raw = event.get("attachments")
@@ -981,7 +939,3 @@ def _media_failure_note(item: dict[str, Any]) -> str:
     if item_type == ITEM_VOICE:
         return "[Received voice message - download failed]"
     return "[Received media - download failed]"
-
-
-def _remove_spans(text: str, spans: list[tuple[int, int]]) -> str:
-    return remove_text_spans(text, spans)

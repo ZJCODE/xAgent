@@ -30,7 +30,7 @@ def create_attach_artifact_tool(*, workspace_dir: str):
         },
     )
     async def attach_artifact(path: str, caption: Optional[str] = None) -> dict:
-        resolved_path = _resolve_workspace_artifact_path(path, workspace_root)
+        resolved_path = resolve_workspace_file_path(path, workspace_root)
         if resolved_path is None:
             return _artifact_error("Artifact path must stay inside the workspace")
         if not resolved_path.exists():
@@ -79,10 +79,6 @@ def artifact_attachment_description(tool_name: str, result: dict) -> str:
 def artifact_attachments(result: dict) -> list[dict]:
     artifact = result.get("artifact")
     return [dict(artifact)] if isinstance(artifact, dict) else []
-
-
-def _resolve_workspace_artifact_path(source: str, workspace_root: Path) -> Optional[Path]:
-    return resolve_workspace_file_path(source, workspace_root)
 
 
 def _artifact_error(message: str) -> dict:

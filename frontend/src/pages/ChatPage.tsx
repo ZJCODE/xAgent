@@ -31,61 +31,14 @@ import { DEFAULT_WEB_USER_ID, useChat } from "../context/ChatContext";
 import { agentDisplayName, useLocale } from "../context/LocaleContext";
 import { useNavigation } from "../context/NavigationContext";
 import { useAgentRuntime } from "../context/AgentRuntimeContext";
-import { classNames, formatBytes } from "../lib/format";
+import { attachmentLabel, attachmentUrl, fileAttachments, FilePreviewBubble, isImageAttachment, messageImageUrls } from "../components/MessageAttachments";
+import { classNames } from "../lib/format";
 import type { AgentRuntimeStatus, AttachmentAsset, ChatPanelState } from "../types";
-
-function attachmentUrl(attachment: AttachmentAsset): string {
-  return attachment.blob_url || (attachment.path ? `/api/workspace/blob?path=${encodeURIComponent(attachment.path)}` : "");
-}
-
-function attachmentLabel(attachment: AttachmentAsset): string {
-  return (
-    attachment.caption ||
-    attachment.original_name ||
-    attachment.file_name ||
-    attachment.path?.split("/").pop() ||
-    "Attachment"
-  );
-}
-
-function isImageAttachment(attachment: AttachmentAsset): boolean {
-  return attachment.kind === "image" || Boolean(attachment.mime_type?.startsWith("image/"));
-}
-
-function imageUrlsFromAttachments(attachments?: AttachmentAsset[]): string[] {
-  return (attachments || []).filter(isImageAttachment).map(attachmentUrl).filter(Boolean);
-}
-
-function imageUrlsForMessage(message: ChatPanelState["messages"][number]): string[] {
-  const urls = [...(message.images || []), ...imageUrlsFromAttachments(message.attachments)];
-  return urls.filter((url, index) => url && urls.indexOf(url) === index);
-}
-
-function fileAttachments(attachments?: AttachmentAsset[]): AttachmentAsset[] {
-  return (attachments || []).filter((attachment) => !isImageAttachment(attachment));
-}
 
 function agentInitial(label: string): string {
   const trimmed = label.trim();
   if (!trimmed) return "A";
   return Array.from(trimmed)[0]?.toUpperCase() || "A";
-}
-
-function FilePreviewBubble({ attachment }: { attachment: AttachmentAsset }) {
-  const url = attachmentUrl(attachment);
-  const label = attachmentLabel(attachment);
-  const size = formatBytes(attachment.size_bytes);
-  return (
-    <a className="file-preview-bubble" href={url} target="_blank" rel="noreferrer" download={label}>
-      <span className="file-preview-icon" aria-hidden="true">
-        <FileIcon size={22} />
-      </span>
-      <span className="file-preview-meta">
-        <span className="file-preview-name">{label}</span>
-        {size ? <span className="file-preview-size">{size}</span> : null}
-      </span>
-    </a>
-  );
 }
 
 function ChatMessageView({
@@ -104,7 +57,7 @@ function ChatMessageView({
   const { t, trBackend } = useLocale();
   const isUser = message.role === "user";
   const isObservation = message.role === "observation";
-  const images = imageUrlsForMessage(message);
+  const images = messageImageUrls(message.images || [], message.attachments);
   const files = fileAttachments(message.attachments);
   const hasTextBubble = Boolean(message.content || (message.pending && !showProgress));
   const persistedImageCount = !images.length ? message.imageCount || 0 : 0;

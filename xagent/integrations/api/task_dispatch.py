@@ -4,29 +4,16 @@ from __future__ import annotations
 
 import logging
 import time
-from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Optional
 
 from ...core.agent import Agent
 from ...core.config import AgentConfig
-from ...core.runtime import (
-    ScheduledDeliveryContext,
-    collect_scheduled_turn_events,
-    current_delivery_context,
-    scheduled_delivery_context,
-)
-from ...schemas.attachment import dedupe_attachments
-from ...schemas.attachment import ATTACHMENT_METADATA_KEY
+from ...core.runtime.tasks import run_scheduled_turn, task_delivery_context
+from ...schemas.attachment import ATTACHMENT_METADATA_KEY, dedupe_attachments
 from ...schemas import Message, RoleType
 from .chat_service import ChatService
 from .constants import CHANNEL_API
 from .delivery import DeliveryBus
-
-
-@dataclass(frozen=True)
-class ScheduledTaskResult:
-    content: str
-    attachments: List[Dict[str, Any]] = field(default_factory=list)
 
 
 class TaskDispatchService:
@@ -53,10 +40,30 @@ class TaskDispatchService:
         return task.delivery_channel in (CHANNEL_API, "", "local")
 
     async def execute(self, task) -> dict[str, Any]:
-        result = await self._scheduled_task_result(task)
-        if not result.content and not result.attachments:
-            raise ValueError("scheduled task produced no content")
-        return {"content": result.content, "attachments": result.attachments}
+        if task.task_type == "message":
+            content = task.content.strip()
+            if not content:
+                raise ValueError("scheduled task produced no content")
+            return {"content": content, "attachments": []}
+        if task.task_type != "agent":
+            raise ValueError(f"unsupported scheduled task type: {task.task_type}")
+
+        user_id = task.delivery_user_id or str(task.target.get("user_id") or AgentConfig.DEFAULT_USER_ID)
+        context = task_delivery_context(task, task.delivery_channel, user_id)
+        channel = CHANNEL_API if context.channel in ("local", "") else context.channel
+        await self.chat.acquire_slot()
+        try:
+            deadline = time.monotonic() + self.chat.turn_timeout_seconds
+            content, raw = await run_scheduled_turn(
+                self.agent, task, context, channel=channel,
+                wrap_events=lambda events: self.chat._iterate_before_deadline(events, deadline),
+            )
+        finally:
+            self.chat.release_slot()
+        attachments = dedupe_attachments(raw)
+        if not content and not attachments:
+            raise ValueError("scheduled task produced no final result")
+        return {"content": content, "attachments": attachments}
 
     async def deliver(self, task, result: dict[str, Any], run_id: str) -> dict[str, Any]:
         user_id = task.delivery_user_id or str(task.target.get("user_id") or "")
@@ -109,71 +116,4 @@ class TaskDispatchService:
             attachments=result.get("attachments") or [],
         )
         return {"accepted": True, "transport": "durable_history",
-                "message_cursor": (stored_message.metadata or {}).get(AgentConfig.MESSAGE_STORAGE_CURSOR_KEY)
-                if stored_message is not None else None}
-
-    async def _scheduled_task_result(self, task) -> ScheduledTaskResult:
-        task_type = task.task_type
-        if task_type == "message":
-            return ScheduledTaskResult(task.content.strip())
-        if task_type != "agent":
-            raise ValueError(f"unsupported scheduled task type: {task_type}")
-
-        user_id = task.delivery_user_id or str(task.target.get("user_id") or AgentConfig.DEFAULT_USER_ID)
-        prompt = str(task.content or "").strip()
-        context = ScheduledDeliveryContext(
-            channel=task.delivery_channel,
-            user_id=user_id,
-            target=task.delivery.get("target") if isinstance(task.delivery.get("target"), dict) else {},
-            metadata={
-                **(current_delivery_context().metadata if current_delivery_context() else {}),
-                "source": "scheduled_task",
-                "task_id": task.task_id,
-                "task_name": task.name,
-                "task_type": task.task_type,
-            },
-        )
-        await self.chat.acquire_slot()
-        try:
-            chat_events = getattr(self.agent, "chat_events", None)
-            if not callable(chat_events):
-                raise RuntimeError("Agent does not support chat_events().")
-            deadline = time.monotonic() + self.chat.turn_timeout_seconds
-            with scheduled_delivery_context(context):
-                return await self._scheduled_agent_event_result(
-                    chat_events,
-                    prompt=prompt,
-                    user_id=user_id,
-                    channel=CHANNEL_API if task.delivery_channel in (CHANNEL_API, "", "local") else task.delivery_channel,
-                    deadline=deadline,
-                )
-        finally:
-            self.chat.release_slot()
-
-    async def _scheduled_agent_event_result(
-        self,
-        chat_events,
-        *,
-        prompt: str,
-        user_id: str,
-        channel: str,
-        deadline: float,
-    ) -> ScheduledTaskResult:
-        final_content, raw_attachments, last_error = await collect_scheduled_turn_events(
-            self.chat._iterate_before_deadline(
-                chat_events(
-                    user_message=prompt,
-                    user_id=user_id,
-                    stream=False,
-                    channel=channel,
-                    inbox_kind="scheduled_turn",
-                ),
-                deadline,
-            )
-        )
-        final_attachments = dedupe_attachments(raw_attachments)
-        if final_content or final_attachments:
-            return ScheduledTaskResult(final_content, final_attachments)
-        if last_error:
-            raise RuntimeError(last_error)
-        raise ValueError("scheduled task produced no final result")
+                "message_cursor": (stored_message.metadata or {}).get(AgentConfig.MESSAGE_STORAGE_CURSOR_KEY)}

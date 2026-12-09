@@ -1,4 +1,4 @@
-import { Clock3, FileIcon, Radio, RefreshCw } from "lucide-react";
+import { Clock3, Radio, RefreshCw } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Markdown } from "../components/Markdown";
 import {
@@ -15,7 +15,8 @@ import { useAgentSession } from "../context/AgentSessionContext";
 import { agentDisplayName, useLocale } from "../context/LocaleContext";
 import { useNavigation } from "../context/NavigationContext";
 import { getMessages, searchMessages } from "../lib/api";
-import { classNames, formatBytes, formatTimestamp } from "../lib/format";
+import { attachmentUrl, fileAttachments, FilePreviewBubble, messageImageUrls } from "../components/MessageAttachments";
+import { classNames, formatTimestamp } from "../lib/format";
 import {
   buildPersonDirectory,
   describeMessagePresentation,
@@ -23,63 +24,12 @@ import {
   matchesMessageCategory,
   type MessageCategoryFilter,
 } from "../lib/messagePresentation";
-import type { AttachmentAsset, MessageItem, MessageSearchResult } from "../types";
+import type { MessageItem, MessageSearchResult } from "../types";
 
 const PAGE_SIZE = 50;
 
 function isSearchResult(message: MessageItem | MessageSearchResult): message is MessageSearchResult {
   return Array.isArray((message as MessageSearchResult).matched_in);
-}
-
-function workspaceBlobUrlFromPath(path: string): string {
-  return `/api/workspace/blob?path=${encodeURIComponent(path)}`;
-}
-
-function attachmentUrl(attachment: AttachmentAsset): string {
-  return attachment.blob_url || (attachment.path ? workspaceBlobUrlFromPath(attachment.path) : "");
-}
-
-function attachmentLabel(attachment: AttachmentAsset): string {
-  return (
-    attachment.caption ||
-    attachment.original_name ||
-    attachment.file_name ||
-    attachment.path?.split("/").pop() ||
-    "Attachment"
-  );
-}
-
-function messageImageUrls(message: MessageItem | MessageSearchResult): string[] {
-  const attachmentImages = (message.attachments || [])
-    .filter((attachment) => attachment.kind === "image" || Boolean(attachment.mime_type?.startsWith("image/")))
-    .map((attachment) => attachmentUrl(attachment));
-  return [
-    ...(message.images || []).map((image) => image.blob_url || image.external_url || "").filter(Boolean),
-    ...attachmentImages,
-  ].filter((url, index, urls) => url && urls.indexOf(url) === index);
-}
-
-function messageFileAttachments(message: MessageItem | MessageSearchResult): AttachmentAsset[] {
-  return (message.attachments || []).filter(
-    (attachment) => !(attachment.kind === "image" || attachment.mime_type?.startsWith("image/")),
-  );
-}
-
-function FileArchivePreview({ attachment }: { attachment: AttachmentAsset }) {
-  const url = attachmentUrl(attachment);
-  const label = attachmentLabel(attachment);
-  const size = formatBytes(attachment.size_bytes);
-  return (
-    <a className="file-preview-bubble archive-file-preview" href={url} target="_blank" rel="noreferrer" download={label}>
-      <span className="file-preview-icon" aria-hidden="true">
-        <FileIcon size={26} />
-      </span>
-      <span className="file-preview-meta">
-        <span className="file-preview-name">{label}</span>
-        {size ? <span className="file-preview-size">{size}</span> : null}
-      </span>
-    </a>
-  );
 }
 
 export function MessagePage() {
@@ -278,8 +228,10 @@ export function MessagePage() {
                 );
               }
 
-              const imageUrls = messageImageUrls(message);
-              const files = messageFileAttachments(message);
+              const imageUrls = messageImageUrls(
+                (message.images || []).map(image => image.blob_url || image.external_url || ""), message.attachments,
+              );
+              const files = fileAttachments(message.attachments);
               const metaSegments = [
                 presentation.deviceMeta,
                 presentation.roomLabel,
@@ -374,7 +326,7 @@ export function MessagePage() {
                   {files.length ? (
                     <div className="message-archive-media">
                       {files.map((attachment, attachmentIndex) => (
-                        <FileArchivePreview
+                        <FilePreviewBubble archive
                           key={`${message.timestamp}-${attachmentIndex}-${attachmentUrl(attachment)}`}
                           attachment={attachment}
                         />

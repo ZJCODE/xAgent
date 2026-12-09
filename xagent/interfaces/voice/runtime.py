@@ -14,11 +14,10 @@ from typing import Any, AsyncIterator, Iterable, Iterator, Optional, Protocol
 
 from xagent.core.config import AgentConfig
 from xagent.core.formatters.context import RoomContextEntry, format_room_context
+from xagent.core.runtime.tasks import run_scheduled_turn, task_delivery_context
 from xagent.core.runtime import (
     ScheduledDeliveryContext,
     ScheduledTaskRecord,
-    collect_scheduled_turn_events,
-    current_delivery_context,
     SubconsciousDelivery,
     persist_subconscious_delivery,
     resolve_contacts_path,
@@ -1162,38 +1161,27 @@ class VoiceRuntime:
         if started:
             self.output("")
 
-    def _delivery_context(
-        self,
-        *,
-        task: ScheduledTaskRecord | None = None,
-        user_id: str | None = None,
-    ) -> ScheduledDeliveryContext:
+    def _delivery_context(self, *, user_id: str) -> ScheduledDeliveryContext:
         resolved_user = user_id or self.options.user_id
-        if task is None:
-            return ScheduledDeliveryContext(
-                channel="voice",
-                user_id=resolved_user,
-                target=self._delivery_target(resolved_user),
-                metadata={"source": "voice"},
-            )
         return ScheduledDeliveryContext(
-            channel="voice",
-            user_id=task.delivery_user_id or self.options.user_id,
-            target=task.delivery.get("target") if isinstance(task.delivery.get("target"), dict) else {},
-            metadata={
-                **(current_delivery_context().metadata if current_delivery_context() else {}),
-                "source": "scheduled_task",
-                "task_id": task.task_id,
-                "task_name": task.name,
-                "task_type": task.task_type,
-            },
+            channel="voice", user_id=resolved_user, target=self._delivery_target(resolved_user),
+            metadata={"source": "voice"},
         )
 
     def _can_handle_scheduled_task(self, task: ScheduledTaskRecord) -> bool:
         return self._allow_proactive_output and task.kind == "task" and task.delivery_channel == "voice"
 
     async def execute_scheduled_task(self, task: ScheduledTaskRecord) -> dict[str, Any]:
-        text = await self._scheduled_task_text(task)
+        if task.task_type == "message":
+            text = task.content.strip()
+        elif task.task_type == "agent":
+            user_id = task.delivery_user_id or self.options.user_id
+            text, _ = await run_scheduled_turn(
+                self.agent, task, task_delivery_context(task, "voice", user_id),
+                user_id=user_id or AgentConfig.DEFAULT_USER_ID, channel_instructions=VOICE_CHANNEL_INSTRUCTIONS,
+            )
+        else:
+            raise ValueError(f"unsupported scheduled voice task type: {task.task_type}")
         if not text:
             raise ValueError("scheduled voice task produced no content")
         return {"content": text, "attachments": []}
@@ -1280,28 +1268,6 @@ class VoiceRuntime:
                 await asyncio.sleep(25.0)
         except asyncio.CancelledError:
             return
-
-    async def _scheduled_task_text(self, task: ScheduledTaskRecord) -> str:
-        if task.task_type == "message":
-            return task.content.strip()
-        if task.task_type != "agent":
-            raise ValueError(f"unsupported scheduled voice task type: {task.task_type}")
-
-        prompt = str(task.content or "").strip()
-        with scheduled_delivery_context(self._delivery_context(task=task)):
-            final_content, _raw_attachments, last_error = await collect_scheduled_turn_events(
-                self.agent.chat_events(
-                    user_message=prompt,
-                    user_id=task.delivery_user_id or self.options.user_id or AgentConfig.DEFAULT_USER_ID,
-                    stream=False,
-                    channel="voice",
-                    inbox_kind="scheduled_turn",
-                    channel_instructions=VOICE_CHANNEL_INSTRUCTIONS,
-                )
-            )
-            if not final_content and last_error:
-                raise RuntimeError(last_error)
-            return final_content
 
 
 async def _single_text_stream(text: str) -> AsyncIterator[str]:

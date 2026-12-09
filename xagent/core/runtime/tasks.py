@@ -615,13 +615,40 @@ def _rewrite_pending_task(tasks_dir, record, payload):
     return get_scheduled_task(tasks_dir, record.task_id)
 
 
+def task_delivery_context(task: ScheduledTaskRecord, channel: str, user_id: str) -> ScheduledDeliveryContext:
+    parent = current_delivery_context()
+    target = task.delivery.get("target")
+    return ScheduledDeliveryContext(
+        channel=channel, user_id=user_id, target=target if isinstance(target, dict) else {},
+        metadata={**(parent.metadata if parent else {}), "source": "scheduled_task",
+                  "task_id": task.task_id, "task_name": task.name, "task_type": task.task_type},
+    )
+
+
+async def run_scheduled_turn(
+    agent, task: ScheduledTaskRecord, context: ScheduledDeliveryContext, *,
+    channel: str | None = None, user_id: str | None = None, wrap_events=None, **options,
+) -> tuple[str, list[dict[str, Any]]]:
+    """Run one scheduled chat within its delivery context and consume its final replies."""
+    chat_events = getattr(agent, "chat_events", None)
+    if not callable(chat_events):
+        raise RuntimeError("Agent does not support chat_events().")
+    with scheduled_delivery_context(context):
+        events = chat_events(
+            user_message=str(task.content or "").strip(), stream=False, inbox_kind="scheduled_turn",
+            channel=context.channel if channel is None else channel,
+            user_id=context.user_id if user_id is None else user_id, **options,
+        )
+        content, attachments, _ = await collect_scheduled_turn_events(wrap_events(events) if wrap_events else events)
+        return content, attachments
+
+
 async def collect_scheduled_turn_events(
     event_stream,
 ) -> tuple[str, list[dict[str, Any]], str]:
     """Consume a scheduled agent turn event stream and return (final_content, raw_attachments, last_error)."""
     final_content = ""
     raw_attachments: list[dict[str, Any]] = []
-    last_error = ""
     try:
         async for event in event_stream:
             event_type = event.get("type")
@@ -640,7 +667,7 @@ async def collect_scheduled_turn_events(
         close = getattr(event_stream, "aclose", None)
         if callable(close):
             await close()
-    return final_content, raw_attachments, last_error
+    return final_content, raw_attachments, ""
 
 
 class AsyncTaskScheduler:

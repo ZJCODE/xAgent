@@ -1,7 +1,6 @@
 """Consumers retain files when a tool delivery is followed by a text reply."""
 
 import tempfile
-import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -38,22 +37,22 @@ class ArtifactContinuationDeliveryTests(unittest.IsolatedAsyncioTestCase):
         chat = ChatService(agent, contacts_file=self.root / "contacts.json", limits=ChatLimits())
         service = TaskDispatchService(agent, chat=chat, delivery=None)
 
-        result = await service._scheduled_agent_event_result(
-            self.events, prompt="Send reports", user_id="alice", channel="api", deadline=time.monotonic() + 5,
-        )
+        task = SimpleNamespace(task_type="agent", name="reports", task_id="reports", content="Send reports",
+                               target={}, delivery={}, delivery_channel="api", delivery_user_id="alice")
+        result = await service.execute(task)
 
-        self.assertEqual(result.content, "Both reports are ready.")
-        self.assertEqual([attachment["path"] for attachment in result.attachments], ["first.txt", "second.txt"])
+        self.assertEqual(result["content"], "Both reports are ready.")
+        self.assertEqual([attachment["path"] for attachment in result["attachments"]], ["first.txt", "second.txt"])
 
     async def test_weixin_scheduled_result_keeps_text_and_all_attachments(self):
         adapter = WeixinAdapter.__new__(WeixinAdapter)
         adapter.agent = SimpleNamespace(workspace_dir=self.root, chat_events=self.events)
-        task = SimpleNamespace(task_type="agent", content="Send reports", target={}, task_id="reports")
+        task = SimpleNamespace(task_type="agent", content="Send reports", target={}, delivery_user_id="alice", task_id="reports")
 
-        result = await adapter._scheduled_task_result(task, user_id="alice")
+        result = await adapter.execute_scheduled_task(task)
 
-        self.assertEqual(result.content, "Both reports are ready.")
-        self.assertEqual([attachment.path.name for attachment in result.attachments], ["first.txt", "second.txt"])
+        self.assertEqual(result["content"], "Both reports are ready.")
+        self.assertEqual([Path(attachment["path"]).name for attachment in result["attachments"]], ["first.txt", "second.txt"])
 
     async def test_http_response_and_duplicate_request_keep_text_and_all_attachments(self):
         agent = chat_test.AgentChatFlowTests()._build_agent(chat_test.InMemoryMessageStorage(), chat_test.CapturingModelClient([]))
