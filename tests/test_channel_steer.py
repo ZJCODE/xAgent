@@ -445,6 +445,56 @@ def _assert_notices_absent(test, texts):
 
 
 class WeixinChannelSteerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_original_retry_and_followup_replay_with_cold_weixin_cache(self):
+        for id_field in ("message_id", "client_id"):
+            for with_followup in (False, True):
+                with self.subTest(id_field=id_field, with_followup=with_followup), tempfile.TemporaryDirectory() as root:
+                    started, release = asyncio.Event(), asyncio.Event()
+                    calls = []
+
+                    async def decide(messages, **kwargs):
+                        calls.append(messages)
+                        if len(calls) == 1:
+                            started.set()
+                            await release.wait()
+                            yield ModelStreamEvent(type="tool_calls", tool_calls=[
+                                ChatToolCall("end", "finish_without_reply", "{}"),
+                            ])
+                        else:
+                            yield ModelStreamEvent(type="delta", delta="7")
+
+                    def message(key, text):
+                        frame = _weixin_message(key, "owner@im.wechat", text)
+                        frame[id_field] = frame.pop("message_id")
+                        return frame
+
+                    model = SimpleNamespace(model_turn_events=decide)
+                    agent, storage = _build_agent(model)
+                    agent.workspace = root
+                    adapter, client = _weixin_adapter(root, agent)
+                    second, second_client = _weixin_adapter(root, agent)
+                    source = message("original", "有变化再告诉我")
+                    follow = message("follow", "告诉我数量")
+                    running = asyncio.create_task(adapter._process_message(source))
+                    try:
+                        await asyncio.wait_for(started.wait(), 2)
+                        await second._process_message(source)
+                        if with_followup:
+                            await asyncio.gather(adapter._process_message(follow), second._process_message(follow))
+                    finally:
+                        release.set()
+                        await asyncio.wait_for(running, 2)
+                    restarted, _ = _build_agent(model)
+                    restarted.workspace = root
+                    cold, cold_client = _weixin_adapter(root, restarted)
+                    await cold._process_message(follow if with_followup else source)
+                    self.assertEqual(len(calls), 2 if with_followup else 1)
+                    self.assertEqual([m.metadata["event_id"] for m in storage.messages if m.role.value == "user"],
+                                     ["original", "follow"] if with_followup else ["original"])
+                    self.assertEqual(_sent(client), ["7"] if with_followup else [])
+                    self.assertEqual(_sent(second_client) + _sent(cold_client), [])
+                    self.assertFalse(client.sent_items or second_client.sent_items or cold_client.sent_items)
+
     async def test_same_user_text_joins_the_running_turn(self):
         model = _HoldTextModel()
         agent, _storage = _build_agent(model)

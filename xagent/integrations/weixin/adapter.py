@@ -88,12 +88,16 @@ class _TypingTicketCache:
         self._cache[user_id] = (ticket, time.monotonic())
 
 
+def _inbound_message_id(message: dict[str, Any]) -> str:
+    return str(message.get("message_id") or "").strip() or str(message.get("client_id") or "").strip()
+
+
 class _MessageDeduplicator:
     def __init__(self, ttl_seconds: float = 300.0) -> None:
         self.ttl_seconds = ttl_seconds
-        self._seen: dict[str, float] = {}
+        self._seen: dict[tuple[str, str], float] = {}
 
-    def is_duplicate(self, key: str) -> bool:
+    def is_duplicate(self, key: tuple[str, str]) -> bool:
         now = time.monotonic()
         cutoff = now - self.ttl_seconds
         for existing, timestamp in list(self._seen.items()):
@@ -343,13 +347,13 @@ class WeixinAdapter:
             return False
         if self._looks_like_group_message(message):
             return False
-        message_id = str(message.get("message_id") or message.get("client_id") or "").strip()
-        if message_id and self._dedup.is_duplicate(f"message:{message_id}"):
-            return False
         if not str(message.get("context_token") or "").strip():
             self.logger.debug("Skipping Weixin message without context_token from=%s", _safe_id(user_id))
             return False
-        return self._is_user_allowed(user_id)
+        if not self._is_user_allowed(user_id):
+            return False
+        message_id = _inbound_message_id(message)
+        return not (message_id and self._dedup.is_duplicate((user_id, message_id)))
 
     def _is_user_allowed(self, user_id: str) -> bool:
         allow_users = set(self.config.allow_users)
@@ -411,7 +415,7 @@ class WeixinAdapter:
         except Exception:
             self.logger.debug("Failed to record contact for subconscious", exc_info=True)
 
-        source_message_id = str(message.get("message_id") or "")
+        source_message_id = _inbound_message_id(message)
         chat_kwargs = self._chat_kwargs(user_id=user_id, text=text, inbound=inbound)
         context = ScheduledDeliveryContext(
             channel="weixin",
@@ -466,7 +470,7 @@ class WeixinAdapter:
                 if inbound_media is None:
                     continue
                 try:
-                    attachment, image_source, markdown = self._save_inbound_media(inbound_media, str(message.get("message_id") or ""))
+                    attachment, image_source, markdown = self._save_inbound_media(inbound_media, _inbound_message_id(message))
                 except Exception as exc:
                     self.logger.warning("Weixin media save failed: %s", exc)
                     media_notes.append(_media_failure_note(item))

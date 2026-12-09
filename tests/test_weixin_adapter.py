@@ -71,6 +71,10 @@ class _FakeWeixinClient:
         return {}
 
 
+def _process_until_idle(adapter, message):
+    asyncio.run(adapter._process_message(message))
+
+
 class WeixinAdapterTests(unittest.TestCase):
     def test_quiet_turn_never_sends_text_or_media(self):
         async def run():
@@ -138,10 +142,6 @@ class WeixinAdapterTests(unittest.TestCase):
         adapter._context_tokens = state.load_context_tokens(credentials.account_id)
         return adapter, agent, client, state
 
-
-def _process_until_idle(adapter, message):
-    asyncio.run(adapter._process_message(message))
-
     def test_owner_direct_message_routes_to_agent_and_replies(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             adapter, agent, client, state = self._adapter(tmpdir)
@@ -163,6 +163,18 @@ def _process_until_idle(adapter, message):
             self.assertEqual(client.sent_text[0]["to_user_id"], "owner@im.wechat")
             self.assertEqual(client.sent_text[0]["context_token"], "ctx-owner")
             self.assertEqual(state.load_context_tokens("bot@im.bot"), {"owner@im.wechat": "ctx-owner"})
+
+    def test_retry_after_missing_context_and_same_id_from_different_senders(self):
+        with tempfile.TemporaryDirectory() as root:
+            adapter, agent, _, _ = self._adapter(root, owner_only=False)
+            source = {"message_type": 1, "client_id": "1", "from_user_id": "alice",
+                      "item_list": [{"type": 1, "text_item": {"text": "hello"}}]}
+            _process_until_idle(adapter, source)
+            valid = {**source, "context_token": "ctx-alice"}
+            _process_until_idle(adapter, valid)
+            _process_until_idle(adapter, valid)
+            _process_until_idle(adapter, {**valid, "from_user_id": "bob", "context_token": "ctx-bob"})
+            self.assertEqual([call["user_id"] for call in agent.chat_calls], ["alice", "bob"])
 
     def test_non_owner_direct_message_is_ignored_by_default(self):
         with tempfile.TemporaryDirectory() as tmpdir:
