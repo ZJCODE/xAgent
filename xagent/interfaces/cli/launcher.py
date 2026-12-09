@@ -22,7 +22,7 @@ from ...core.providers import (
     reasoning_capability,
 )
 from ...tools.search_tool import is_placeholder_api_key
-from ..base import BaseAgentConfig
+from ...core.config import BaseAgentConfig
 from .agents import (
     AgentRegistryError,
     default_agent_dir,
@@ -94,7 +94,7 @@ from .setup import (
     handle_init_weixin,
 )
 from .terminal_ui import MenuOption, ReturnToLauncherHome, TerminalUI
-from .web_client import web_client_config, web_client_paths
+from .web_client import configured_api_address, web_client_config, web_client_paths
 
 
 def _launcher_options(*, initialized: bool, has_agents: bool = True) -> list[MenuOption]:
@@ -335,12 +335,7 @@ def _weixin_channel_is_configured(config_dir: Path) -> bool:
 def _api_channel_url(config_dir: Path) -> str:
     config = _launcher_config_snapshot(config_dir)
     data = api_config(config)
-    host = str(data.get("host") or BaseAgentConfig.DEFAULT_HOST).strip() or BaseAgentConfig.DEFAULT_HOST
-    port = str(data.get("port") or BaseAgentConfig.DEFAULT_PORT).strip() or str(BaseAgentConfig.DEFAULT_PORT)
-    browse_host = "127.0.0.1" if host == "0.0.0.0" else host
-    if ":" in browse_host and not browse_host.startswith("["):
-        browse_host = f"[{browse_host}]"
-    return f"http://{browse_host}:{port}"
+    return f"http://{configured_api_address(data)}"
 
 
 def _voice_is_configured(config: dict[str, Any]) -> bool:

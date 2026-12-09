@@ -17,7 +17,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
 
-from ..base import BaseAgentConfig
+from ...core.config import BaseAgentConfig
 from ..cli.agents import (
     AgentRegistryError,
     agent_directory_has_contents,

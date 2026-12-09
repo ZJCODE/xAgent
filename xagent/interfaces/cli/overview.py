@@ -11,7 +11,8 @@ from ...core.runtime import list_task_records
 from ...core.runtime.ownership import runtime_is_active, runtime_paths
 from ...tools.image_generation_tool import normalize_image_generation_provider
 from ...tools.search_tool import is_placeholder_api_key, normalize_search_provider
-from ..base import BaseAgentConfig, BaseAgentRunner
+from ...core.config import BaseAgentConfig
+from ..configuration import validate_agent_config
 from ..voice.config import VoiceChannelConfig
 from .channels import (
     CHANNEL_API,
@@ -22,7 +23,7 @@ from .channels import (
     weixin_config,
 )
 from .processes import running_pid
-from .web_client import DEFAULT_WEB_CLIENT_PORT, web_client_config, web_client_paths
+from .web_client import DEFAULT_WEB_CLIENT_PORT, browser_address, configured_api_address, web_client_config, web_client_paths
 
 STATUS_OK = "ok"
 STATUS_IDLE = "idle"
@@ -42,10 +43,6 @@ def _friendly_overview_error(message: str, *, fallback: str = "Check settings") 
     if "provider is required" in normalized:
         return "Provider"
     return fallback
-
-
-def _api_service_target(config: dict[str, Any]) -> str:
-    return _api_service_url(config).removeprefix("http://")
 
 
 @dataclass(frozen=True)
@@ -82,7 +79,7 @@ def build_runtime_overview(config_dir: Path) -> RuntimeOverview:
     else:
         try:
             config = load_config_file(config_dir)
-            _validate_config(config)
+            validate_agent_config(config)
             items.append(OverviewItem("Config", "valid", STATUS_OK, "identity ready" if initialized else "identity missing"))
         except Exception as exc:
             config_error = str(exc)
@@ -178,11 +175,6 @@ def _identity_valid(path: Path) -> bool:
         return False
 
 
-def _validate_config(config: dict[str, Any]) -> None:
-    runner = BaseAgentRunner.__new__(BaseAgentRunner)
-    runner._validate_config(config)
-
-
 def _provider_cfg(config: dict[str, Any]) -> dict[str, Any]:
     provider = config.get("provider")
     return dict(provider) if isinstance(provider, dict) else {}
@@ -251,30 +243,19 @@ def _voice_item(config_dir: Path, config: dict[str, Any], *, runtime: dict[str, 
     return OverviewItem("Voice", "configured", STATUS_OK, "Browser / WebSocket devices")
 
 
-def _api_service_url(config: dict[str, Any]) -> str:
-    host = str(config.get("host") or BaseAgentConfig.DEFAULT_HOST).strip() or BaseAgentConfig.DEFAULT_HOST
-    port = str(config.get("port") or BaseAgentConfig.DEFAULT_PORT).strip() or str(BaseAgentConfig.DEFAULT_PORT)
-    browse_host = host
-    if browse_host == "0.0.0.0":
-        browse_host = "127.0.0.1"
-    if ":" in browse_host and not browse_host.startswith("["):
-        browse_host = f"[{browse_host}]"
-    return f"http://{browse_host}:{port}"
-
-
 def _service_item(config_dir: Path, channel: str, config: dict[str, Any], *, runtime: dict[str, Any] | None = None) -> OverviewItem:
     runtime = runtime or runtime_snapshot(config_dir)
     title = {CHANNEL_API: "API", CHANNEL_WEIXIN: "Weixin"}.get(channel, channel)
     active = runtime.get("channels", {}).get(channel)
     if isinstance(active, dict):
         state, status, error = _channel_state(runtime, channel)
-        return OverviewItem(title, state, status, error or (_api_service_target(config) if channel == CHANNEL_API else ""))
+        return OverviewItem(title, state, status, error or (configured_api_address(config) if channel == CHANNEL_API else ""))
     if channel == CHANNEL_WEIXIN and not config.get("account_id"):
         return OverviewItem("Weixin", "not set", STATUS_DISABLED, "Setup")
     if channel == CHANNEL_API and config.get("enabled", True) is False:
         return OverviewItem("API", "off", STATUS_DISABLED, "Resetup")
     state, status, error = _channel_state(runtime or runtime_snapshot(config_dir), channel)
-    return OverviewItem(title, state, status, error or (_api_service_target(config) if channel == CHANNEL_API else ""))
+    return OverviewItem(title, state, status, error or (configured_api_address(config) if channel == CHANNEL_API else ""))
 
 
 def _web_client_item(config_dir: Path, config: dict[str, Any]) -> OverviewItem:
@@ -293,9 +274,4 @@ def _web_client_item(config_dir: Path, config: dict[str, Any]) -> OverviewItem:
 def _web_client_target(web_cfg: dict[str, Any]) -> str:
     host = str(web_cfg.get("host") or BaseAgentConfig.DEFAULT_HOST).strip() or BaseAgentConfig.DEFAULT_HOST
     port = str(web_cfg.get("port") or DEFAULT_WEB_CLIENT_PORT).strip()
-    browse_host = host
-    if browse_host == "0.0.0.0":
-        browse_host = "127.0.0.1"
-    if ":" in browse_host and not browse_host.startswith("["):
-        browse_host = f"[{browse_host}]"
-    return f"{browse_host}:{port}"
+    return browser_address(host, port)

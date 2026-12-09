@@ -5,11 +5,10 @@ import uvicorn
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from ..base import BaseAgentConfig
 from .admin_service import AdminService
 from .admin_routes import register_admin_routes
 from ...core.agent import Agent
-from ...core.config import AgentConfig
+from ...core.config import AgentConfig, BaseAgentConfig
 from ...core.runtime import (
     SubconsciousDelivery,
     resolve_contacts_path,

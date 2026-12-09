@@ -521,3 +521,22 @@ class ReplyType(Enum):
     SIMPLE_REPLY = "simple_reply"
     TOOL_CALL = "tool_call"
     ERROR = "error"
+
+
+class BaseAgentConfig:
+    """Configuration constants for BaseAgentRunner."""
+
+    DEFAULT_MODEL = AgentConfig.DEFAULT_MODEL
+    DEFAULT_CONFIG_DIR = AgentConfig.DEFAULT_WORKSPACE
+    MEMORY_DIRNAME = AgentConfig.MEMORY_DIRNAME
+    MESSAGE_DIRNAME = AgentConfig.MESSAGE_DIRNAME
+    WORKSPACE_DIRNAME = AgentConfig.WORKSPACE_DIRNAME
+    SKILLS_DIRNAME = AgentConfig.SKILLS_DIRNAME
+    TASKS_DIRNAME = AgentConfig.TASKS_DIRNAME
+    MESSAGE_DB_FILENAME = AgentConfig.MESSAGE_DB_FILENAME
+    CONFIG_FILENAME = "config.yaml"
+    IDENTITY_FILENAME = "identity.md"
+    DEFAULT_HOST = "127.0.0.1"
+    DEFAULT_PORT = 8010
+    RUNTIME_HEARTBEAT_ENABLED = AgentConfig.RUNTIME_HEARTBEAT_ENABLED
+    RUNTIME_HEARTBEAT_INTERVAL_SECONDS = AgentConfig.RUNTIME_HEARTBEAT_INTERVAL_SECONDS

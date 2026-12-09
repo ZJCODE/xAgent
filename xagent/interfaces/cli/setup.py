@@ -13,7 +13,7 @@ from typing import Any, Callable, Mapping, Optional, Sequence, Tuple
 import yaml
 from rich.text import Text  # type: ignore[import-not-found]
 
-from ...core.config import AgentConfig
+from ...core.config import AgentConfig, BaseAgentConfig
 from ...core.providers import (
     KNOWN_PROVIDERS,
     OPENAI_MODELS_WITHOUT_MINIMAL_EFFORT,
@@ -31,7 +31,6 @@ from ...core.providers import (
     provider_base_url,
     reasoning_capability,
 )
-from ..base import BaseAgentConfig
 from .agents import allocate_api_port
 from .config_editor import CONFIG_DIR_MODE, write_secret_file
 from .paths import config_path as _config_path

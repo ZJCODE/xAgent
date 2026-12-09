@@ -71,15 +71,11 @@ export function getAgentVoiceSettings(): Promise<AgentVoiceSettings> {
 }
 
 export function updateAgentVoiceSettings(selection: Partial<VoicePreferences> & { voice_api_key?: string }): Promise<AgentEditSetupResponse> {
-  return requestJson("/api/agent/voice", {
-    method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(selection),
-  });
+  return requestJson("/api/agent/voice", jsonBody("PATCH", selection));
 }
 
 export function updateDevice(deviceId: string, details: DeviceProfileInput): Promise<{ status: string }> {
-  return requestJson(`/api/devices/${encodeURIComponent(deviceId)}`, {
-    method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(details),
-  });
+  return requestJson(`/api/devices/${encodeURIComponent(deviceId)}`, jsonBody("PATCH", details));
 }
 
 export function createDevicePairing(): Promise<DevicePairing> {
@@ -116,6 +112,10 @@ export class ApiError extends Error {
   }
 }
 
+function jsonBody(method: string, data: unknown): RequestInit {
+  return { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) };
+}
+
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, init);
   const data = await response.json().catch(() => ({}));
@@ -138,10 +138,7 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export async function stopChat(turnId: string): Promise<{ stopped: boolean }> {
-  return requestJson("/chat/stop", {
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ turn_id: turnId }),
-  });
+  return requestJson("/chat/stop", jsonBody("POST", { turn_id: turnId }));
 }
 
 export async function getWebHealth(): Promise<{ web: boolean; pid: number }> {
@@ -153,11 +150,7 @@ export async function getAgents(): Promise<AgentsResponse> {
 }
 
 export async function selectAgent(name: string): Promise<AgentsResponse> {
-  return requestJson("/api/agents/select", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name }),
-  });
+  return requestJson("/api/agents/select", jsonBody("POST", { name }));
 }
 
 export async function getAgentSetupSchema(): Promise<AgentSetupSchema> {
@@ -169,19 +162,11 @@ export async function getAgentNameAvailability(name: string): Promise<AgentNameA
 }
 
 export async function createAgent(input: CreateAgentInput): Promise<AgentsResponse> {
-  return requestJson("/api/agents", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-  });
+  return requestJson("/api/agents", jsonBody("POST", input));
 }
 
 export async function deleteAgent(name: string, confirm: string): Promise<AgentsResponse> {
-  return requestJson(`/api/agents/${encodeURIComponent(name)}`, {
-    method: "DELETE",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ confirm }),
-  });
+  return requestJson(`/api/agents/${encodeURIComponent(name)}`, jsonBody("DELETE", { confirm }));
 }
 
 export async function getAgentInfo(): Promise<AgentInfo> {
@@ -193,11 +178,7 @@ export async function getAgentIdentity(): Promise<AgentIdentity> {
 }
 
 export async function updateAgentIdentity(identity: string): Promise<AgentIdentity> {
-  return requestJson("/api/agent/identity", {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ identity }),
-  });
+  return requestJson("/api/agent/identity", jsonBody("PUT", { identity }));
 }
 
 export async function getAgentConfig(): Promise<AgentConfig> {
@@ -205,11 +186,7 @@ export async function getAgentConfig(): Promise<AgentConfig> {
 }
 
 export async function updateAgentConfig(config: string): Promise<AgentConfig> {
-  return requestJson("/api/agent/config", {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ config }),
-  });
+  return requestJson("/api/agent/config", jsonBody("PUT", { config }));
 }
 
 export async function getAgentEditSetupSchema(): Promise<AgentEditSetupSchema> {
@@ -220,11 +197,7 @@ export async function applyAgentEditSetup(
   feature: string,
   selection: Record<string, unknown>,
 ): Promise<AgentEditSetupResponse> {
-  return requestJson(`/api/agent/setup/${encodeURIComponent(feature)}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(selection),
-  });
+  return requestJson(`/api/agent/setup/${encodeURIComponent(feature)}`, jsonBody("POST", selection));
 }
 
 function buildTreeQueryUrl(basePath: string, options?: { path?: string; depth?: number }): string {
@@ -260,11 +233,7 @@ export async function writeWorkspaceFile(
   content: string,
   createParents = true,
 ): Promise<{ status: string } & FileNode> {
-  return requestJson("/api/workspace/write", {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ path, content, create_parents: createParents }),
-  });
+  return requestJson("/api/workspace/write", jsonBody("PUT", { path, content, create_parents: createParents }));
 }
 
 export async function deleteWorkspaceFile(
@@ -309,25 +278,15 @@ export async function searchSkills(query: string): Promise<{ query: string; resu
 }
 
 export async function createSkill(input: SkillCreateInput): Promise<SkillCreateResponse> {
-  return requestJson("/api/skills/create", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-  });
+  return requestJson("/api/skills/create", jsonBody("POST", input));
 }
 
 export async function writeSkillFile(input: SkillWriteInput): Promise<FileReadResult & { status: string }> {
-  return requestJson("/api/skills/write", {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-  });
+  return requestJson("/api/skills/write", jsonBody("PUT", input));
 }
 
 export async function updateSkillState(name: string, enabled: boolean): Promise<SkillStateResponse> {
-  return requestJson("/api/skills/state", {
-    method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, enabled }),
-  });
+  return requestJson("/api/skills/state", jsonBody("PUT", { name, enabled }));
 }
 
 export async function deleteSkillPath(path: string, recursive = false): Promise<{ status: string; deleted: FileNode }> {
@@ -363,11 +322,7 @@ export async function getTasks(
 }
 
 export async function createTask(input: TaskCreateInput): Promise<{ status: string; task: ScheduledTaskItem }> {
-  return requestJson("/api/tasks", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-  });
+  return requestJson("/api/tasks", jsonBody("POST", input));
 }
 
 export async function pauseTask(taskId: string): Promise<{ status: string; task: ScheduledTaskItem }> {
@@ -379,19 +334,11 @@ export async function resumeTask(taskId: string): Promise<{ status: string; task
 }
 
 export async function updateTask(taskId: string, input: TaskUpdateInput): Promise<{ status: string; task: ScheduledTaskItem }> {
-  return requestJson(`/api/tasks/${encodeURIComponent(taskId)}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-  });
+  return requestJson(`/api/tasks/${encodeURIComponent(taskId)}`, jsonBody("PATCH", input));
 }
 
 export async function duplicateTask(taskId: string, input: TaskDuplicateInput): Promise<{ status: string; task: ScheduledTaskItem }> {
-  return requestJson(`/api/tasks/${encodeURIComponent(taskId)}/duplicate`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-  });
+  return requestJson(`/api/tasks/${encodeURIComponent(taskId)}/duplicate`, jsonBody("POST", input));
 }
 
 export async function deleteTask(taskId: string): Promise<{ status: string; deleted: unknown }> {
@@ -434,11 +381,7 @@ export async function setupChannel(
   channel: SetupChannelId,
   input: ChannelSetupInput,
 ): Promise<ChannelSetupResponse> {
-  return requestJson(`/api/channels/${channel}/setup`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-  });
+  return requestJson(`/api/channels/${channel}/setup`, jsonBody("POST", input));
 }
 
 export async function startChannelQr(channel: Extract<ChannelId, "weixin">): Promise<QrSessionResponse> {

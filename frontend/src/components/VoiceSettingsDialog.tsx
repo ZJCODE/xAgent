@@ -4,7 +4,7 @@ import { useLocale } from "../context/LocaleContext";
 import { getAgentVoiceSettings, previewAgentVoice, updateAgentVoiceSettings } from "../lib/api";
 import { VoicePreviewPlayer, type VoicePreviewState } from "../lib/voicePreview";
 import type { AgentEditSetupResponse, AgentVoiceSettings, VoicePreferences } from "../types";
-import { SetupWizardShell } from "./SetupWizardShell";
+import { SetupDialog } from "./SetupDialog";
 import { WizardField } from "./WizardField";
 import { Button, Switch } from "./ui";
 
@@ -128,22 +128,17 @@ export function VoiceSettingsDialog({
   };
 
   return (
-    <SetupWizardShell
+    <SetupDialog
       open
       className="voice-settings-modal"
       title={t("语音与音色设置", "Voice Settings")}
       subtitle={t("网页与智能音箱共享同一套声音设定。", "Shared voice across browser and connected devices.")}
-      steps={[{ id: "voice", label: t("语音", "Voice") }]}
-      stepIndex={0}
       loading={loading}
       submitting={saving}
       isDirty={dirty}
       error={error}
-      submitLabel={t("保存", "Save")}
       submitDisabled={!settings || !dirty}
       onClose={onClose}
-      onBack={() => {}}
-      onNext={() => {}}
       onSubmit={() => void save()}
     >
       {settings ? (
@@ -287,6 +282,6 @@ export function VoiceSettingsDialog({
           </details>
         </div>
       ) : null}
-    </SetupWizardShell>
+    </SetupDialog>
   );
 }

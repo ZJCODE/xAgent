@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from ..base import BaseAgentConfig
+from ...core.config import BaseAgentConfig
 from .agents import AgentRegistryError, ensure_default_agent_for_setup, management_root, resolve_agent_runtime_dir
 from .channels import load_config_file
 

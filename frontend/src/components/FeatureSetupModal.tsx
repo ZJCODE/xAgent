@@ -9,7 +9,7 @@ import type {
   ReasoningConfigInput,
   SetupOption,
 } from "../types";
-import { SetupWizardShell } from "./SetupWizardShell";
+import { SetupDialog } from "./SetupDialog";
 import { WizardField } from "./WizardField";
 
 interface FeatureSetupModalProps {
@@ -271,19 +271,14 @@ export function FeatureSetupModal({ open, feature, schema, onClose, onSaved }: F
   };
 
   return (
-    <SetupWizardShell
+    <SetupDialog
       open={open}
       title={title}
       subtitle={t("密钥留空则继续保持已保存的配置。", "Leave API keys blank to keep current values.")}
-      steps={[{ id: feature, label: title }]}
-      stepIndex={0}
       submitting={submitting}
       isDirty={isDirty}
       error={error}
-      submitLabel={t("保存", "Save")}
       onClose={onClose}
-      onBack={onClose}
-      onNext={() => undefined}
       onSubmit={() => void submit()}
     >
       {isProviderFeature(feature) && providerFeature ? (
@@ -488,6 +483,6 @@ export function FeatureSetupModal({ open, feature, schema, onClose, onSaved }: F
           ) : null}
         </div>
       ) : null}
-    </SetupWizardShell>
+    </SetupDialog>
   );
 }

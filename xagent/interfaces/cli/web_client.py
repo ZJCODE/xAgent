@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any, Mapping, Optional
 from urllib.parse import urlparse
 
-from ..base import BaseAgentConfig
+from ...core.config import BaseAgentConfig
 from .agents import management_root
 from .channels import api_config, load_config_file
 from .processes import ManagedProcessPaths
@@ -36,10 +36,20 @@ def _default_api_url(api_cfg: Mapping[str, Any]) -> str:
     port = api_cfg.get("port")
     if port is None:
         port = BaseAgentConfig.DEFAULT_PORT
-    browse_host = "127.0.0.1" if host == "0.0.0.0" else host
-    if ":" in browse_host and not browse_host.startswith("["):
-        browse_host = f"[{browse_host}]"
-    return f"http://{browse_host}:{port}"
+    return f"http://{browser_address(host, port)}"
+
+
+def browser_address(host: str, port: str | int) -> str:
+    host = "127.0.0.1" if host == "0.0.0.0" else host
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    return f"{host}:{port}"
+
+
+def configured_api_address(config: Mapping[str, Any]) -> str:
+    host = str(config.get("host") or BaseAgentConfig.DEFAULT_HOST).strip() or BaseAgentConfig.DEFAULT_HOST
+    port = str(config.get("port") or BaseAgentConfig.DEFAULT_PORT).strip() or str(BaseAgentConfig.DEFAULT_PORT)
+    return browser_address(host, port)
 
 
 def web_client_runtime_root() -> Path:
@@ -61,10 +71,7 @@ def web_client_public_url(config: Mapping[str, Any]) -> str:
     web_cfg = web_client_config(config)
     host = str(web_cfg["host"])
     port = int(web_cfg["port"])
-    browse_host = "127.0.0.1" if host == "0.0.0.0" else host
-    if ":" in browse_host and not browse_host.startswith("["):
-        browse_host = f"[{browse_host}]"
-    return f"http://{browse_host}:{port}"
+    return f"http://{browser_address(host, port)}"
 
 
 def api_url_to_ws_url(api_url: str) -> str:

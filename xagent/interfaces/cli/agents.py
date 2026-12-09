@@ -13,7 +13,7 @@ from typing import Any, Mapping, Optional
 
 import yaml
 
-from ..base import BaseAgentConfig
+from ...core.config import BaseAgentConfig
 
 
 REGISTRY_FILENAME = "agents.yaml"

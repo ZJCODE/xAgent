@@ -86,22 +86,6 @@ class XAgentArgumentParser(argparse.ArgumentParser):
         ])
 
 
-def _show_help_on_missing_action(parser: argparse.ArgumentParser) -> None:
-    """Make a parser print its help instead of an error when a required
-    sub-action / sub-target is omitted (e.g. ``xagent weixin`` without
-    ``setup``)."""
-
-    _original_error = parser.error
-
-    def _custom_error(message: str) -> None:
-        if "arguments are required" in message:
-            parser.print_help(sys.stderr)
-            parser.exit(2)
-        _original_error(message)
-
-    parser.error = _custom_error  # type: ignore[method-assign]
-
-
 def _add_agent_argument(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--agent",
@@ -261,7 +245,6 @@ def build_parser() -> argparse.ArgumentParser:
 
     web_parser = subparsers.add_parser("web", help="Manage the browser web client")
     _add_web_lifecycle_subparsers(web_parser)
-    _show_help_on_missing_action(web_parser)
 
     for channel, setup_handler, add_arguments in (
         ("weixin", setup.handle_init_weixin, _add_weixin_setup_arguments),
@@ -302,7 +285,6 @@ def build_parser() -> argparse.ArgumentParser:
         config_cmd = config_sub.add_parser(command_name, help=f"{command_name} config.yaml")
         _add_agent_argument(config_cmd)
         config_cmd.set_defaults(handler=runtime.handle_config)
-    _show_help_on_missing_action(config_parser)
 
     memory_parser = subparsers.add_parser("memory", help="Browse or search long-term memory")
     memory_sub = memory_parser.add_subparsers(dest="memory_command", metavar="<action>")
@@ -320,7 +302,6 @@ def build_parser() -> argparse.ArgumentParser:
     memory_search.add_argument("query", help="Search query")
     memory_search.add_argument("--scope", default="all", choices=("daily", "weekly", "monthly", "yearly", "all"))
     memory_search.set_defaults(handler=runtime.handle_memory)
-    _show_help_on_missing_action(memory_parser)
 
     inspect_parser = subparsers.add_parser("inspect", help="Inspect identity, messages, skills, or tasks")
     inspect_sub = inspect_parser.add_subparsers(dest="inspect_target", metavar="<target>")
@@ -333,7 +314,6 @@ def build_parser() -> argparse.ArgumentParser:
         identity_cmd = identity_sub.add_parser(command_name, help=f"{command_name} identity.md")
         _add_agent_argument(identity_cmd)
         identity_cmd.set_defaults(handler=runtime.handle_identity)
-    _show_help_on_missing_action(identity_parser)
 
     messages_parser = inspect_sub.add_parser("messages", help="Inspect the message stream")
     messages_sub = messages_parser.add_subparsers(dest="messages_command", metavar="<action>")
@@ -346,8 +326,6 @@ def build_parser() -> argparse.ArgumentParser:
     messages_list.add_argument("--count", type=int, default=20, help="Number of recent messages")
     messages_list.add_argument("--offset", type=int, default=0, help="Number of recent messages to skip")
     messages_list.set_defaults(handler=runtime.handle_messages)
-    _show_help_on_missing_action(messages_parser)
-    _show_help_on_missing_action(inspect_parser)
 
     # ------------------------------------------------------------------
     # Other
@@ -381,7 +359,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="Print machine-readable JSON",
     )
     processes_restart.set_defaults(handler=processes_status.handle_processes_restart)
-    _show_help_on_missing_action(processes_parser)
 
     observe_parser = subparsers.add_parser("observe", help="Ingest context without generating a reply")
     observe_parser.add_argument("text", help="Observation text to store")
@@ -431,7 +408,6 @@ def build_parser() -> argparse.ArgumentParser:
     agents_info.add_argument("name", help="Agent name")
     agents_info.add_argument("--json", action="store_true", dest="json_output", help="Print machine-readable JSON")
     agents_info.set_defaults(handler=agents.handle_agents)
-    _show_help_on_missing_action(agents_parser)
 
     # ------------------------------------------------------------------
     # Internal

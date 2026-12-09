@@ -34,7 +34,8 @@ from ...tools.image_generation_tool import (
     normalize_image_generation_provider,
 )
 from ...tools.search_tool import is_placeholder_api_key, normalize_search_provider
-from ..base import BaseAgentConfig, BaseAgentRunner
+from ...core.config import BaseAgentConfig
+from ..configuration import validate_agent_config
 from ..voice.config import (
     SONIOX_KEY_PLACEHOLDER,
     VoiceChannelConfig,
@@ -86,8 +87,8 @@ def load_config(config_dir: Path) -> dict[str, Any]:
 
 
 def validate_config(data: dict[str, Any]) -> None:
-    runner = BaseAgentRunner.__new__(BaseAgentRunner)
-    runner._validate_config(data)
+    validate_agent_config(data)
+
 
 
 CONFIG_FILE_MODE = 0o600

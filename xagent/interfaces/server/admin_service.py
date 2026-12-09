@@ -21,7 +21,8 @@ from typing import List, Optional
 
 from fastapi import HTTPException
 
-from ..base import BaseAgentConfig, BaseAgentRunner
+from ...core.config import BaseAgentConfig
+from ..base import BaseAgentRunner
 from .files import WorkspaceFileService
 from ...components.skills import (
     SkillConflictError,

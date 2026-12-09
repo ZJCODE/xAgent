@@ -14,6 +14,7 @@ from fastapi import FastAPI
 
 from ..server.admin_routes import register_admin_routes
 from ..cli.agents import management_root
+from ..cli.web_client import browser_address
 from .agent_routes import register_agent_session_routes
 from .channel_routes import register_channel_routes
 from .proxy import register_api_proxy
@@ -84,10 +85,7 @@ class WebClientServer:
         self.logger.info("Proxying to api channel at %s", self.api_url)
 
         if open_browser:
-            browse_host = "127.0.0.1" if self.host == "0.0.0.0" else self.host
-            if ":" in browse_host and not browse_host.startswith("["):
-                browse_host = f"[{browse_host}]"
-            url = f"http://{browse_host}:{self.port}"
+            url = f"http://{browser_address(self.host, self.port)}"
             threading.Timer(1.0, lambda: webbrowser.open(url)).start()
 
         uvicorn.run(self.app, host=self.host, port=self.port, timeout_graceful_shutdown=5)

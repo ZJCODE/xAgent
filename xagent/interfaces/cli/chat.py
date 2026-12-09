@@ -13,7 +13,7 @@ from ...core.runtime import ScheduledDeliveryContext, scheduled_delivery_context
 from ...integrations.api.constants import CHANNEL_API
 from ...schemas.attachment import dedupe_attachments
 from ...utils.image_utils import workspace_blob_relative_path
-from ..base import BaseAgentConfig
+from ...core.config import BaseAgentConfig
 
 
 class LocalRuntimeAgent:

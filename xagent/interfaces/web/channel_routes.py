@@ -9,7 +9,7 @@ from typing import Any, Callable
 from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from ..base import BaseAgentConfig
+from ..cli.web_client import configured_api_address
 from ..cli.channels import (
     CHANNEL_API,
     CHANNEL_VOICE,
@@ -256,7 +256,7 @@ def _channel_status(config_dir: Path, config: dict[str, Any], channel: str) -> d
 def _readiness(config: dict[str, Any], channel: str) -> tuple[bool, bool, str, str]:
     if channel == CHANNEL_API:
         data = api_config(config)
-        detail = _api_target(data)
+        detail = f"http://{configured_api_address(data)}"
         return True, True, detail, ""
 
     if channel == CHANNEL_WEIXIN:
@@ -266,12 +266,3 @@ def _readiness(config: dict[str, Any], channel: str) -> tuple[bool, bool, str, s
         return configured, configured, detail, ""
 
     return False, False, "", ""
-
-
-def _api_target(data: dict[str, Any]) -> str:
-    host = str(data.get("host") or BaseAgentConfig.DEFAULT_HOST).strip() or BaseAgentConfig.DEFAULT_HOST
-    port = str(data.get("port") or BaseAgentConfig.DEFAULT_PORT).strip() or str(BaseAgentConfig.DEFAULT_PORT)
-    browse_host = "127.0.0.1" if host == "0.0.0.0" else host
-    if ":" in browse_host and not browse_host.startswith("["):
-        browse_host = f"[{browse_host}]"
-    return f"http://{browse_host}:{port}"
