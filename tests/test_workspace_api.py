@@ -273,6 +273,9 @@ class WorkspaceApiTests(unittest.IsolatedAsyncioTestCase):
             (memory_root / "daily" / "2026").mkdir(parents=True)
             (memory_root / "daily" / "2026" / "2026-11-30.md").write_text("# Daily\n", encoding="utf-8")
             (memory_root / "notes").mkdir()
+            (memory_root / "notes" / "ignored.txt").write_text("hidden")
+            (memory_root / "notes" / "linked_dir").symlink_to(memory_root / "daily")
+            (memory_root / "notes" / "outside.md").symlink_to(root / "identity.md")
             (memory_root / "unscoped_secret").mkdir()
             (memory_root / "unscoped_secret" / "secret.md").write_text("hidden", encoding="utf-8")
 

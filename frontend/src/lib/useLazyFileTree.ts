@@ -8,7 +8,11 @@ import {
   setDirectoryChildren,
 } from "./lazyTree";
 
-export function useLazyFileTree(fetchDirectory: (path: string) => Promise<FileNode[]>) {
+export function useLazyFileTree(getTree: (options: { path: string; depth: number }) => Promise<{ tree: FileNode[] }>) {
+  const fetchDirectory = useCallback(async (path: string) => {
+    const response = await getTree({ path, depth: 1 });
+    return response.tree || [];
+  }, [getTree]);
   const { loading: sessionLoading, selectedAgent } = useAgentSession();
   const [tree, setTree] = useState<FileNode[]>([]);
   const [loading, setLoading] = useState(true);

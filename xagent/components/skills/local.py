@@ -16,8 +16,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import yaml
 
-from ...utils.file_metadata import file_metadata
-from ...utils.text_file import is_binary_file
+from ...utils.file_metadata import file_metadata, safe_child, search_files
 from .base import SkillMetadata, SkillsStorageBase, SkillValidationIssue
 
 
@@ -139,41 +138,12 @@ class SkillsStorageLocal(SkillsStorageBase):
         return {**metadata, "content": content, "text": True}
 
     def search(self, query: str, *, limit: int = 50) -> Dict[str, Any]:
-        needle = query.strip().lower()
-        if not needle:
+        if not query.strip():
             return {"query": query, "results": []}
-        results: List[Dict[str, Any]] = []
-        for file_path in sorted(self.root.rglob("*")):
-            if len(results) >= limit:
-                break
-            resolved = self._safe_child(file_path, boundary=self.root)
-            if resolved is None or not resolved.is_file() or self._is_reserved_path(resolved):
-                continue
-
-            relative_path = str(resolved.relative_to(self.root))
-            match_kind: List[str] = []
-            snippet = ""
-            if needle in resolved.name.lower() or needle in relative_path.lower():
-                match_kind.append("filename")
-
-            if not is_binary_file(resolved) and resolved.stat().st_size <= _SEARCH_TEXT_LIMIT:
-                try:
-                    content = resolved.read_text(encoding="utf-8")
-                except (OSError, UnicodeDecodeError):
-                    content = ""
-                content_index = content.lower().find(needle)
-                if content_index != -1:
-                    match_kind.append("content")
-                    start = max(0, content_index - 80)
-                    end = min(len(content), content_index + len(query) + 120)
-                    snippet = content[start:end].replace("\n", " ").strip()
-
-            if match_kind:
-                results.append({
-                    **self._file_metadata(resolved),
-                    "matched_in": match_kind,
-                    "snippet": snippet,
-                })
+        results = search_files(
+            sorted(self.root.rglob("*")), self.root, query, limit=limit, text_limit=_SEARCH_TEXT_LIMIT,
+            describe=self._file_metadata, exclude=self._is_reserved_path,
+        )
         return {"query": query, "results": results}
 
     def create_skill(
@@ -572,16 +542,6 @@ class SkillsStorageLocal(SkillsStorageBase):
                 digest.update(chunk)
         return digest.hexdigest()
 
-    def _safe_child(self, path: Path, *, boundary: Optional[Path] = None) -> Optional[Path]:
-        try:
-            resolved = path.resolve()
-        except OSError:
-            return None
-        safe_root = (boundary or self.root).resolve()
-        if not resolved.is_relative_to(safe_root):
-            return None
-        return resolved
-
     def _scan_tree(self, directory: Path, root: Path) -> List[Dict[str, Any]]:
         entries: List[Dict[str, Any]] = []
         try:
@@ -591,7 +551,7 @@ class SkillsStorageLocal(SkillsStorageBase):
         for child in children:
             if child.name == SKILLS_STATE_FILENAME:
                 continue
-            resolved = self._safe_child(child, boundary=root)
+            resolved = safe_child(child, root)
             if resolved is None:
                 continue
             try:

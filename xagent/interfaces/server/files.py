@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 import os
 import shutil
 from pathlib import Path
@@ -9,9 +10,62 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
 
-from ...utils.file_metadata import file_metadata
+from ...utils.file_metadata import file_metadata, safe_child, search_files
 from ...utils.image_utils import workspace_blob_url
-from ...utils.text_file import is_binary_file
+
+
+class FileTree:
+    """Read a rooted workspace tree or the Markdown-only memory view."""
+
+    def __init__(self, root: Path, *, memory: bool = False):
+        self.root = root
+        self.memory = memory
+
+    def _children(self, directory: Path) -> Iterator[tuple[Path, Path]]:
+        try:
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    child = Path(entry.path)
+                    path = safe_child(child, self.root)
+                    if path is not None:
+                        yield child, path
+        except OSError:
+            return
+
+    def directory_children(self, path: Path, depth: int | None) -> dict:
+        if depth is None or depth > 1:
+            children = self.scan(path, None if depth is None else depth - 1)
+            return {"children": children, "has_children": bool(children)}
+        for child, target in self._children(path):
+            if (not self.memory or (target.is_dir() and not child.is_symlink())
+                    or (target.suffix == ".md" and target.is_file())):
+                return {"has_children": True}
+        return {"has_children": False, "children": []}
+
+    def scan(self, directory: Path, depth: int | None) -> list[dict]:
+        entries = []
+        for child, path in list(self._children(directory)):
+            try:
+                if self.memory:
+                    item = {"name": path.name, "path": str(path.relative_to(self.root))}
+                    if path.is_dir():
+                        item["type"] = "dir"
+                    elif path.suffix == ".md" and path.is_file():
+                        stat = path.stat()
+                        item.update(type="file", size=stat.st_size, modified=stat.st_mtime)
+                    else:
+                        continue
+                else:
+                    item = file_metadata(path, root=self.root, probe_binary=False)
+            except OSError:
+                continue
+            if item["type"] == "dir":
+                if child.is_symlink():
+                    item.update(has_children=False, children=[])
+                else:
+                    item.update(self.directory_children(path, depth))
+            entries.append(item)
+        return sorted(entries, key=lambda item: (item["type"] != "dir", item["name"].lower()))
 
 
 class WorkspaceFileService:
@@ -58,51 +112,7 @@ class WorkspaceFileService:
         *,
         max_depth: Optional[int] = None,
     ) -> List[Dict[str, Any]]:
-        current = directory or self.root
-        entries: List[Dict[str, Any]] = []
-        try:
-            with os.scandir(current) as it:
-                raw_entries = list(it)
-        except (OSError, PermissionError):
-            return entries
-
-        for dir_entry in raw_entries:
-            child = Path(dir_entry.path)
-            resolved = self._safe_child(child)
-            if resolved is None:
-                continue
-            try:
-                item = self.metadata(resolved, probe_binary=False)
-            except OSError:
-                continue
-            if item["type"] == "dir":
-                if child.is_symlink():
-                    item["has_children"] = False
-                    item["children"] = []
-                elif max_depth is None or max_depth > 1:
-                    next_depth = None if max_depth is None else max_depth - 1
-                    children = self.scan_tree(resolved, max_depth=next_depth)
-                    item["children"] = children
-                    item["has_children"] = bool(children)
-                else:
-                    has_children = self._dir_has_entries(resolved)
-                    item["has_children"] = has_children
-                    if not has_children:
-                        item["children"] = []
-            entries.append(item)
-
-        entries.sort(key=lambda item: (item["type"] != "dir", item["name"].lower()))
-        return entries
-
-    def _dir_has_entries(self, directory: Path) -> bool:
-        try:
-            with os.scandir(directory) as it:
-                for entry in it:
-                    if self._safe_child(Path(entry.path)) is not None:
-                        return True
-        except (OSError, PermissionError):
-            return False
-        return False
+        return FileTree(self.root).scan(directory or self.root, max_depth)
 
     def read(self, relative_path: str, *, text_limit: int) -> Dict[str, Any]:
         requested = self.resolve_path(relative_path)
@@ -117,46 +127,10 @@ class WorkspaceFileService:
         return {**metadata, "content": content, "text": True, "blob_url": workspace_blob_url(relative_path)}
 
     def search(self, query: str, *, limit: int, text_limit: int) -> List[Dict[str, Any]]:
-        needle = query.strip().lower()
-        results: List[Dict[str, Any]] = []
-
-        for file_path in sorted(self.root.rglob("*")):
-            if len(results) >= limit:
-                break
-
-            resolved = self._safe_child(file_path)
-            if resolved is None or not resolved.is_file():
-                continue
-
-            relative_path = str(resolved.relative_to(self.root))
-            match_kind: List[str] = []
-            snippet = ""
-
-            if needle in resolved.name.lower() or needle in relative_path.lower():
-                match_kind.append("filename")
-
-            is_binary = is_binary_file(resolved)
-            if not is_binary and resolved.stat().st_size <= text_limit:
-                try:
-                    content = resolved.read_text(encoding="utf-8")
-                except (OSError, UnicodeDecodeError):
-                    content = ""
-                lower_content = content.lower()
-                content_index = lower_content.find(needle)
-                if content_index != -1:
-                    match_kind.append("content")
-                    start = max(0, content_index - 80)
-                    end = min(len(content), content_index + len(query) + 120)
-                    snippet = content[start:end].replace("\n", " ").strip()
-
-            if match_kind:
-                results.append({
-                    **self.metadata(resolved),
-                    "matched_in": match_kind,
-                    "snippet": snippet,
-                })
-
-        return results
+        return search_files(
+            sorted(self.root.rglob("*")), self.root, query, limit=limit,
+            text_limit=text_limit, describe=self.metadata,
+        )
 
     def write_text(self, relative_path: str, *, content: str, create_parents: bool) -> Dict[str, Any]:
         requested = self.resolve_path(relative_path)
@@ -185,15 +159,6 @@ class WorkspaceFileService:
         else:
             requested.unlink()
         return metadata
-
-    def _safe_child(self, path: Path) -> Optional[Path]:
-        try:
-            resolved = path.resolve()
-        except OSError:
-            return None
-        if not resolved.is_relative_to(self.root):
-            return None
-        return resolved
 
     @staticmethod
     def _read_text_file(path: Path, limit: int) -> str:

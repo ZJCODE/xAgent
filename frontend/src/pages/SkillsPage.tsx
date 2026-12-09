@@ -1,7 +1,5 @@
 import {
   CheckCircle2,
-  Edit3,
-  Eye,
   FileCode2,
   FolderTree,
   LayoutList,
@@ -9,16 +7,14 @@ import {
   Power,
   PowerOff,
   RefreshCw,
-  RotateCcw,
-  Save,
   Trash2,
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { ConfirmDialog } from "../components/ConfirmDialog";
-import { FileTree } from "../components/FileTree";
+import { FileTree, FileSearchResults } from "../components/FileTree";
 import { Markdown } from "../components/Markdown";
-import { TextEditor } from "../components/TextEditor";
+import { FileEditorActions, TextEditor } from "../components/TextEditor";
 import {
   BrowserLayout,
   Button,
@@ -617,40 +613,10 @@ export function SkillsPage() {
           </div>
           <div className="toolbar-actions">
             {selected.text && isSkillHome ? (
-              <>
-                <Button
-                  type="button"
-                  variant={viewMode === "preview" ? "primary" : "ghost"}
-                  onClick={() => setViewMode("preview")}
-                >
-                  <Eye size={14} />
-                  {t("预览", "Preview")}
-                </Button>
-                <Button
-                  type="button"
-                  variant={viewMode === "edit" ? "primary" : "ghost"}
-                  onClick={() => setViewMode("edit")}
-                >
-                  <Edit3 size={14} />
-                  {t("编辑源码", "Edit")}
-                </Button>
-                {dirty ? (
-                  <>
-                    <Button type="button" variant="primary" disabled={saving || conflict} onClick={() => void saveEditor()}>
-                      <Save size={14} />
-                      {saving ? t("保存中…", "Saving...") : t("保存", "Save")}
-                    </Button>
-                    <IconButton
-                      type="button"
-                      disabled={saving}
-                      onClick={discardEditor}
-                      title={t("放弃修改", "Discard changes")}
-                    >
-                      <RotateCcw size={15} />
-                    </IconButton>
-                  </>
-                ) : null}
-              </>
+              <FileEditorActions
+                viewMode={viewMode} onModeChange={setViewMode} editLabel={t("编辑源码", "Edit")}
+                dirty={dirty} saving={saving} saveDisabled={conflict} onSave={saveEditor} onDiscard={discardEditor}
+              />
             ) : null}
             {isSkillHome && selectedSkill ? renderSkillStateAction(selectedSkill) : null}
           </div>
@@ -750,18 +716,7 @@ export function SkillsPage() {
                 <b>{skills.length}</b>
               </button>
               {searchActive ? (
-                results.length ? (
-                  <div className="space-y-2">
-                    {results.map((item) => (
-                      <button key={item.path} type="button" className="search-result" onClick={() => void selectFile(item)}>
-                        <strong>{item.path}</strong>
-                        {item.snippet ? <span>{item.snippet}</span> : null}
-                      </button>
-                    ))}
-                  </div>
-                ) : (
-                  <EmptyState title={t("没有匹配的文件", "No matching files")} />
-                )
+                <FileSearchResults results={results} onSelect={selectFile} emptyTitle={t("没有匹配的文件", "No matching files")} />
               ) : loading ? (
                 <EmptyState title={t("读取中…", "Loading...")} />
               ) : (

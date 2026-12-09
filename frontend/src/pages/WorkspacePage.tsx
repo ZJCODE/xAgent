@@ -1,29 +1,24 @@
-import { Download, Edit3, Eye, RefreshCw, RotateCcw, Save, Trash2, Upload } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Download, Trash2, Upload } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { FileTree } from "../components/FileTree";
 import { Markdown } from "../components/Markdown";
-import { TextEditor } from "../components/TextEditor";
+import { FileEditorActions, TextEditor } from "../components/TextEditor";
 import {
-  BrowserLayout,
   Button,
   EmptyState,
   IconButton,
   ImageLightbox,
   PageShell,
-  PageToolbar,
-  SearchField,
-  SegmentedControl,
 } from "../components/ui";
 import { useLocale } from "../context/LocaleContext";
-import { useNavigation } from "../context/NavigationContext";
+import { FileBrowser } from "../components/FileBrowser";
 import { useToast } from "../context/ToastContext";
 import { useUnsavedChanges } from "../context/UnsavedChangesContext";
 import {
   deleteWorkspaceFile,
   getWorkspaceTree,
   readWorkspaceFile,
-  searchWorkspace,
   uploadWorkspaceFile,
   workspaceBlobUrl,
   writeWorkspaceFile,
@@ -31,19 +26,13 @@ import {
 import { formatBytes, formatTimestamp } from "../lib/format";
 import { ancestorDirectoryPaths } from "../lib/lazyTree";
 import { useLazyFileTree } from "../lib/useLazyFileTree";
-import type { FileNode, FileReadResult, SearchResult } from "../types";
+import type { FileNode, FileReadResult } from "../types";
 
 export function WorkspacePage() {
   const { t } = useLocale();
-  const { navigate } = useNavigation();
   const toast = useToast();
   const { setDirty, confirmDiscard } = useUnsavedChanges();
   const uploadInputRef = useRef<HTMLInputElement>(null);
-
-  const fetchWorkspaceDirectory = useCallback(async (dirPath: string) => {
-    const response = await getWorkspaceTree({ path: dirPath, depth: 1 });
-    return response.tree || [];
-  }, []);
 
   const {
     tree,
@@ -55,14 +44,11 @@ export function WorkspacePage() {
     reload,
     toggleDirectory,
     revealPath,
-  } = useLazyFileTree(fetchWorkspaceDirectory);
+  } = useLazyFileTree(getWorkspaceTree);
 
   const [selected, setSelected] = useState<FileReadResult | null>(null);
   const [editorValue, setEditorValue] = useState("");
   const [viewMode, setViewMode] = useState<"preview" | "edit">("preview");
-  const [query, setQuery] = useState("");
-  const [results, setResults] = useState<SearchResult[]>([]);
-  const [searchActive, setSearchActive] = useState(false);
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -100,28 +86,6 @@ export function WorkspacePage() {
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
-  };
-
-  const runSearch = async () => {
-    const text = query.trim();
-    if (!text) {
-      clearSearch();
-      return;
-    }
-    setError("");
-    setSearchActive(true);
-    try {
-      const data = await searchWorkspace(text);
-      setResults(data.results || []);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const clearSearch = () => {
-    setQuery("");
-    setResults([]);
-    setSearchActive(false);
   };
 
   const saveEditor = async () => {
@@ -224,25 +188,10 @@ export function WorkspacePage() {
 
   return (
     <PageShell>
-      <div className="mobile-space-switcher">
-        <SegmentedControl<"memory" | "workspace">
-          ariaLabel={t("切换空间视图", "Switch space view")}
-          value="workspace"
-          onChange={(next) => {
-            if (next === "memory") navigate("/memory");
-          }}
-          options={[
-            { value: "memory", label: t("记忆", "Memory") },
-            { value: "workspace", label: t("文件", "Files") },
-          ]}
-        />
-      </div>
-
-      <PageToolbar
-        title={t("文件", "Files")}
+      <FileBrowser
+        space="workspace"
         subtitle={t("与智能体共享或生成的文档与图片", "Documents, code, and images shared with your Agent")}
-        actions={
-          <>
+        actions={<>
             <input
               ref={uploadInputRef}
               type="file"
@@ -253,57 +202,17 @@ export function WorkspacePage() {
               <Upload size={15} />
               {uploading ? t("上传中…", "Uploading...") : t("上传文件", "Upload")}
             </Button>
-            <SearchField
-              placeholder={t("搜索文件…", "Search files…")}
-              value={query}
-              onChange={(event) => {
-                const next = event.target.value;
-                setQuery(next);
-                if (!next.trim() && searchActive) {
-                  setResults([]);
-                  setSearchActive(false);
-                }
-              }}
-              onSubmit={() => void runSearch()}
-              onClear={clearSearch}
-            />
-            <IconButton type="button" onClick={() => void reload()} title={t("刷新", "Refresh")}>
-              <RefreshCw size={15} />
-            </IconButton>
-          </>
-        }
-      />
-
-      {error ? <div className="error-strip">{error}</div> : null}
-
-      <BrowserLayout
+        </>}
+        error={error} setError={setError} onRefresh={() => void reload()}
+        onSelectResult={item => void selectFile(item, { revealInTree: true })}
         hasSelection={Boolean(selected)}
         onBack={() => {
           void guardLocalDiscard().then((ok) => {
             if (ok) setSelected(null);
           });
         }}
-        backLabel={t("返回文件列表", "Files")}
         sidebar={
-          searchActive ? (
-            results.length ? (
-              <div className="space-y-2">
-                {results.map((item) => (
-                  <button
-                    key={item.path}
-                    type="button"
-                    className="search-result"
-                    onClick={() => void selectFile(item, { revealInTree: true })}
-                  >
-                    <strong>{item.path}</strong>
-                    {item.snippet ? <span>{item.snippet}</span> : null}
-                  </button>
-                ))}
-              </div>
-            ) : (
-              <EmptyState title={t("没有找到匹配的文件", "No matching files")} />
-            )
-          ) : loading ? (
+          loading ? (
             <EmptyState title={t("正在读取文件…", "Loading...")} />
           ) : !tree.length ? (
             <EmptyState title={t("工作区还没有文件", "No files yet")}>
@@ -338,40 +247,10 @@ export function WorkspacePage() {
               </div>
               <div className="toolbar-actions">
                 {selected.text ? (
-                  <>
-                    <Button
-                      type="button"
-                      variant={viewMode === "preview" ? "primary" : "ghost"}
-                      onClick={() => setViewMode("preview")}
-                    >
-                      <Eye size={14} />
-                      {t("预览", "Preview")}
-                    </Button>
-                    <Button
-                      type="button"
-                      variant={viewMode === "edit" ? "primary" : "ghost"}
-                      onClick={() => setViewMode("edit")}
-                    >
-                      <Edit3 size={14} />
-                      {t("编辑", "Edit")}
-                    </Button>
-                    {dirty ? (
-                      <>
-                        <Button type="button" variant="primary" disabled={saving} onClick={() => void saveEditor()}>
-                          <Save size={14} />
-                          {saving ? t("保存中…", "Saving...") : t("保存", "Save")}
-                        </Button>
-                        <IconButton
-                          type="button"
-                          disabled={saving}
-                          onClick={discardEditor}
-                          title={t("放弃修改", "Discard changes")}
-                        >
-                          <RotateCcw size={15} />
-                        </IconButton>
-                      </>
-                    ) : null}
-                  </>
+                  <FileEditorActions
+                    viewMode={viewMode} onModeChange={setViewMode} editLabel={t("编辑", "Edit")}
+                    dirty={dirty} saving={saving} onSave={saveEditor} onDiscard={discardEditor}
+                  />
                 ) : (
                   <Button
                     type="button"
@@ -435,7 +314,7 @@ export function WorkspacePage() {
             {t("支持 Markdown 富文本阅读、代码在线编辑与图片点击放大。", "Read Markdown, edit text files, or inspect generated images.")}
           </EmptyState>
         )}
-      </BrowserLayout>
+      </FileBrowser>
 
       <ImageLightbox src={lightboxSrc} alt={selected?.name} onClose={() => setLightboxSrc(null)} />
 

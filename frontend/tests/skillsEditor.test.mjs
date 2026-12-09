@@ -14,10 +14,15 @@ test('skill conflict preserves the draft and requires confirmed reload before sa
   const external = { ...initial, content: 'external update', revision: 'second' };
   let reads = 0, writes = 0, discard = false;
   class ApiError extends Error { constructor() { super('changed'); this.code = 'revision_conflict'; this.detail = { current: external }; } }
+  const controls = componentHarness('components/TextEditor.tsx', 'FileEditorActions', {
+    'lucide-react': new Proxy({}, { get: (_, name) => name }),
+    '../context/LocaleContext': { useLocale: () => ({ t: (_, en) => en }) },
+    './ui': { Button: 'Button', IconButton: 'IconButton' },
+  });
   const h = componentHarness('pages/SkillsPage.tsx', 'SkillsPage', {
     'lucide-react': new Proxy({}, { get: (_, name) => name }),
-    '../components/ConfirmDialog': { ConfirmDialog: 'ConfirmDialog' }, '../components/FileTree': { FileTree: 'FileTree' },
-    '../components/Markdown': { Markdown: 'Markdown' }, '../components/TextEditor': { TextEditor: 'TextEditor' },
+    '../components/ConfirmDialog': { ConfirmDialog: 'ConfirmDialog' }, '../components/FileTree': { FileTree: 'FileTree', FileSearchResults: 'FileSearchResults' },
+    '../components/Markdown': { Markdown: 'Markdown' }, '../components/TextEditor': { TextEditor: 'TextEditor', FileEditorActions: 'FileEditorActions' },
     '../components/ui': Object.fromEntries(['BrowserLayout','Button','EmptyState','IconButton','PageShell','PageToolbar','SearchField','StatusBadge'].map(x => [x, x])),
     '../context/LocaleContext': { useLocale: () => ({ t: (_, en) => en }) },
     '../context/NavigationContext': { useNavigation: () => ({ navigate() {} }) },
@@ -28,14 +33,15 @@ test('skill conflict preserves the draft and requires confirmed reload before sa
       getSkillsTree: async () => ({ tree: [], skills: [skill] }), readSkillFile: async () => ++reads === 1 ? initial : external,
       writeSkillFile: async () => { writes++; throw new ApiError(); } },
   });
-  ctx.after(() => { h.dispose(); globalThis.window = previous; });
+  const editorButton = label => find(controls.render(find(h.tree, 'FileEditorActions').props), 'Button', label);
+  ctx.after(() => { controls.dispose(); h.dispose(); globalThis.window = previous; });
   h.render(); await flush(); h.render();
   await find(h.tree, 'Button', 'Inspect').props.onClick(); await flush(); h.render();
-  find(h.tree, 'Button', 'Edit').props.onClick(); h.render();
+  editorButton('Edit').props.onClick(); h.render();
   find(h.tree, 'TextEditor').props.onChange('my draft'); h.render();
-  find(h.tree, 'Button', 'Save').props.onClick(); await flush(); h.render();
+  editorButton('Save').props.onClick(); await flush(); h.render();
   assert.equal(find(h.tree, 'TextEditor').props.value, 'my draft');
-  assert.equal(find(h.tree, 'Button', 'Save').props.disabled, true);
+  assert.equal(editorButton('Save').props.disabled, true);
   find(h.tree, 'TextEditor').props.onSave(); await flush(); assert.equal(writes, 1);
   find(h.tree, 'Button', 'Reload').props.onClick(); await flush(); h.render();
   assert.equal(find(h.tree, 'TextEditor').props.value, 'my draft');

@@ -2,7 +2,8 @@ import { ChevronRight, FileText, Folder, FolderOpen, Image, Loader2 } from "luci
 import { useState } from "react";
 import type { ReactNode } from "react";
 import { classNames, formatBytes } from "../lib/format";
-import type { FileNode } from "../types";
+import { EmptyState } from "./ui";
+import type { FileNode, SearchResult } from "../types";
 
 interface FileTreeProps {
   nodes: FileNode[];
@@ -18,31 +19,11 @@ interface FileTreeProps {
   renderActions?: (node: FileNode) => ReactNode;
 }
 
-function TreeNode({
-  node,
-  selectedPath,
-  defaultOpen = true,
-  expandedPaths,
-  loadingPaths,
-  emptyDirectoryLabel,
-  loadingDirectoryLabel,
-  onSelect,
-  onToggleDirectory,
-  onDirectoryOpen,
-  renderActions,
-}: {
-  node: FileNode;
-  selectedPath?: string;
-  defaultOpen?: boolean;
-  expandedPaths?: ReadonlySet<string>;
-  loadingPaths?: ReadonlySet<string>;
-  emptyDirectoryLabel?: string;
-  loadingDirectoryLabel?: string;
-  onSelect: (node: FileNode) => void;
-  onToggleDirectory?: (node: FileNode) => void;
-  onDirectoryOpen?: (node: FileNode) => boolean;
-  renderActions?: (node: FileNode) => ReactNode;
-}) {
+function TreeNode({ node, ...options }: Omit<FileTreeProps, "nodes"> & { node: FileNode }) {
+  const {
+    selectedPath, defaultOpen = true, expandedPaths, loadingPaths, emptyDirectoryLabel,
+    loadingDirectoryLabel, onSelect, onToggleDirectory, onDirectoryOpen, renderActions,
+  } = options;
   const [internalOpen, setInternalOpen] = useState(defaultOpen);
   const isDir = node.type === "dir";
   const controlled = expandedPaths !== undefined;
@@ -122,20 +103,7 @@ function TreeNode({
         ) : node.children && node.children.length > 0 ? (
           <div className="tree-children">
             {node.children.map((child) => (
-              <TreeNode
-                key={child.path}
-                node={child}
-                selectedPath={selectedPath}
-                defaultOpen={defaultOpen}
-                expandedPaths={expandedPaths}
-                loadingPaths={loadingPaths}
-                emptyDirectoryLabel={emptyDirectoryLabel}
-                loadingDirectoryLabel={loadingDirectoryLabel}
-                onSelect={onSelect}
-                onToggleDirectory={onToggleDirectory}
-                onDirectoryOpen={onDirectoryOpen}
-                renderActions={renderActions}
-              />
+              <TreeNode key={child.path} node={child} {...options} />
             ))}
           </div>
         ) : node.children && node.children.length === 0 && emptyDirectoryLabel ? (
@@ -148,19 +116,7 @@ function TreeNode({
   );
 }
 
-export function FileTree({
-  nodes,
-  selectedPath,
-  defaultOpen = true,
-  expandedPaths,
-  loadingPaths,
-  emptyDirectoryLabel,
-  loadingDirectoryLabel,
-  onSelect,
-  onToggleDirectory,
-  onDirectoryOpen,
-  renderActions,
-}: FileTreeProps) {
+export function FileTree({ nodes, ...options }: FileTreeProps) {
   if (!nodes.length) {
     return <div className="empty-state">No files found</div>;
   }
@@ -168,20 +124,25 @@ export function FileTree({
   return (
     <div className="space-y-1">
       {nodes.map((node) => (
-        <TreeNode
-          key={node.path}
-          node={node}
-          selectedPath={selectedPath}
-          defaultOpen={defaultOpen}
-          expandedPaths={expandedPaths}
-          loadingPaths={loadingPaths}
-          emptyDirectoryLabel={emptyDirectoryLabel}
-          loadingDirectoryLabel={loadingDirectoryLabel}
-          onSelect={onSelect}
-          onToggleDirectory={onToggleDirectory}
-          onDirectoryOpen={onDirectoryOpen}
-          renderActions={renderActions}
-        />
+        <TreeNode key={node.path} node={node} {...options} />
+      ))}
+    </div>
+  );
+}
+
+export function FileSearchResults({ results, emptyTitle, onSelect }: {
+  results: SearchResult[];
+  emptyTitle: string;
+  onSelect: (item: SearchResult) => void;
+}) {
+  if (!results.length) return <EmptyState title={emptyTitle} />;
+  return (
+    <div className="space-y-2">
+      {results.map(item => (
+        <button key={item.path} type="button" className="search-result" onClick={() => onSelect(item)}>
+          <strong>{item.path}</strong>
+          {item.snippet ? <span>{item.snippet}</span> : null}
+        </button>
       ))}
     </div>
   );

@@ -1,3 +1,6 @@
+import { Edit3, Eye, RotateCcw, Save } from "lucide-react";
+import { useLocale } from "../context/LocaleContext";
+import { Button, IconButton } from "./ui";
 import type { KeyboardEvent } from "react";
 
 interface TextEditorProps {
@@ -23,5 +26,54 @@ export function TextEditor({ value, path, onChange, onSave }: TextEditorProps) {
       onChange={(event) => onChange?.(event.target.value)}
       onKeyDown={(event) => saveShortcut(event, onSave)}
     />
+  );
+}
+
+export function FileEditorActions({ viewMode, onModeChange, editLabel, dirty, saving, saveDisabled, onSave, onDiscard }: {
+  viewMode: "edit" | "preview";
+  onModeChange: (mode: "edit" | "preview") => void;
+  editLabel: string;
+  dirty: boolean;
+  saving: boolean;
+  saveDisabled?: boolean;
+  onSave: () => void;
+  onDiscard: () => void;
+}) {
+  const { t } = useLocale();
+  return (
+    <>
+      <Button
+        type="button"
+        variant={viewMode === "preview" ? "primary" : "ghost"}
+        onClick={() => onModeChange("preview")}
+      >
+        <Eye size={14} />
+        {t("预览", "Preview")}
+      </Button>
+      <Button
+        type="button"
+        variant={viewMode === "edit" ? "primary" : "ghost"}
+        onClick={() => onModeChange("edit")}
+      >
+        <Edit3 size={14} />
+        {editLabel}
+      </Button>
+      {dirty ? (
+        <>
+          <Button type="button" variant="primary" disabled={saving || saveDisabled} onClick={onSave}>
+            <Save size={14} />
+            {saving ? t("保存中…", "Saving...") : t("保存", "Save")}
+          </Button>
+          <IconButton
+            type="button"
+            disabled={saving}
+            onClick={onDiscard}
+            title={t("放弃修改", "Discard changes")}
+          >
+            <RotateCcw size={15} />
+          </IconButton>
+        </>
+      ) : null}
+    </>
   );
 }
