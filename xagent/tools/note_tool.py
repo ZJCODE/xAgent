@@ -65,10 +65,10 @@ def create_read_note_tool(store: NoteStore):
     @function_tool(
         name="read_note",
         description=(
-            "Open one notebook card directly by id or exact title: its full conclusion, diary sources, and "
-            "up to three summaries of cards it references or that reference it. "
-            "Directions are outgoing, incoming, or both. Open another id to follow "
-            "a reference; references are never expanded recursively."
+            "Open a notebook card by id or exact title. On success, note.body is the complete text. "
+            "Answer from it when it supplies the requested facts. Search further when information "
+            "is missing or the task calls for other evidence. The result includes diary sources and "
+            "up to three linked card summaries with their directions. Read a linked id for its full text."
         ),
         param_descriptions={
             "note_id": "The 12-digit id of the card to open.",

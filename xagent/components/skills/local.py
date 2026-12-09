@@ -104,9 +104,8 @@ class SkillsStorageLocal(SkillsStorageBase):
 
         header = (
             "<available_skills>\n"
-            "<purpose>Available Skills catalog: discovery metadata only, not full instructions. "
-            "If a skill matches, load SKILL.md with `read_skill`; "
-            "read referenced files only when needed.</purpose>"
+            "<purpose>Available Skills catalog. Read a skill if requested or its workflow fits the task. "
+            "Otherwise use the information already supplied to answer directly.</purpose>"
         )
         footer = "</available_skills>"
         budget = max(0, int(max_chars) - len(header) - len(footer) - 4)

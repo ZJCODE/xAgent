@@ -110,12 +110,28 @@ async def measure(provider, case, sample):
 
                 async def timed_tool(raw):
                     start = time.perf_counter()
-                    row = {"name": ChatToolCall.for_execution(raw).name, "start_ms": elapsed(turn_start)}
+                    call = ChatToolCall.for_execution(raw)
+                    row = {"name": call.name, "start_ms": elapsed(turn_start)}
                     tools.append(row)
                     try:
-                        return await execute(raw)
+                        message, display = await execute(raw)
                     finally:
                         row["duration_ms"] = elapsed(start)
+                    if call.name in {"read_skill", "read_note", "search_note"}:
+                        try:
+                            row["arguments"] = json.loads(call.arguments)
+                            result = json.loads(message["content"])
+                        except (ValueError, TypeError):
+                            row["result_type"] = "non_json"
+                        else:
+                            if isinstance(result, dict):
+                                row["status"] = result.get("status")
+                                if call.name == "read_note":
+                                    body = (result.get("note") or {}).get("body", "")
+                                    row["contains_expected_facts"] = token in body and f"{minutes}分钟" in body
+                                elif call.name == "search_note":
+                                    row["match_count"] = len(result.get("notes", []))
+                    return message, display
 
                 agent.tool_executor.execute_single = timed_tool
                 model_events = agent.model_client.model_turn_events
