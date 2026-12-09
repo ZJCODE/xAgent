@@ -1,4 +1,5 @@
 import asyncio
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -41,6 +42,36 @@ class SkillsStorageLocalTests(unittest.TestCase):
             self.assertEqual(read_result["skill"]["name"], "code-review")
             self.assertIn("files", read_result)
             self.assertIn("code-review/SKILL.md", [item["path"] for item in read_result["files"]])
+
+    def test_catalog_refreshes_after_external_edits_and_state_changes(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            storage = SkillsStorageLocal(tmpdir, seed_builtins=False)
+            card = storage.create_skill(name="testing", description="First description")
+            document = storage.root / card.skill_file
+            storage.create_skill(name="other", description="Another skill")
+            with patch.object(storage, "_parse_frontmatter", wraps=storage._parse_frontmatter) as parse:
+                original = storage.catalog_text(max_chars=2000)
+                parse.reset_mock()
+                self.assertEqual(storage.catalog_text(max_chars=2000), original)
+                parse.assert_not_called()
+                self.assertEqual(storage.read_skill_file("testing")["skill"]["name"], "testing")
+                self.assertEqual(parse.call_count, 1)
+
+            # An editor can atomically replace a manifest and preserve its mtime and size.
+            info = document.stat()
+            replacement = document.with_suffix(".new")
+            replacement.write_text(document.read_text().replace("First", "Other"))
+            os.utime(replacement, ns=(info.st_atime_ns, info.st_mtime_ns))
+            replacement.replace(document)
+            self.assertIn("Other description", storage.catalog_text(max_chars=2000))
+            self.assertNotIn("Other description", storage.catalog_text(max_chars=20))
+            peer = SkillsStorageLocal(tmpdir, seed_builtins=False)
+            peer.set_enabled("testing", False)
+            self.assertNotIn("Other description", storage.catalog_text(max_chars=2000))
+            peer.set_enabled("testing", True)
+            self.assertIn("Other description", storage.catalog_text(max_chars=2000))
+            document.unlink()
+            self.assertNotIn("Other description", storage.catalog_text(max_chars=2000))
 
     def test_disable_hides_skill_from_catalog_and_tool_read(self):
         with tempfile.TemporaryDirectory() as tmpdir:

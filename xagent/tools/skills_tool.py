@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Optional
 
 from xagent.components.skills import SkillsStorageBase
@@ -24,6 +25,6 @@ def create_read_skill_tool(skills_storage: SkillsStorageBase):
         },
     )
     async def read_skill(skill_name: str, file_path: Optional[str] = "SKILL.md") -> dict:
-        return skills_storage.read_skill_file(skill_name, file_path or "SKILL.md")
+        return await asyncio.to_thread(skills_storage.read_skill_file, skill_name, file_path or "SKILL.md")
 
     return read_skill

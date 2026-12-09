@@ -448,17 +448,32 @@ class Agent:
         channel_instructions: str = "",
     ):
         """Build the shared turn preparation context for both chat and chat_events."""
-        working_context = await self._working_context_for_turn()
-        recent_messages = await msg_handler.get_recent_messages(
-            limit=AgentConfig.history_fetch_depth(self.recent_messages),
-        )
-        memory_context = await self.memory_handler.get_recent_context()
-        relationship_context = await self._relationship_context_for_turn(
-            user_msg=user_msg,
-            user_id=user_id,
-            recent_messages=recent_messages,
-        )
-        notebook_context = await self._notebook_context_for_turn(user_msg)
+        async def history_context():
+            # Read coverage before history so the snapshot cannot cover newer
+            # messages than the history used to build this turn.
+            view = await self._working_context_for_turn()
+            recent = await msg_handler.get_recent_messages(
+                limit=AgentConfig.history_fetch_depth(self.recent_messages),
+            )
+            relationships = await self._relationship_context_for_turn(
+                user_msg=user_msg, user_id=user_id, recent_messages=recent,
+            )
+            return view, recent, relationships
+
+        reads = [
+            asyncio.create_task(history_context()),
+            asyncio.create_task(self.memory_handler.get_recent_context()),
+            asyncio.create_task(self._notebook_context_for_turn(user_msg)),
+            asyncio.create_task(asyncio.to_thread(self._skills_catalog_context)),
+        ]
+        try:
+            history, memory_context, notebook_context, skills_catalog = await asyncio.gather(*reads)
+        except BaseException:
+            for read in reads:
+                read.cancel()
+            await asyncio.gather(*reads, return_exceptions=True)
+            raise
+        working_context, recent_messages, relationship_context = history
         turn_channel = getattr(user_msg, "channel", None)
         select_names = getattr(self.tool_manager, "select_tool_names", None)
         select_specs = getattr(self.tool_manager, "select_tool_specs", None)
@@ -473,7 +488,6 @@ class Agent:
             else self.tool_manager.cached_tool_specs
         )
         workspace_context = self._workspace_context(tool_names)
-        skills_catalog = self._skills_catalog_context()
         instructions = msg_handler.build_instruction_messages(
             tool_names=tool_names,
             skills_catalog=skills_catalog,

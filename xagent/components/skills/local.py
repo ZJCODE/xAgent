@@ -52,13 +52,15 @@ class SkillsStorageLocal(SkillsStorageBase):
         self.root = Path(root).expanduser().resolve()
         self.root.mkdir(parents=True, exist_ok=True)
         self._mutation_lock = threading.RLock()
+        self._catalog_cache: tuple[tuple, str] | None = None
         if seed_builtins:
             self._seed_builtin_skills()
 
     def list_skills(self, *, include_disabled: bool = True, include_invalid: bool = True) -> List[SkillMetadata]:
         skills: List[SkillMetadata] = []
-        for child in self._skill_directories():
-            metadata = self._load_skill_metadata(child)
+        states = self._load_state()["skills"]
+        for child, _ in self._skill_documents():
+            metadata = self._load_skill_metadata(child, states)
             if not include_invalid and not metadata.valid:
                 continue
             if not include_disabled and not metadata.enabled:
@@ -70,13 +72,33 @@ class SkillsStorageLocal(SkillsStorageBase):
         requested = str(name or "").strip()
         if not requested:
             return None
-        for skill in self.list_skills(include_disabled=include_disabled, include_invalid=False):
-            if skill.name == requested:
+        for child, _ in self._skill_documents(name=requested):
+            skill = self._load_skill_metadata(child)
+            if skill.valid and skill.name == requested and (skill.enabled or include_disabled):
                 return skill
         return None
 
     def catalog_text(self, *, max_chars: int) -> str:
-        skills = self.list_skills(include_disabled=False, include_invalid=False)
+        documents = self._skill_documents()
+        states = self._load_state()["skills"]
+        # Check the actual package files: editors and other processes can change
+        # SKILL.md or the enabled state without going through this instance.
+        signature = tuple(
+            (path, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+            for path, info in documents
+        )
+        key = (max_chars, signature, states)
+        cached = self._catalog_cache
+        if cached is not None and cached[0] == key:
+            return cached[1]
+
+        skills = (self._load_skill_metadata(path, states) for path, _ in documents)
+        catalog = self._format_catalog([skill for skill in skills if skill.enabled and skill.valid], max_chars)
+        self._catalog_cache = (key, catalog)
+        return catalog
+
+    @staticmethod
+    def _format_catalog(skills: List[SkillMetadata], max_chars: int) -> str:
         if not skills:
             return ""
 
@@ -333,18 +355,35 @@ class SkillsStorageLocal(SkillsStorageBase):
             elif child.is_file():
                 destination.write_bytes(child.read_bytes())
 
-    def _skill_directories(self) -> List[Path]:
+    def _skill_documents(self, name: str | None = None) -> list[tuple[Path, os.stat_result]]:
         try:
-            children = sorted(self.root.iterdir(), key=lambda path: path.name.lower())
-        except (OSError, PermissionError):
+            with os.scandir(self.root) as entries:
+                candidates = (
+                    entry for entry in entries
+                    if not entry.name.startswith(".")
+                    and (name is None or entry.name == name or entry.is_symlink())
+                    and entry.is_dir()
+                )
+                children = sorted(candidates, key=lambda entry: entry.name.lower())
+        except OSError:
             return []
-        return [
-            child
-            for child in children
-            if child.is_dir() and not child.name.startswith(".") and (child / SKILL_FILENAME).is_file()
-        ]
+        documents = []
+        for child in children:
+            directory = Path(child.path)
+            if child.is_symlink():
+                directory = directory.resolve()
+            if name is not None and directory.name != name:
+                continue
+            try:
+                info = (directory / SKILL_FILENAME).stat()
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            if stat.S_ISREG(info.st_mode):
+                directory.relative_to(self.root)
+                documents.append((directory, info))
+        return documents
 
-    def _load_skill_metadata(self, skill_dir: Path) -> SkillMetadata:
+    def _load_skill_metadata(self, skill_dir: Path, states: dict | None = None) -> SkillMetadata:
         skill_dir = skill_dir.resolve()
         relative_dir = str(skill_dir.relative_to(self.root))
         skill_file = skill_dir / SKILL_FILENAME
@@ -380,7 +419,10 @@ class SkillsStorageLocal(SkillsStorageBase):
             issues.append(SkillValidationIssue(str(Path(relative_dir) / SKILL_FILENAME), "metadata", "metadata must be a mapping"))
             metadata = {}
         allowed_tools = self._optional_string(frontmatter.get("allowed-tools") if isinstance(frontmatter, dict) else None)
-        enabled = self._is_enabled(name)
+        if states is None:
+            states = self._load_state()["skills"]
+        entry = states.get(name)
+        enabled = bool(entry.get("enabled", True)) if isinstance(entry, dict) else True
         return SkillMetadata(
             name=name,
             description=description,
@@ -594,13 +636,6 @@ class SkillsStorageLocal(SkillsStorageBase):
     def _write_state(self, state: Dict[str, Any]) -> None:
         state_path = self.root / SKILLS_STATE_FILENAME
         state_path.write_text(json.dumps(state, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-
-    def _is_enabled(self, name: str) -> bool:
-        state = self._load_state()
-        skill_state = state.get("skills", {}).get(name, {})
-        if not isinstance(skill_state, dict):
-            return True
-        return bool(skill_state.get("enabled", True))
 
     def _is_reserved_path(self, path: Path) -> bool:
         return path.resolve() == (self.root / SKILLS_STATE_FILENAME).resolve()
