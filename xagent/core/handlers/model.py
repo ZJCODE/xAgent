@@ -369,11 +369,7 @@ class ModelClient:
             instructions=instructions,
             response_format=response_format,
         )
-        if self.model_api == MODEL_API_ANTHROPIC_MESSAGES:
-            return self._handle_anthropic_non_stream(response)
-        if self.model_api == MODEL_API_OPENAI_RESPONSES:
-            return self._handle_responses_non_stream(response)
-        return self._handle_non_stream(response)
+        return self._handle_non_stream(response, self.model_api)
 
     async def model_turn_events(
         self,
@@ -451,14 +447,8 @@ class ModelClient:
             instructions=instructions,
             response_format=response_format,
         )
-        if self.model_api == MODEL_API_ANTHROPIC_MESSAGES:
-            events = self._anthropic_non_stream_turn_events(response)
-        elif self.model_api == MODEL_API_OPENAI_RESPONSES:
-            events = self._responses_non_stream_turn_events(response)
-        else:
-            events = self._chat_non_stream_turn_events(response)
-
-        for event in events:
+        text, tool_calls = self._non_stream_output(response, self.model_api)
+        for event in self._completed_turn_events(text, tool_calls):
             yield event
 
     def _build_create_params(
@@ -936,83 +926,27 @@ class ModelClient:
             })
         return tools
 
-    @staticmethod
-    def _handle_non_stream(
-        response,
-    ) -> tuple[ReplyType, object]:
-        """Handle a non-streaming model response."""
-        text = ModelClient._extract_response_text(response)
-        tool_calls = ModelClient._extract_tool_calls(response)
-        if tool_calls:
-            ModelClient._set_tool_calls_assistant_content(tool_calls, text or None)
-            return ReplyType.TOOL_CALL, tool_calls
+    @classmethod
+    def _non_stream_output(cls, response, model_api: str) -> tuple[str, list[ChatToolCall]]:
+        if model_api == MODEL_API_ANTHROPIC_MESSAGES:
+            return cls._extract_anthropic_response_text(response), cls._extract_anthropic_tool_calls(response)
+        if model_api == MODEL_API_OPENAI_RESPONSES:
+            return cls._extract_responses_text(response), cls._extract_responses_tool_calls(response)
+        return cls._extract_response_text(response), cls._extract_tool_calls(response)
 
+    @classmethod
+    def _handle_non_stream(cls, response, model_api: str = MODEL_API_OPENAI_CHAT_COMPLETIONS) -> tuple[ReplyType, object]:
+        text, tool_calls = cls._non_stream_output(response, model_api)
+        if tool_calls:
+            cls._set_tool_calls_assistant_content(tool_calls, text or None)
+            return ReplyType.TOOL_CALL, tool_calls
         if text:
             return ReplyType.SIMPLE_REPLY, text
-
-        logger.warning("Model response contains no valid output: %s", response)
+        logger.warning("%s response contains no valid output: %s", model_api, response)
         return ReplyType.ERROR, ModelErrorEvent(
             code="empty_model_response",
             message="No valid output from model response.",
         )
-
-    @staticmethod
-    def _handle_responses_non_stream(
-        response,
-    ) -> tuple[ReplyType, object]:
-        """Handle a non-streaming OpenAI Responses API response."""
-        text = ModelClient._extract_responses_text(response)
-        tool_calls = ModelClient._extract_responses_tool_calls(response)
-        if tool_calls:
-            ModelClient._set_tool_calls_assistant_content(tool_calls, text or None)
-            return ReplyType.TOOL_CALL, tool_calls
-
-        if text:
-            return ReplyType.SIMPLE_REPLY, text
-
-        logger.warning("Responses API response contains no valid output: %s", response)
-        return ReplyType.ERROR, ModelErrorEvent(
-            code="empty_model_response",
-            message="No valid output from model response.",
-        )
-
-    @staticmethod
-    def _handle_anthropic_non_stream(
-        response,
-    ) -> tuple[ReplyType, object]:
-        """Handle a non-streaming Anthropic Messages response."""
-        text = ModelClient._extract_anthropic_response_text(response)
-        tool_calls = ModelClient._extract_anthropic_tool_calls(response)
-        if tool_calls:
-            ModelClient._set_tool_calls_assistant_content(tool_calls, text or None)
-            return ReplyType.TOOL_CALL, tool_calls
-
-        if text:
-            return ReplyType.SIMPLE_REPLY, text
-
-        logger.warning("Anthropic response contains no valid output: %s", response)
-        return ReplyType.ERROR, ModelErrorEvent(
-            code="empty_model_response",
-            message="No valid output from model response.",
-        )
-
-    @classmethod
-    def _chat_non_stream_turn_events(cls, response) -> list[ModelStreamEvent]:
-        text = cls._extract_response_text(response)
-        tool_calls = cls._extract_tool_calls(response)
-        return cls._completed_turn_events(text, tool_calls)
-
-    @classmethod
-    def _responses_non_stream_turn_events(cls, response) -> list[ModelStreamEvent]:
-        text = cls._extract_responses_text(response)
-        tool_calls = cls._extract_responses_tool_calls(response)
-        return cls._completed_turn_events(text, tool_calls)
-
-    @classmethod
-    def _anthropic_non_stream_turn_events(cls, response) -> list[ModelStreamEvent]:
-        text = cls._extract_anthropic_response_text(response)
-        tool_calls = cls._extract_anthropic_tool_calls(response)
-        return cls._completed_turn_events(text, tool_calls)
 
     @classmethod
     def _completed_turn_events(
