@@ -53,6 +53,7 @@ from .inbox import (
     InboxCancelledError,
 )
 from .handlers import MemoryHandler, MessageHandler, ModelClient
+from .handlers.model import ChatToolCall
 from .journal import JournalLLMService
 from .outbound import accepts_kwarg, normalize_outbound_reply
 from .providers import (
@@ -149,39 +150,22 @@ class Agent:
         self.system_prompt = system_prompt or ""
         self._assistant_sender_id = "agent"
 
-        workspace_path: Optional[Path] = None
-        if workspace is not None:
-            workspace_path = Path(workspace).expanduser().resolve()
-
-        runtime_root = workspace_path or Path(AgentConfig.DEFAULT_WORKSPACE).expanduser().resolve()
-        runtime_root.mkdir(parents=True, exist_ok=True)
-        self.workspace = runtime_root
-        self.workspace_dir = self._workspace_dir(runtime_root)
+        root = Path(AgentConfig.DEFAULT_WORKSPACE if workspace is None else workspace).expanduser().resolve()
+        self.workspace = root
+        self.workspace_dir = root / AgentConfig.WORKSPACE_DIRNAME
         self.workspace_dir.mkdir(parents=True, exist_ok=True)
         self.skills_storage = skills_storage
 
-        if message_storage is not None:
-            self.message_storage = message_storage
-        elif workspace_path is not None:
-            self.message_storage = MessageStorage(
-                path=str(self._message_storage_path(workspace_path))
-            )
-        else:
-            self.message_storage = MessageStorage(
-                path=str(self._message_storage_path(runtime_root))
-            )
-
-        # Markdown-based memory system
-        if workspace_path is not None:
-            memory_dir = str(self._memory_dir(workspace_path))
-        else:
-            memory_dir = str(self._memory_dir(runtime_root))
-
-        self.markdown_memory = MarkdownMemory(memory_dir=memory_dir)
-        self.relationship_store = RelationshipStore(
-            relationships_dir=str(Path(memory_dir) / AgentConfig.RELATIONSHIPS_DIRNAME)
+        message_dir = root / AgentConfig.MESSAGE_DIRNAME
+        self.message_storage = message_storage if message_storage is not None else MessageStorage(
+            path=str(message_dir / AgentConfig.MESSAGE_DB_FILENAME)
         )
-        self.note_store = NoteStore(notes_dir=str(Path(memory_dir) / AgentConfig.NOTES_DIRNAME))
+        memory_dir = root / AgentConfig.MEMORY_DIRNAME
+        self.markdown_memory = MarkdownMemory(memory_dir=str(memory_dir))
+        self.relationship_store = RelationshipStore(
+            relationships_dir=str(memory_dir / AgentConfig.RELATIONSHIPS_DIRNAME)
+        )
+        self.note_store = NoteStore(notes_dir=str(memory_dir / AgentConfig.NOTES_DIRNAME))
         self.llm_service = JournalLLMService(
             client=self.client,
             model=self.model,
@@ -199,10 +183,7 @@ class Agent:
             note_store=self.note_store,
             diary_context_days=self.diary_context_days,
         )
-        self.working_context_compactor = self._build_working_context_compactor(
-            runtime_root=runtime_root,
-            workspace_path=workspace_path,
-        )
+        self.working_context_compactor = self._build_working_context_compactor(message_dir)
 
         bound_tools = list(tools or [])
         bound_tools.extend([
@@ -211,8 +192,6 @@ class Agent:
                 is_enabled=True,
                 message_storage=self.message_storage,
             ),
-        ])
-        bound_tools.extend([
             create_search_note_tool(store=self.note_store),
             create_read_note_tool(store=self.note_store),
         ])
@@ -423,18 +402,6 @@ class Agent:
             self._turn_store = current
         return current
 
-    @classmethod
-    def _message_storage_path(cls, workspace: Path) -> Path:
-        return workspace / AgentConfig.MESSAGE_DIRNAME / AgentConfig.MESSAGE_DB_FILENAME
-
-    @classmethod
-    def _memory_dir(cls, workspace: Path) -> Path:
-        return workspace / AgentConfig.MEMORY_DIRNAME
-
-    @classmethod
-    def _workspace_dir(cls, workspace: Path) -> Path:
-        return workspace / AgentConfig.WORKSPACE_DIRNAME
-
     def _skills_catalog_context(self) -> str:
         skills_storage = getattr(self, "skills_storage", None)
         if skills_storage is None:
@@ -446,15 +413,8 @@ class Agent:
             return ""
         return AgentConfig.build_workspace_context(str(self.workspace_dir))
 
-    def _build_working_context_compactor(
-        self,
-        *,
-        runtime_root: Path,
-        workspace_path: Optional[Path],
-    ) -> Optional[WorkingContextCompactor]:
-        root = workspace_path or runtime_root
-        store_path = root / AgentConfig.MESSAGE_DIRNAME / AgentConfig.WORKING_CONTEXT_FILENAME
-        store = WorkingContextStore(store_path)
+    def _build_working_context_compactor(self, message_dir: Path) -> WorkingContextCompactor:
+        store = WorkingContextStore(message_dir / AgentConfig.WORKING_CONTEXT_FILENAME)
         summarizer = WorkingContextSummarizer(
             client=self.client,
             model=self.model,
@@ -1016,7 +976,7 @@ class Agent:
                     return
                 steer_messages.extend(stored)
                 input_messages = msg_handler.sanitize_input_messages(list(iteration_messages))
-                self._schedule_experience_write(messages=turn_experience())
+                self.memory_handler.schedule_experience_write(messages=turn_experience())
 
             while True:
                 if iteration_index >= loop_cap and not allow_extra:
@@ -1157,7 +1117,7 @@ class Agent:
                                 yield event
                             assistant_msg = await store_reply(tool_result.description, "final", attachments)
                             delivered_messages.append(assistant_msg)
-                            self._schedule_experience_write(messages=turn_experience())
+                            self.memory_handler.schedule_experience_write(messages=turn_experience())
                         # Completing a displayed message does not complete the turn.
                         # Replay the tool result so the model can finish the user's request.
 
@@ -1209,7 +1169,7 @@ class Agent:
                         iteration_index += 1
                         continue
 
-                    self._schedule_experience_write(messages=turn_experience(assistant_msg))
+                    self.memory_handler.schedule_experience_write(messages=turn_experience(assistant_msg))
                     turn_obs.set_output(stored_text)
                     if self.inbox.abort_requested():
                         yield {"type": "aborted"}
@@ -1370,7 +1330,7 @@ class Agent:
             channel=channel,
             sender_id=sender_id,
         )
-        self._schedule_experience_write(
+        self.memory_handler.schedule_experience_write(
             messages=[event_msg],
         )
         if _on_recorded is not None:
@@ -1502,14 +1462,6 @@ class Agent:
             self.observability = observability
         return observability
 
-    def _schedule_experience_write(
-        self,
-        messages: List[Message],
-    ) -> None:
-        if not messages:
-            return
-        self.memory_handler.schedule_experience_write(messages)
-
     @staticmethod
     def _turn_message_id(user_msg: Message, iteration_index: int, suffix: str = "message") -> str:
         return f"{user_msg.timestamp:.6f}-{iteration_index}-{suffix}"
@@ -1576,25 +1528,5 @@ class Agent:
 
     @staticmethod
     def _tool_event(event_type: str, tool_call: Any) -> dict:
-        if isinstance(tool_call, dict):
-            call_id = tool_call.get("call_id") or tool_call.get("id") or "call_0"
-            name = tool_call.get("name") or ""
-            function = tool_call.get("function") or {}
-            if not name and isinstance(function, dict):
-                name = function.get("name") or ""
-            return {
-                "type": event_type,
-                "call_id": call_id,
-                "name": name,
-            }
-
-        call_id = getattr(tool_call, "call_id", "") or getattr(tool_call, "id", "") or "call_0"
-        name = getattr(tool_call, "name", "") or ""
-        if not name:
-            function = getattr(tool_call, "function", None)
-            name = getattr(function, "name", "") if function is not None else ""
-        return {
-            "type": event_type,
-            "call_id": call_id,
-            "name": name,
-        }
+        call = ChatToolCall.for_execution(tool_call)
+        return {"type": event_type, "call_id": call.call_id, "name": call.name}

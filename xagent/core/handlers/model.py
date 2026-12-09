@@ -31,6 +31,18 @@ from ..providers import (
 logger = logging.getLogger(__name__)
 
 
+def _field(obj: Any, name: str, default: Any = None) -> Any:
+    if isinstance(obj, dict):
+        return obj.get(name, default)
+    value = getattr(obj, name, default)
+    if value is not default:
+        return value
+    model_extra = getattr(obj, "model_extra", None)
+    if isinstance(model_extra, dict) and name in model_extra:
+        return model_extra.get(name, default)
+    return value
+
+
 @dataclass
 class ChatToolCall:
     """Provider-neutral function tool call used internally by the agent loop."""
@@ -45,20 +57,44 @@ class ChatToolCall:
     type: str = "function"
 
     @classmethod
+    def for_execution(cls, raw: Any) -> "ChatToolCall":
+        """Accept model calls and legacy flat or nested tool arguments."""
+        if isinstance(raw, cls) and raw.call_id:
+            return raw
+        function = _field(raw, "function")
+        arguments = _field(raw, "arguments")
+        return cls(
+            call_id=_field(raw, "call_id") or _field(raw, "id") or "call_0",
+            name=_field(raw, "name") or _field(function, "name") or "",
+            arguments=arguments if arguments is not None else _field(function, "arguments") or "{}",
+            assistant_content=_field(raw, "assistant_content"),
+            reasoning_content=_field(raw, "reasoning_content"),
+            content_blocks=_field(raw, "content_blocks"),
+            response_items=_field(raw, "response_items"),
+        )
+
+    def as_chat_function(self) -> dict:
+        return {
+            "id": self.call_id,
+            "type": "function",
+            "function": {"name": self.name, "arguments": self.arguments or "{}"},
+        }
+
+    @classmethod
     def from_raw(
         cls,
         raw_tool_call: Any,
         reasoning_content: Optional[str] = None,
         assistant_content: Optional[str] = None,
     ) -> "ChatToolCall":
-        function = ModelClient._field(raw_tool_call, "function") or {}
+        function = _field(raw_tool_call, "function") or {}
         return cls(
-            call_id=ModelClient._field(raw_tool_call, "id") or "",
-            name=ModelClient._field(function, "name") or "",
-            arguments=ModelClient._field(function, "arguments") or "{}",
+            call_id=_field(raw_tool_call, "id") or "",
+            name=_field(function, "name") or "",
+            arguments=_field(function, "arguments") or "{}",
             assistant_content=assistant_content,
             reasoning_content=reasoning_content,
-            type=ModelClient._field(raw_tool_call, "type") or "function",
+            type=_field(raw_tool_call, "type") or "function",
         )
 
     @classmethod
@@ -68,10 +104,10 @@ class ChatToolCall:
         content_blocks: Optional[list[dict]] = None,
         assistant_content: Optional[str] = None,
     ) -> "ChatToolCall":
-        input_value = ModelClient._field(raw_tool_block, "input") or {}
+        input_value = _field(raw_tool_block, "input") or {}
         return cls(
-            call_id=ModelClient._field(raw_tool_block, "id") or "",
-            name=ModelClient._field(raw_tool_block, "name") or "",
+            call_id=_field(raw_tool_block, "id") or "",
+            name=_field(raw_tool_block, "name") or "",
             arguments=ModelClient._json_dumps(input_value),
             assistant_content=assistant_content,
             content_blocks=content_blocks,
@@ -86,9 +122,9 @@ class ChatToolCall:
         assistant_content: Optional[str] = None,
     ) -> "ChatToolCall":
         return cls(
-            call_id=ModelClient._field(raw_tool_call, "call_id") or ModelClient._field(raw_tool_call, "id") or "",
-            name=ModelClient._field(raw_tool_call, "name") or "",
-            arguments=ModelClient._field(raw_tool_call, "arguments") or "{}",
+            call_id=_field(raw_tool_call, "call_id") or _field(raw_tool_call, "id") or "",
+            name=_field(raw_tool_call, "name") or "",
+            arguments=_field(raw_tool_call, "arguments") or "{}",
             assistant_content=assistant_content,
             response_items=response_items,
             type="function",
@@ -194,13 +230,18 @@ class ModelClient:
             Tuple of (ReplyType, response_object).
         """
         try:
-            response = await self._create_non_stream_response(
+            text, calls = await self._request_output(
                 messages,
                 tool_specs,
                 instructions=instructions,
                 response_format=response_format,
             )
-            return self._handle_non_stream(response, self.model_api)
+            if calls:
+                return ReplyType.TOOL_CALL, calls
+            if text:
+                return ReplyType.SIMPLE_REPLY, text
+            logger.warning("%s response contains no valid output", self.model_api)
+            return ReplyType.ERROR, self._empty_output_error()
         except Exception as e:
             logger.exception("Model call failed: %s", e)
             return ReplyType.ERROR, _model_error_event(e)
@@ -255,7 +296,7 @@ class ModelClient:
                 return await _send(None)
             raise
 
-    async def _create_non_stream_response(
+    async def _request_output(
         self, messages: list, tool_specs: Optional[list],
         instructions: Optional[Union[str, list[dict]]] = None,
         *,
@@ -270,37 +311,33 @@ class ModelClient:
                     ),
                     timeout=self.request_timeout,
                 )
-                if self.model_api == MODEL_API_OPENAI_CHAT_COMPLETIONS:
-                    error = self._empty_chat_response_error(response, attempt.retry_state.attempt_number)
-                    if error is not None:
-                        if error.retryable and error.details["finish_reason"] != "insufficient_system_resource":
-                            error.retryable = empty_retries == 0
-                            empty_retries += 1
-                        raise error
-                return response
+                text, calls = self._non_stream_output(response, self.model_api)
+                if self.model_api == MODEL_API_OPENAI_CHAT_COMPLETIONS and not (text.strip() or calls):
+                    error = self._empty_chat_response_error(response, text, attempt.retry_state.attempt_number)
+                    if error.retryable and error.details["finish_reason"] != "insufficient_system_resource":
+                        error.retryable = empty_retries == 0
+                        empty_retries += 1
+                    raise error
+                return text, calls
 
-    def _empty_chat_response_error(self, response, attempt: int) -> Optional[_EmptyModelResponseError]:
-        text = self._extract_response_text(response)
-        tool_calls = self._extract_tool_calls(response)
-        if text.strip() or tool_calls:
-            return None
+    def _empty_chat_response_error(self, response, text: str, attempt: int) -> _EmptyModelResponseError:
         choice = self._first_choice(response)
-        message = self._field(choice, "message")
-        usage = self._field(response, "usage")
-        finish_reason = self._field(choice, "finish_reason")
-        has_refusal = bool(self._field(message, "refusal"))
-        raw_tool_calls = self._field(message, "tool_calls") or []
+        message = _field(choice, "message")
+        usage = _field(response, "usage")
+        finish_reason = _field(choice, "finish_reason")
+        has_refusal = bool(_field(message, "refusal"))
+        raw_tool_calls = _field(message, "tool_calls") or []
         details = {
             "provider": self.provider_name,
             "model": self.model,
-            "response_id": self._field(response, "id"),
+            "response_id": _field(response, "id"),
             "finish_reason": finish_reason,
-            "prompt_tokens": self._field(usage, "prompt_tokens"),
-            "completion_tokens": self._field(usage, "completion_tokens"),
-            "reasoning_tokens": self._field(self._field(usage, "completion_tokens_details"), "reasoning_tokens"),
+            "prompt_tokens": _field(usage, "prompt_tokens"),
+            "completion_tokens": _field(usage, "completion_tokens"),
+            "reasoning_tokens": _field(_field(usage, "completion_tokens_details"), "reasoning_tokens"),
             "text_chars": len(text),
-            "reasoning_chars": len(self._field(message, "reasoning_content") or ""),
-            "tool_calls": len(tool_calls),
+            "reasoning_chars": len(_field(message, "reasoning_content") or ""),
+            "tool_calls": 0,
             "raw_tool_calls": len(raw_tool_calls),
             "has_refusal": has_refusal,
             "max_tokens": self.max_tokens,
@@ -384,10 +421,9 @@ class ModelClient:
         emitted = False
         try:
             if not stream:
-                response = await client._create_non_stream_response(
+                text, calls = await client._request_output(
                     messages, tool_specs, instructions, response_format=response_format,
                 )
-                text, calls = client._non_stream_output(response, client.model_api)
                 for event in client._completed_turn_events(text, calls):
                     yield event
                 return
@@ -468,7 +504,7 @@ class ModelClient:
         if instruction_text:
             params["instructions"] = instruction_text
         if tool_specs:
-            params["tools"] = self._to_responses_tools(tool_specs)
+            params["tools"] = self._function_tools(tool_specs, anthropic=False)
             params["tool_choice"] = "auto"
             params["include"] = ["reasoning.encrypted_content"]
         elif response_format is not None:
@@ -541,64 +577,20 @@ class ModelClient:
                 continue
 
             if role in {"user", "assistant", "system"}:
-                content = cls._to_responses_message_content(message.get("content"))
+                content = cls._message_content(message.get("content"), anthropic=False)
                 if content:
                     input_items.append({"role": role, "content": content})
         return input_items
 
     @classmethod
-    def _to_responses_message_content(cls, content: Any) -> Any:
-        if isinstance(content, str):
-            return content
-        if not isinstance(content, list):
-            return cls._content_to_text(content)
-
-        blocks = []
-        for item in content:
-            item_type = cls._field(item, "type")
-            if item_type == "text":
-                text = cls._field(item, "text")
-                if text:
-                    blocks.append({"type": "input_text", "text": str(text)})
-                continue
-            if item_type == "image_url":
-                image_url = cls._field(item, "image_url") or {}
-                url = cls._field(image_url, "url")
-                if url:
-                    blocks.append({"type": "input_image", "image_url": str(url)})
-                continue
-            text = cls._content_to_text(item)
-            if text:
-                blocks.append({"type": "input_text", "text": text})
-        return blocks or ""
-
-    @classmethod
     def _chat_tool_call_to_responses_item(cls, tool_call: Any) -> dict:
-        function = cls._field(tool_call, "function") or {}
+        function = _field(tool_call, "function") or {}
         return {
             "type": "function_call",
-            "call_id": cls._field(tool_call, "id") or cls._field(tool_call, "call_id") or "call_0",
-            "name": cls._field(function, "name") or cls._field(tool_call, "name") or "",
-            "arguments": cls._field(function, "arguments") or cls._field(tool_call, "arguments") or "{}",
+            "call_id": _field(tool_call, "id") or _field(tool_call, "call_id") or "call_0",
+            "name": _field(function, "name") or _field(tool_call, "name") or "",
+            "arguments": _field(function, "arguments") or _field(tool_call, "arguments") or "{}",
         }
-
-    @classmethod
-    def _to_responses_tools(cls, tool_specs: list) -> list[dict]:
-        tools = []
-        for tool_spec in tool_specs:
-            function = cls._field(tool_spec, "function") or tool_spec
-            name = cls._field(function, "name")
-            if not name:
-                continue
-            tool = {
-                "type": "function",
-                "name": name,
-                "description": cls._field(function, "description") or "",
-                "parameters": cls._field(function, "parameters") or {"type": "object"},
-                "strict": bool(cls._field(function, "strict", False)),
-            }
-            tools.append(tool)
-        return tools
 
     def _build_anthropic_create_params(
         self,
@@ -622,7 +614,7 @@ class ModelClient:
         if system:
             params["system"] = system
         if tool_specs:
-            params["tools"] = self._to_anthropic_tools(tool_specs)
+            params["tools"] = self._function_tools(tool_specs, anthropic=True)
             params["tool_choice"] = {"type": "auto"}
         if self.reasoning is not None:
             if not self.reasoning.enabled:
@@ -774,45 +766,41 @@ class ModelClient:
             if isinstance(reasoning_content, str) and reasoning_content:
                 blocks.append({"type": "thinking", "thinking": reasoning_content})
             for tool_call in tool_calls:
-                function = cls._field(tool_call, "function") or {}
+                function = _field(tool_call, "function") or {}
                 blocks.append({
                     "type": "tool_use",
-                    "id": cls._field(tool_call, "id") or "call_0",
-                    "name": cls._field(function, "name") or "",
-                    "input": cls._json_loads(cls._field(function, "arguments") or "{}"),
+                    "id": _field(tool_call, "id") or "call_0",
+                    "name": _field(function, "name") or "",
+                    "input": cls._json_loads(_field(function, "arguments") or "{}"),
                 })
             return {"role": "assistant", "content": blocks}
 
         return {
             "role": role,
-            "content": cls._to_anthropic_content(message.get("content")),
+            "content": cls._message_content(message.get("content"), anthropic=True),
         }
 
     @classmethod
-    def _to_anthropic_content(cls, content: Any) -> Union[str, list[dict]]:
-        if isinstance(content, str):
-            return content
+    def _message_content(cls, content: Any, *, anthropic: bool) -> Union[str, list[dict]]:
         if not isinstance(content, list):
             return cls._content_to_text(content)
 
-        blocks: list[dict] = []
+        blocks = []
+        text_type = "text" if anthropic else "input_text"
         for item in content:
-            item_type = cls._field(item, "type")
-            if item_type == "text":
-                text = cls._field(item, "text")
-                if text:
-                    blocks.append({"type": "text", "text": str(text)})
-                continue
+            item_type = _field(item, "type")
             if item_type == "image_url":
-                image_url = cls._field(item, "image_url") or {}
-                url = cls._field(image_url, "url")
-                image_block = cls._to_anthropic_image_block(url)
-                if image_block is not None:
-                    blocks.append(image_block)
-                continue
-            text = cls._content_to_text(item)
-            if text:
-                blocks.append({"type": "text", "text": text})
+                url = _field(_field(item, "image_url"), "url")
+                if anthropic:
+                    image = cls._to_anthropic_image_block(url)
+                    if image:
+                        blocks.append(image)
+                elif url:
+                    blocks.append({"type": "input_image", "image_url": str(url)})
+            else:
+                text = _field(item, "text") if item_type == "text" else cls._content_to_text(item)
+                if text:
+                    blocks.append({"type": text_type, "text": str(text)})
         return blocks or ""
 
     @staticmethod
@@ -870,42 +858,41 @@ class ModelClient:
             return [{"type": "text", "text": content}]
         return []
 
-    @classmethod
-    def _to_anthropic_tools(cls, tool_specs: list) -> list[dict]:
+    @staticmethod
+    def _function_tools(tool_specs: list, *, anthropic: bool) -> list[dict]:
         tools = []
         for tool_spec in tool_specs:
-            function = cls._field(tool_spec, "function") or tool_spec
-            name = cls._field(function, "name")
+            function = _field(tool_spec, "function") or tool_spec
+            name = _field(function, "name")
             if not name:
                 continue
-            tools.append({
+            tool = {
                 "name": name,
-                "description": cls._field(function, "description") or "",
-                "input_schema": cls._field(function, "parameters") or {"type": "object"},
-            })
+                "description": _field(function, "description") or "",
+                ("input_schema" if anthropic else "parameters"): _field(function, "parameters") or {"type": "object"},
+            }
+            if not anthropic:
+                tool.update(type="function", strict=bool(_field(function, "strict", False)))
+            tools.append(tool)
         return tools
 
     @classmethod
     def _non_stream_output(cls, response, model_api: str) -> tuple[str, list[ChatToolCall]]:
         if model_api == MODEL_API_ANTHROPIC_MESSAGES:
-            return cls._extract_anthropic_response_text(response), cls._extract_anthropic_tool_calls(response)
+            content = _field(response, "content") or []
+            blocks = cls._normalize_anthropic_content_blocks(content)
+            text = cls._text_from_anthropic_blocks(blocks)
+            return text, cls._anthropic_calls(content, blocks, text)
         if model_api == MODEL_API_OPENAI_RESPONSES:
-            return cls._extract_responses_text(response), cls._extract_responses_tool_calls(response)
-        return cls._extract_response_text(response), cls._extract_tool_calls(response)
+            text = cls._extract_responses_text(response)
+            items = _field(response, "output") or []
+            return text, cls._responses_calls(items, cls._to_plain_data(items), text)
+        text = cls._extract_response_text(response)
+        return text, cls._extract_tool_calls(response, text)
 
-    @classmethod
-    def _handle_non_stream(cls, response, model_api: str = MODEL_API_OPENAI_CHAT_COMPLETIONS) -> tuple[ReplyType, object]:
-        text, tool_calls = cls._non_stream_output(response, model_api)
-        if tool_calls:
-            cls._set_tool_calls_assistant_content(tool_calls, text or None)
-            return ReplyType.TOOL_CALL, tool_calls
-        if text:
-            return ReplyType.SIMPLE_REPLY, text
-        logger.warning("%s response contains no valid output: %s", model_api, response)
-        return ReplyType.ERROR, ModelErrorEvent(
-            code="empty_model_response",
-            message="No valid output from model response.",
-        )
+    @staticmethod
+    def _empty_output_error() -> ModelErrorEvent:
+        return ModelErrorEvent(code="empty_model_response", message="No valid output from model response.")
 
     @classmethod
     def _completed_turn_events(
@@ -915,17 +902,13 @@ class ModelClient:
     ) -> list[ModelStreamEvent]:
         events: list[ModelStreamEvent] = []
         if text:
-            cls._set_tool_calls_assistant_content(tool_calls, text)
             events.append(ModelStreamEvent(type="text", delta=text))
         if tool_calls:
             events.append(ModelStreamEvent(type="tool_calls", tool_calls=tool_calls))
         if not events:
             events.append(ModelStreamEvent(
                 type="error",
-                error=ModelErrorEvent(
-                    code="empty_model_response",
-                    message="No valid output from model response.",
-                ),
+                error=cls._empty_output_error(),
             ))
         return events
 
@@ -996,13 +979,10 @@ class ModelClient:
             assistant_content=assistant_content,
         )
         if not tool_calls and completed_response is not None:
-            tool_calls = self._extract_responses_tool_calls(completed_response)
+            text, tool_calls = self._non_stream_output(completed_response, MODEL_API_OPENAI_RESPONSES)
             if assistant_content:
                 self._set_tool_calls_assistant_content(tool_calls, assistant_content)
-
-        if not tool_calls and not text_parts and completed_response is not None:
-            text = self._extract_responses_text(completed_response)
-            if text:
+            if not tool_calls and not text_parts and text:
                 yield ModelStreamEvent(type="delta", delta=text)
                 return
 
@@ -1029,18 +1009,6 @@ class ModelClient:
             yield event
 
     # ---- Static helpers ----
-
-    @staticmethod
-    def _field(obj: Any, name: str, default: Any = None) -> Any:
-        if isinstance(obj, dict):
-            return obj.get(name, default)
-        value = getattr(obj, name, default)
-        if value is not default:
-            return value
-        model_extra = getattr(obj, "model_extra", None)
-        if isinstance(model_extra, dict) and name in model_extra:
-            return model_extra.get(name, default)
-        return value
 
     @classmethod
     def _to_plain_data(cls, value: Any) -> Any:
@@ -1089,13 +1057,13 @@ class ModelClient:
         if isinstance(content, list):
             text_parts = []
             for item in content:
-                item_type = cls._field(item, "type")
+                item_type = _field(item, "type")
                 if item_type == "text":
-                    text = cls._field(item, "text")
+                    text = _field(item, "text")
                     if text:
                         text_parts.append(str(text))
                 elif item_type == "tool_result":
-                    text = cls._field(item, "content")
+                    text = _field(item, "content")
                     if text:
                         text_parts.append(str(text))
                 elif isinstance(item, str):
@@ -1107,17 +1075,17 @@ class ModelClient:
     def _normalize_anthropic_content_blocks(cls, content: list) -> list[dict]:
         blocks = []
         for block in content:
-            block_type = cls._field(block, "type")
+            block_type = _field(block, "type")
             if not block_type:
                 continue
             if block_type == "text":
-                text = cls._field(block, "text")
+                text = _field(block, "text")
                 if text:
                     blocks.append({"type": "text", "text": str(text)})
                 continue
             if block_type == "thinking":
-                thinking = cls._field(block, "thinking")
-                signature = cls._field(block, "signature")
+                thinking = _field(block, "thinking")
+                signature = _field(block, "signature")
                 normalized = {
                     "type": "thinking",
                     "thinking": str(thinking) if thinking is not None else "",
@@ -1134,9 +1102,9 @@ class ModelClient:
             if block_type == "tool_use":
                 blocks.append({
                     "type": "tool_use",
-                    "id": cls._field(block, "id") or "call_0",
-                    "name": cls._field(block, "name") or "",
-                    "input": cls._field(block, "input") or {},
+                    "id": _field(block, "id") or "call_0",
+                    "name": _field(block, "name") or "",
+                    "input": _field(block, "input") or {},
                 })
                 continue
             if isinstance(block, dict):
@@ -1147,9 +1115,9 @@ class ModelClient:
     def _text_from_anthropic_blocks(cls, content_blocks: list[dict]) -> str:
         text_parts = []
         for block in content_blocks:
-            if cls._field(block, "type") != "text":
+            if _field(block, "type") != "text":
                 continue
-            text = cls._field(block, "text")
+            text = _field(block, "text")
             if text:
                 text_parts.append(str(text))
         return "".join(text_parts)
@@ -1166,37 +1134,36 @@ class ModelClient:
 
     @staticmethod
     def _first_choice(response) -> Any:
-        choices = ModelClient._field(response, "choices") or []
+        choices = _field(response, "choices") or []
         return choices[0] if choices else None
 
     @staticmethod
-    def _extract_tool_calls(response) -> list:
+    def _extract_tool_calls(response, text: str) -> list[ChatToolCall]:
         """Return normalized function tool calls from a completed chat response."""
         choice = ModelClient._first_choice(response)
         if choice is None:
             return []
-        message = ModelClient._field(choice, "message")
-        raw_tool_calls = ModelClient._field(message, "tool_calls") or []
-        reasoning_content = ModelClient._field(message, "reasoning_content")
-        assistant_content = ModelClient._extract_response_text(response) or None
+        message = _field(choice, "message")
+        raw_tool_calls = _field(message, "tool_calls") or []
+        reasoning_content = _field(message, "reasoning_content")
         return [
             ChatToolCall.from_raw(
                 tool_call,
                 reasoning_content=reasoning_content,
-                assistant_content=assistant_content,
+                assistant_content=text or None,
             )
             for tool_call in raw_tool_calls
-            if ModelClient._field(tool_call, "type") in (None, "function")
+            if _field(tool_call, "type") in (None, "function")
         ]
 
     @staticmethod
     def _chunk_choices(chunk) -> list:
-        return ModelClient._field(chunk, "choices") or []
+        return _field(chunk, "choices") or []
 
     @classmethod
     def _chat_delta(cls, chunk, field: str) -> str:
         for choice in cls._chunk_choices(chunk):
-            content = cls._field(cls._field(choice, "delta"), field)
+            content = _field(_field(choice, "delta"), field)
             if isinstance(content, str) and content:
                 return content
         return ""
@@ -1208,15 +1175,15 @@ class ModelClient:
         if choice is None:
             return fallback_text
 
-        message = ModelClient._field(choice, "message")
-        content = ModelClient._field(message, "content")
+        message = _field(choice, "message")
+        content = _field(message, "content")
         if isinstance(content, str) and content:
             return content
         if isinstance(content, list):
             text_parts = []
             for item in content:
-                if ModelClient._field(item, "type") == "text":
-                    text = ModelClient._field(item, "text")
+                if _field(item, "type") == "text":
+                    text = _field(item, "text")
                     if text:
                         text_parts.append(text)
             if text_parts:
@@ -1227,75 +1194,42 @@ class ModelClient:
     @staticmethod
     def _extract_responses_text(response, fallback_text: str = "") -> str:
         """Extract assistant text from a completed Responses API response."""
-        output_text = ModelClient._field(response, "output_text")
+        output_text = _field(response, "output_text")
         if isinstance(output_text, str) and output_text:
             return output_text
 
         text_parts = []
-        for output_item in ModelClient._field(response, "output", []) or []:
-            if ModelClient._field(output_item, "type") != "message":
+        for output_item in _field(response, "output", []) or []:
+            if _field(output_item, "type") != "message":
                 continue
-            for content_item in ModelClient._field(output_item, "content", []) or []:
-                text = ModelClient._field(content_item, "text")
+            for content_item in _field(output_item, "content", []) or []:
+                text = _field(content_item, "text")
                 if isinstance(text, str) and text:
                     text_parts.append(text)
         return "".join(text_parts) or fallback_text
 
     @staticmethod
-    def _extract_responses_tool_calls(response) -> list[ChatToolCall]:
-        """Return normalized function calls from a completed Responses API response."""
-        raw_output = ModelClient._field(response, "output", []) or []
-        response_items = ModelClient._to_plain_data(raw_output)
-        assistant_content = ModelClient._extract_responses_text(response) or None
-        tool_calls = []
-        for output_item in raw_output:
-            if ModelClient._field(output_item, "type") != "function_call":
-                continue
-            tool_call = ChatToolCall.from_responses_item(
-                output_item,
-                response_items=response_items,
-                assistant_content=assistant_content,
-            )
-            if tool_call.name:
-                tool_calls.append(tool_call)
-        return tool_calls
+    def _responses_calls(items, replay, text) -> list[ChatToolCall]:
+        return [
+            ChatToolCall.from_responses_item(item, replay, text or None)
+            for item in items
+            if _field(item, "type") == "function_call" and _field(item, "name")
+        ]
 
     @staticmethod
-    def _extract_anthropic_response_text(response) -> str:
-        """Extract assistant text from an Anthropic Messages response."""
-        text_parts = []
-        for block in ModelClient._field(response, "content") or []:
-            if ModelClient._field(block, "type") == "text":
-                text = ModelClient._field(block, "text")
-                if text:
-                    text_parts.append(str(text))
-        return "".join(text_parts)
-
-    @staticmethod
-    def _extract_anthropic_tool_calls(response) -> list[ChatToolCall]:
-        """Return normalized function tool calls from an Anthropic Messages response."""
-        content = ModelClient._field(response, "content") or []
-        content_blocks = ModelClient._normalize_anthropic_content_blocks(content)
-        assistant_content = ModelClient._text_from_anthropic_blocks(content_blocks) or None
-        tool_calls = []
-        for block in content:
-            if ModelClient._field(block, "type") != "tool_use":
-                continue
-            tool_call = ChatToolCall.from_anthropic_block(
-                block,
-                content_blocks=content_blocks,
-                assistant_content=assistant_content,
-            )
-            if tool_call.name:
-                tool_calls.append(tool_call)
-        return tool_calls
+    def _anthropic_calls(items, replay, text) -> list[ChatToolCall]:
+        return [
+            ChatToolCall.from_anthropic_block(block, replay, text or None)
+            for block in items
+            if _field(block, "type") == "tool_use" and _field(block, "name")
+        ]
 
     @staticmethod
     def _merge_stream_tool_calls(tool_call_parts: dict[int, dict], chunk) -> None:
         for choice in ModelClient._chunk_choices(chunk):
-            delta = ModelClient._field(choice, "delta")
-            for raw_tool_call in ModelClient._field(delta, "tool_calls") or []:
-                index = ModelClient._field(raw_tool_call, "index")
+            delta = _field(choice, "delta")
+            for raw_tool_call in _field(delta, "tool_calls") or []:
+                index = _field(raw_tool_call, "index")
                 if index is None:
                     index = len(tool_call_parts)
                 part = tool_call_parts.setdefault(
@@ -1306,18 +1240,18 @@ class ModelClient:
                         "function": {"name": "", "arguments": ""},
                     },
                 )
-                call_id = ModelClient._field(raw_tool_call, "id")
+                call_id = _field(raw_tool_call, "id")
                 if call_id:
                     part["id"] = call_id
-                call_type = ModelClient._field(raw_tool_call, "type")
+                call_type = _field(raw_tool_call, "type")
                 if call_type:
                     part["type"] = call_type
 
-                function = ModelClient._field(raw_tool_call, "function") or {}
-                name = ModelClient._field(function, "name")
+                function = _field(raw_tool_call, "function") or {}
+                name = _field(function, "name")
                 if name:
                     part["function"]["name"] = name
-                arguments = ModelClient._field(function, "arguments")
+                arguments = _field(function, "arguments")
                 if arguments:
                     part["function"]["arguments"] += arguments
 
@@ -1343,10 +1277,10 @@ class ModelClient:
 
     @staticmethod
     def _extract_responses_stream_text_delta(event) -> str:
-        event_type = ModelClient._field(event, "type")
+        event_type = _field(event, "type")
         if event_type not in {"response.output_text.delta", "response.text.delta"}:
             return ""
-        delta = ModelClient._field(event, "delta")
+        delta = _field(event, "delta")
         return delta if isinstance(delta, str) else ""
 
     @classmethod
@@ -1356,17 +1290,17 @@ class ModelClient:
         response_items: list[dict],
         event,
     ) -> Any:
-        event_type = cls._field(event, "type")
+        event_type = _field(event, "type")
         if event_type == "response.completed":
-            return cls._field(event, "response")
+            return _field(event, "response")
 
         if event_type == "response.output_item.added":
-            raw_item = cls._field(event, "item") or {}
+            raw_item = _field(event, "item") or {}
             item = cls._to_plain_data(raw_item)
             if item:
                 response_items.append(item)
-            if cls._field(raw_item, "type") == "function_call":
-                index = cls._field(event, "output_index")
+            if _field(raw_item, "type") == "function_call":
+                index = _field(event, "output_index")
                 if index is None:
                     index = len(tool_call_parts)
                 part = tool_call_parts.setdefault(int(index), cls._empty_responses_tool_part())
@@ -1374,28 +1308,28 @@ class ModelClient:
             return None
 
         if event_type == "response.function_call_arguments.delta":
-            index = cls._field(event, "output_index")
+            index = _field(event, "output_index")
             if index is None:
                 index = len(tool_call_parts)
             part = tool_call_parts.setdefault(int(index), cls._empty_responses_tool_part())
-            item_id = cls._field(event, "item_id")
+            item_id = _field(event, "item_id")
             if item_id:
                 part["id"] = item_id
-            delta = cls._field(event, "delta")
+            delta = _field(event, "delta")
             if isinstance(delta, str):
                 part["arguments"] += delta
             return None
 
         if event_type == "response.function_call_arguments.done":
-            index = cls._field(event, "output_index")
+            index = _field(event, "output_index")
             if index is None:
                 index = len(tool_call_parts)
             part = tool_call_parts.setdefault(int(index), cls._empty_responses_tool_part())
-            raw_item = cls._field(event, "item")
+            raw_item = _field(event, "item")
             if raw_item is not None:
                 cls._merge_responses_tool_item(part, raw_item, replace_arguments=True)
                 return None
-            arguments = cls._field(event, "arguments")
+            arguments = _field(event, "arguments")
             if isinstance(arguments, str):
                 part["arguments"] = arguments
             return None
@@ -1420,16 +1354,16 @@ class ModelClient:
         *,
         replace_arguments: bool = False,
     ) -> None:
-        item_id = cls._field(raw_item, "id")
+        item_id = _field(raw_item, "id")
         if item_id:
             part["id"] = item_id
-        call_id = cls._field(raw_item, "call_id")
+        call_id = _field(raw_item, "call_id")
         if call_id:
             part["call_id"] = call_id
-        name = cls._field(raw_item, "name")
+        name = _field(raw_item, "name")
         if name:
             part["name"] = name
-        arguments = cls._field(raw_item, "arguments")
+        arguments = _field(raw_item, "arguments")
         if isinstance(arguments, str):
             if replace_arguments:
                 part["arguments"] = arguments
@@ -1460,56 +1394,47 @@ class ModelClient:
                 "content": [{"type": "output_text", "text": assistant_content}],
             })
         replay_items.extend(function_items)
-        tool_calls = []
-        for item in function_items:
-            tool_call = ChatToolCall.from_responses_item(
-                item,
-                response_items=replay_items,
-                assistant_content=assistant_content,
-            )
-            if tool_call.name:
-                tool_calls.append(tool_call)
-        return tool_calls
+        return cls._responses_calls(function_items, replay_items, assistant_content)
 
     @classmethod
     def _response_items_have_message_text(cls, response_items: list[dict]) -> bool:
         for item in response_items:
-            if cls._field(item, "type") != "message":
+            if _field(item, "type") != "message":
                 continue
-            for content_item in cls._field(item, "content", []) or []:
-                if cls._field(content_item, "text"):
+            for content_item in _field(item, "content", []) or []:
+                if _field(content_item, "text"):
                     return True
         return False
 
     @staticmethod
     def _extract_anthropic_stream_text_delta(event) -> str:
-        if ModelClient._field(event, "type") != "content_block_delta":
+        if _field(event, "type") != "content_block_delta":
             return ""
-        delta = ModelClient._field(event, "delta")
-        if ModelClient._field(delta, "type") != "text_delta":
+        delta = _field(event, "delta")
+        if _field(delta, "type") != "text_delta":
             return ""
-        text = ModelClient._field(delta, "text")
+        text = _field(delta, "text")
         return text if isinstance(text, str) else ""
 
     @staticmethod
     def _merge_anthropic_stream_event(content_blocks: dict[int, dict], event) -> None:
-        event_type = ModelClient._field(event, "type")
-        index = ModelClient._field(event, "index")
+        event_type = _field(event, "type")
+        index = _field(event, "index")
         if index is None:
             return
         index = int(index)
 
         if event_type == "content_block_start":
-            raw_block = ModelClient._field(event, "content_block")
-            block_type = ModelClient._field(raw_block, "type")
+            raw_block = _field(event, "content_block")
+            block_type = _field(raw_block, "type")
             if block_type == "text":
-                content_blocks[index] = {"type": "text", "text": ModelClient._field(raw_block, "text") or ""}
+                content_blocks[index] = {"type": "text", "text": _field(raw_block, "text") or ""}
             elif block_type == "thinking":
                 content_blocks[index] = {
                     "type": "thinking",
-                    "thinking": ModelClient._field(raw_block, "thinking") or "",
+                    "thinking": _field(raw_block, "thinking") or "",
                 }
-                signature = ModelClient._field(raw_block, "signature")
+                signature = _field(raw_block, "signature")
                 if signature:
                     content_blocks[index]["signature"] = signature
             elif block_type == "redacted_thinking":
@@ -1519,8 +1444,8 @@ class ModelClient:
             elif block_type == "tool_use":
                 content_blocks[index] = {
                     "type": "tool_use",
-                    "id": ModelClient._field(raw_block, "id") or f"call_{index}",
-                    "name": ModelClient._field(raw_block, "name") or "",
+                    "id": _field(raw_block, "id") or f"call_{index}",
+                    "name": _field(raw_block, "name") or "",
                     "input_json": "",
                 }
             return
@@ -1528,21 +1453,21 @@ class ModelClient:
         if event_type != "content_block_delta":
             return
 
-        delta = ModelClient._field(event, "delta")
-        delta_type = ModelClient._field(delta, "type")
+        delta = _field(event, "delta")
+        delta_type = _field(delta, "type")
         block = content_blocks.setdefault(index, {"type": "text", "text": ""})
         if delta_type == "text_delta":
             block["type"] = "text"
-            block["text"] = str(block.get("text") or "") + (ModelClient._field(delta, "text") or "")
+            block["text"] = str(block.get("text") or "") + (_field(delta, "text") or "")
         elif delta_type == "thinking_delta":
             block["type"] = "thinking"
-            block["thinking"] = str(block.get("thinking") or "") + (ModelClient._field(delta, "thinking") or "")
+            block["thinking"] = str(block.get("thinking") or "") + (_field(delta, "thinking") or "")
         elif delta_type == "signature_delta":
-            block["signature"] = ModelClient._field(delta, "signature") or ""
+            block["signature"] = _field(delta, "signature") or ""
         elif delta_type == "input_json_delta":
             block["type"] = "tool_use"
             block["input_json"] = str(block.get("input_json") or "") + (
-                ModelClient._field(delta, "partial_json") or ""
+                _field(delta, "partial_json") or ""
             )
 
     @staticmethod
@@ -1551,24 +1476,13 @@ class ModelClient:
         assistant_content: Optional[str] = None,
     ) -> list[ChatToolCall]:
         normalized_blocks = []
-        raw_tool_blocks = []
         for index in sorted(content_blocks):
             block = dict(content_blocks[index])
             if block.get("type") == "tool_use":
                 block["input"] = ModelClient._json_loads(block.pop("input_json", "") or "{}")
-                raw_tool_blocks.append(block)
             normalized_blocks.append(block)
 
         if assistant_content is None:
             assistant_content = ModelClient._text_from_anthropic_blocks(normalized_blocks) or None
 
-        tool_calls = []
-        for block in raw_tool_blocks:
-            tool_call = ChatToolCall.from_anthropic_block(
-                block,
-                content_blocks=normalized_blocks,
-                assistant_content=assistant_content,
-            )
-            if tool_call.name:
-                tool_calls.append(tool_call)
-        return tool_calls
+        return ModelClient._anthropic_calls(normalized_blocks, normalized_blocks, assistant_content)

@@ -4,6 +4,9 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+from ...integrations.langfuse import NoopObservabilityRuntime
+from ...schemas.attachment import unique_attachments
+from ..handlers.model import ChatToolCall
 from ..config import AgentConfig
 from .manager import ToolManager
 from .guards import ToolCallContext, ToolDecision, ToolGuardResult
@@ -130,26 +133,26 @@ class ToolExecutor:
         if not tool_calls:
             return None
 
-        function_calls = [tc for tc in tool_calls if self._tool_name(tc)]
+        calls = map(ChatToolCall.for_execution, tool_calls)
+        function_calls = [call for call in calls if call.name]
         if not function_calls:
             return None
 
-        is_responses_call = self._has_responses_replay_items(function_calls)
-        if is_responses_call:
-            input_messages.extend(self._responses_replay_items(function_calls))
+        replay = next((call.response_items for call in function_calls if call.response_items), None)
+        if replay:
+            input_messages.extend(dict(item) for item in replay)
         else:
-            assistant_content = self._tool_assistant_content(function_calls[0])
+            first = function_calls[0]
+            content = first.assistant_content
             assistant_message = {
                 "role": "assistant",
-                "content": assistant_content if assistant_content else None,
-                "tool_calls": [self._to_chat_tool_call(tc) for tc in function_calls],
+                "content": content if isinstance(content, str) and content else None,
+                "tool_calls": [call.as_chat_function() for call in function_calls],
             }
-            reasoning_content = self._tool_reasoning_content(function_calls[0])
-            if reasoning_content is not None:
-                assistant_message["reasoning_content"] = reasoning_content
-            content_blocks = self._tool_content_blocks(function_calls[0])
-            if content_blocks is not None:
-                assistant_message["content_blocks"] = content_blocks
+            if first.reasoning_content is not None:
+                assistant_message["reasoning_content"] = first.reasoning_content
+            if first.content_blocks is not None:
+                assistant_message["content_blocks"] = first.content_blocks
             input_messages.append(assistant_message)
 
         semaphore = asyncio.Semaphore(max_concurrent_tools)
@@ -168,7 +171,7 @@ class ToolExecutor:
         for tool_message, display_result in results:
             input_messages.append(
                 self._to_responses_tool_result(tool_message)
-                if is_responses_call
+                if replay
                 else tool_message
             )
             if display_result is None:
@@ -183,7 +186,7 @@ class ToolExecutor:
             return ToolDisplayResult(
                 content="\n\n".join(pending_contents),
                 description="\n\n".join(pending_descriptions),
-                attachments=self._dedupe_attachments(pending_attachments),
+                attachments=unique_attachments(pending_attachments),
             )
 
         return None
@@ -193,12 +196,10 @@ class ToolExecutor:
         tool_call,
     ) -> tuple[dict, Optional[ToolDisplayResult]]:
         """Execute a single tool call and return (tool_message, display_result)."""
-        name = self._tool_name(tool_call)
-        call_id = self._tool_call_id(tool_call)
-        raw_arguments = self._tool_arguments(tool_call)
-
+        call = ChatToolCall.for_execution(tool_call)
+        name, call_id = call.name, call.call_id
         try:
-            args = json.loads(raw_arguments or "{}")
+            args = json.loads(call.arguments or "{}")
         except Exception as e:
             logger.error("Tool args parse error: %s", e)
             return self._tool_result_message(call_id, f"Tool args parse error: {e}"), None
@@ -227,8 +228,10 @@ class ToolExecutor:
         note_task_tool(name, getattr(func, "retry_safety", "external"))
         logger.info("Calling tool: %s with args: %s", name, args)
 
-        tool_ctx = self._tool_observation(name=name, call_id=call_id, arguments=args)
-        with tool_ctx as tool_obs:
+        observe = getattr(self.observability, "tool_call", None)
+        if not callable(observe):
+            observe = NoopObservabilityRuntime().tool_call
+        with observe(name=name, call_id=call_id, arguments=args) as tool_obs:
             try:
                 result = await func(**args)
                 result = await self._post_execute(call_ctx, result)
@@ -237,65 +240,27 @@ class ToolExecutor:
                 result = f"Tool error: {e}"
                 tool_obs.set_error(str(e))
 
-            if is_generated_image_result(result):
-                result_str = json.dumps(result, ensure_ascii=False)
-                model_output = generated_image_description(name, result)
-                logger.info("Tool `%s` result: %s", name, self._format_preview(result_str))
-                tool_obs.set_output(model_output)
-                return self._tool_result_message(call_id, model_output), ToolDisplayResult(
-                    content="",
-                    description=model_output,
-                    attachments=generated_image_attachments(result),
-                )
-
-            if is_artifact_attachment_result(result):
-                result_str = json.dumps(result, ensure_ascii=False)
-                model_output = artifact_attachment_description(name, result)
-                logger.info("Tool `%s` result: %s", name, self._format_preview(result_str))
-                tool_obs.set_output(model_output)
-                return self._tool_result_message(call_id, model_output), ToolDisplayResult(
-                    content="",
-                    description=model_output,
-                    attachments=artifact_attachments(result),
-                )
-
+            display = None
             if is_see_image_result(result):
-                overflow = await self._queue_see_image_path(str(result.get("path") or ""))
-                if overflow is not None:
-                    model_output = overflow
-                else:
-                    model_output = see_image_observation(result)
-                logger.info("Tool `%s` result: %s", name, self._format_preview(model_output))
-                tool_obs.set_output(model_output)
-                return self._tool_result_message(call_id, model_output), None
+                error = await self._queue_see_image_path(str(result.get("path") or ""))
+                preview = output = error or see_image_observation(result)
+            elif isinstance(result, dict) and result.get("type") == "see_image" and result.get("status") == "error":
+                preview = output = str(result.get("message") or "see_image failed")
+            else:
+                preview = output = json.dumps(result, ensure_ascii=False) if isinstance(result, (dict, list)) else str(result)
+                if is_generated_image_result(result):
+                    output = generated_image_description(name, result)
+                    display = ToolDisplayResult("", output, generated_image_attachments(result))
+                elif is_artifact_attachment_result(result):
+                    output = artifact_attachment_description(name, result)
+                    display = ToolDisplayResult("", output, artifact_attachments(result))
+                elif is_image_output(preview):
+                    output = self._image_result_description(name, args.get("prompt", ""))
+                    display = ToolDisplayResult(preview, output)
 
-            if (
-                isinstance(result, dict)
-                and result.get("type") == "see_image"
-                and result.get("status") == "error"
-            ):
-                model_output = str(result.get("message") or "see_image failed")
-                logger.info("Tool `%s` result: %s", name, self._format_preview(model_output))
-                tool_obs.set_output(model_output)
-                return self._tool_result_message(call_id, model_output), None
-
-            result_str = json.dumps(result, ensure_ascii=False) if isinstance(result, (dict, list)) else str(result)
-
-            image_data = None
-            model_output = result_str
-            if is_image_output(result_str):
-                image_data = result_str
-                prompt_hint = args.get("prompt", "")
-                model_output = self._image_result_description(name, prompt_hint)
-
-            logger.info("Tool `%s` result: %s", name, self._format_preview(result_str))
-            tool_obs.set_output(model_output)
-            display_result = ToolDisplayResult(
-                content=image_data,
-                description=model_output,
-                attachments=[],
-            ) if image_data else None
-            return self._tool_result_message(call_id, model_output), display_result
+            logger.info("Tool `%s` result: %s", name, self._format_preview(preview))
+            tool_obs.set_output(output)
+            return self._tool_result_message(call_id, output), display
 
     async def _pre_execute(self, ctx: ToolCallContext) -> Optional[str]:
         for guard in self.guards:
@@ -322,43 +287,6 @@ class ToolExecutor:
             current = await post_execute(ctx, current)
         return current
 
-    def _tool_observation(self, *, name: str, call_id: str, arguments: Any):
-        runtime = self.observability
-        tool_call = getattr(runtime, "tool_call", None) if runtime is not None else None
-        if callable(tool_call):
-            return tool_call(name=name, call_id=call_id, arguments=arguments)
-
-        from contextlib import contextmanager
-
-        @contextmanager
-        def _noop():
-            class _Obs:
-                def set_output(self, content: Any) -> None:
-                    return None
-
-                def set_error(self, message: str) -> None:
-                    return None
-
-            yield _Obs()
-
-        return _noop()
-
-    @staticmethod
-    def _dedupe_attachments(attachments: list[dict]) -> list[dict]:
-        deduped: list[dict] = []
-        seen: set[tuple[str, str]] = set()
-        for attachment in attachments:
-            if not isinstance(attachment, dict):
-                continue
-            path = str(attachment.get("path") or "").strip()
-            blob_url = str(attachment.get("blob_url") or "").strip()
-            key = ("path", path) if path else ("blob_url", blob_url)
-            if not key[1] or key in seen:
-                continue
-            seen.add(key)
-            deduped.append(attachment)
-        return deduped
-
     @staticmethod
     def _image_result_description(tool_name: str, prompt_hint: Any = "") -> str:
         description = f"[Image returned by tool `{tool_name}` and displayed to user."
@@ -366,72 +294,6 @@ class ToolExecutor:
         if prompt:
             description += f" Prompt: {prompt}."
         return description + "]"
-
-    @staticmethod
-    def _field(obj: Any, name: str, default: Any = None) -> Any:
-        if isinstance(obj, dict):
-            return obj.get(name, default)
-        return getattr(obj, name, default)
-
-    @classmethod
-    def _tool_call_id(cls, tool_call) -> str:
-        return cls._field(tool_call, "call_id") or cls._field(tool_call, "id") or "call_0"
-
-    @classmethod
-    def _tool_name(cls, tool_call) -> Optional[str]:
-        name = cls._field(tool_call, "name")
-        if name:
-            return name
-        function = cls._field(tool_call, "function") or {}
-        return cls._field(function, "name")
-
-    @classmethod
-    def _tool_arguments(cls, tool_call) -> str:
-        arguments = cls._field(tool_call, "arguments")
-        if arguments is not None:
-            return arguments
-        function = cls._field(tool_call, "function") or {}
-        return cls._field(function, "arguments") or "{}"
-
-    @classmethod
-    def _tool_reasoning_content(cls, tool_call) -> Optional[str]:
-        return cls._field(tool_call, "reasoning_content")
-
-    @classmethod
-    def _tool_assistant_content(cls, tool_call) -> Optional[str]:
-        content = cls._field(tool_call, "assistant_content")
-        return content if isinstance(content, str) and content else None
-
-    @classmethod
-    def _tool_content_blocks(cls, tool_call) -> Optional[list[dict]]:
-        return cls._field(tool_call, "content_blocks")
-
-    @classmethod
-    def _tool_response_items(cls, tool_call) -> Optional[list[dict]]:
-        return cls._field(tool_call, "response_items")
-
-    @classmethod
-    def _has_responses_replay_items(cls, tool_calls: list) -> bool:
-        return any(cls._tool_response_items(tool_call) for tool_call in tool_calls)
-
-    @classmethod
-    def _responses_replay_items(cls, tool_calls: list) -> list[dict]:
-        for tool_call in tool_calls:
-            response_items = cls._tool_response_items(tool_call)
-            if response_items:
-                return [dict(item) for item in response_items]
-        return []
-
-    @classmethod
-    def _to_chat_tool_call(cls, tool_call) -> dict:
-        return {
-            "id": cls._tool_call_id(tool_call),
-            "type": "function",
-            "function": {
-                "name": cls._tool_name(tool_call),
-                "arguments": cls._tool_arguments(tool_call) or "{}",
-            },
-        }
 
     @staticmethod
     def _tool_result_message(call_id: str, content: str) -> dict:

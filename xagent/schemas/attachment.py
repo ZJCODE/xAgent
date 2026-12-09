@@ -6,6 +6,7 @@ import hashlib
 import mimetypes
 import re
 from pathlib import Path
+from collections.abc import Iterable
 from typing import Any, Mapping, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -114,11 +115,15 @@ def normalize_attachment(value: Any) -> Optional[dict[str, Any]]:
 
 def dedupe_attachments(values: list[Any]) -> list[dict[str, Any]]:
     """Normalize and dedupe attachments while preserving order."""
+    return unique_attachments(map(normalize_attachment, values))
+
+
+def unique_attachments(values: Iterable[Any]) -> list[dict[str, Any]]:
+    """Keep the first attachment for each path or blob URL, with its metadata."""
     deduped: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
-    for value in values:
-        attachment = normalize_attachment(value)
-        if not attachment:
+    for attachment in values:
+        if not isinstance(attachment, dict):
             continue
         path = str(attachment.get("path") or "").strip()
         blob_url = str(attachment.get("blob_url") or "").strip()

@@ -371,7 +371,7 @@ def _responses_response(output_text=None, output=None):
 
 
 class ModelClientResponseTests(unittest.IsolatedAsyncioTestCase):
-    def test_non_stream_response_preserves_text_on_tool_calls(self):
+    async def test_non_stream_response_preserves_text_on_tool_calls(self):
         raw_tool_call = SimpleNamespace(
             id="call-1",
             type="function",
@@ -379,7 +379,8 @@ class ModelClientResponseTests(unittest.IsolatedAsyncioTestCase):
         )
         response = _chat_response(content="I will look that up first.", tool_calls=[raw_tool_call])
 
-        reply_type, payload = ModelClient._handle_non_stream(response)
+        model = ModelClient(client=FakeOpenAIClient([response]), model="test-model")
+        reply_type, payload = await model.call(messages=[], tool_specs=[])
 
         self.assertEqual(reply_type, ReplyType.TOOL_CALL)
         self.assertEqual(payload[0].call_id, "call-1")
@@ -387,7 +388,7 @@ class ModelClientResponseTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload[0].arguments, "{}")
         self.assertEqual(payload[0].assistant_content, "I will look that up first.")
 
-    def test_non_stream_tool_calls_preserve_reasoning_content(self):
+    async def test_non_stream_tool_calls_preserve_reasoning_content(self):
         raw_tool_call = SimpleNamespace(
             id="call-1",
             type="function",
@@ -398,7 +399,8 @@ class ModelClientResponseTests(unittest.IsolatedAsyncioTestCase):
             reasoning_content="I need to inspect local state before answering.",
         )
 
-        reply_type, payload = ModelClient._handle_non_stream(response)
+        model = ModelClient(client=FakeOpenAIClient([response]), model="test-model")
+        reply_type, payload = await model.call(messages=[], tool_specs=[])
 
         self.assertEqual(reply_type, ReplyType.TOOL_CALL)
         self.assertEqual(payload[0].reasoning_content, "I need to inspect local state before answering.")
