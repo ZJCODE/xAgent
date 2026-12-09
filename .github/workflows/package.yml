@@ -5,6 +5,8 @@ permissions:
 jobs:
   distribution:
     runs-on: ubuntu-latest
+    env:
+      UV_PYTHON: "3.12"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -12,6 +14,11 @@ jobs:
           node-version: 22
       - uses: astral-sh/setup-uv@v6
       - run: uv lock --check
+      - run: uv run --locked python -m unittest discover -s tests -q
+      - name: Reject a release without the Web UI
+        run: |
+          if uv build --wheel >"$RUNNER_TEMP/build.log" 2>&1; then exit 1; fi
+          grep -F "Web UI incomplete" "$RUNNER_TEMP/build.log"
       - run: npm ci && npm test && npm run build
         working-directory: frontend
       - run: uv build
