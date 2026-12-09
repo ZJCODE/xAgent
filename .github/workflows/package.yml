@@ -1,0 +1,26 @@
+name: Package
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  distribution:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: astral-sh/setup-uv@v6
+      - run: uv lock --check
+      - run: npm ci && npm test && npm run build
+        working-directory: frontend
+      - run: uv build
+      - name: Check installations without Node on PATH
+        run: |
+          for artifact in dist/*.whl dist/*.tar.gz; do
+            envdir=$(mktemp -d)
+            uv venv --python 3.12 "$envdir"
+            PATH="$envdir/bin" "$(command -v uv)" pip install --python "$envdir/bin/python" "$artifact"
+            (cd "$envdir" && PATH="$envdir/bin" bin/xagent version)
+            PATH="$envdir/bin" "$envdir/bin/python" -I scripts/check_installed_ui.py xagent/interfaces/static
+          done

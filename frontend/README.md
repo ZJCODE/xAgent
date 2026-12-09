@@ -8,7 +8,7 @@ Install dependencies once:
 
 ```bash
 cd frontend
-npm install
+npm ci
 ```
 
 Run the frontend dev server:
@@ -40,15 +40,16 @@ The build writes directly to:
 ../xagent/interfaces/static/
 ```
 
-Commit the generated `xagent/interfaces/static/index.html` and `xagent/interfaces/static/assets/*` files. End users who install the Python package do not need Node.js; they only need the prebuilt static assets included in the package.
+The generated files stay in the local checkout. Build them before running the Web client or the full backend test suite from source. Published Python packages include the UI and voice workers. Users installing those packages only need Python.
 
-## Packaging Check
+## Release build
 
-Before publishing, verify the Python wheel includes the latest static assets:
+From a clean checkout, run:
 
-```bash
-rm -rf build dist
-uv build --wheel
+```sh
+(cd frontend && npm ci && npm test && npm run build)
+uv lock --check
+uv build
 ```
 
-The wheel output should list `xagent/interfaces/static/index.html` and the current files under `xagent/interfaces/static/assets/`.
+This builds the wheel from the source distribution. The package workflow installs each archive separately and compares every served UI resource with the frontend build.

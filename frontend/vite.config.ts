@@ -5,7 +5,23 @@ const WEB_CLIENT_ORIGIN = "http://127.0.0.1:1415";
 
 export default defineConfig({
   base: "/static/",
-  plugins: [react()],
+  plugins: [
+    react(),
+    {
+      name: "xagent-package-assets",
+      apply: "build",
+      generateBundle: {
+        order: "post",
+        handler(_, bundle) {
+          this.emitFile({
+            type: "asset",
+            fileName: "manifest.json",
+            source: JSON.stringify(Object.keys(bundle).sort()),
+          });
+        },
+      },
+    },
+  ],
   build: {
     outDir: "../xagent/interfaces/static",
     emptyOutDir: true,
