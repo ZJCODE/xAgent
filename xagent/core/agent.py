@@ -317,31 +317,15 @@ class Agent:
         return any(str(part or "").strip() for part in source)
 
     async def _steer_busy_chat(self, item: InboxItem, metadata: dict, target: str | None) -> Optional[dict]:
-        """Inject a same-session user message into the running turn.
-
-        Returns the ``steered`` event when the running turn accepted it.
-        Returns None when this message should take the normal queue, including
-        when steer is disabled, the session does not match, or the turn
-        releases before the message is accepted.
-        """
-        if item.kind is not InboxKind.USER_TURN:
+        """Try the running turn for plain user input. The inbox validates its session."""
+        if item.kind is not InboxKind.USER_TURN or self._chat_has_media(item):
             return None
-        if self._chat_has_media(item):
+        turn_id = target or self.inbox.current_turn_id
+        if not turn_id:
             return None
         text = str(item.content or "").strip()
-        if not text or not self.inbox.busy:
-            return None
-        if not self.inbox.matches_session(
-            channel=item.channel,
-            user_id=item.user_id,
-            room_name=item.room_name,
-        ):
-            return None
-        ticket = self.inbox.current_ticket
-        if ticket is None or (target is not None and ticket.turn_id != target):
-            return None
         accepted = await self.steer(
-            ticket.turn_id,
+            turn_id,
             text,
             channel=item.channel,
             user_id=item.user_id,
@@ -349,21 +333,16 @@ class Agent:
             metadata=metadata,
         )
         if not accepted:
-            logger.info(
-                "Busy steer was not accepted; queueing instead user_id=%s room=%s",
-                item.user_id,
-                item.room_name,
-            )
             return None
         logger.info(
             "Steered busy input into running turn turn_id=%s user_id=%s room=%s",
-            ticket.turn_id,
+            turn_id,
             item.user_id,
             item.room_name,
         )
         return {
             "type": "steered",
-            "turn_id": ticket.turn_id,
+            "turn_id": turn_id,
             "event_id": metadata["event_id"],
             "request_id": metadata["request_id"],
             "channel": item.channel,
@@ -852,14 +831,13 @@ class Agent:
                     terminal = "cancelled"
                 if event.get("type") in {"error", "aborted"} and side_effect_started:
                     event["needs_review"] = True
-                if event.get("type") == "done":
-                    if terminal != "completed":
-                        event.pop("output", None)
-                    elif any(e["type"] == "message_done" for e in final_events):
-                        event["output"] = "reply"
                 if event.get("type") in {"message_done", "error", "aborted", "done"}:
                     final_events.append(event)
                 if event.get("type") == "done":
+                    # The model loop rejects accidental empty responses. A successful
+                    # turn with no committed message can only be an explicit finish.
+                    if terminal == "completed":
+                        event["output"] = "reply" if any(e["type"] == "message_done" for e in final_events) else "silent"
                     await self.turn_store.update(ticket.turn_id, state=terminal, events=final_events, output=event.get("output"),
                         input_cursor=(user_msg.metadata or {}).get("storage_cursor"),
                         needs_review=side_effect_started and terminal != "completed")
@@ -968,9 +946,7 @@ class Agent:
                     messages.append(assistant)
                 return messages
 
-            iteration_index = 0
-            allow_extra = False
-            extra_rounds = 0
+            drain_steers = False
             held_error: Optional[dict] = None
 
             async def store_reply(content: str, phase: str, attachments: list[dict] | None = None) -> Optional[Message]:
@@ -984,36 +960,14 @@ class Agent:
                     channel=channel, recipient_id=room_name or user_id,
                 )
 
-            def end_turn(*events: dict, silent: bool = False):
+            def end_turn(*events: dict):
+                self.inbox.close_steering()
                 yield from events
                 if held_error is not None:
                     yield held_error
-                yield {"type": "done", **({"output": "silent"} if silent else {})}
+                yield {"type": "done"}
 
-            def grant_extra() -> bool:
-                nonlocal allow_extra, extra_rounds
-                if extra_rounds >= 1:
-                    return False
-                extra_rounds += 1
-                allow_extra = True
-                return True
-
-            def can_drain() -> bool:
-                """True when another iteration can still answer text already accepted."""
-                if iteration_index + 1 < loop_cap:
-                    return True
-                return grant_extra()
-
-            def advance_for_steer() -> bool:
-                nonlocal iteration_index
-                if not self.inbox.has_pending_steer() or not can_drain():
-                    return False
-                self.inbox.close_steering()
-                iteration_index += 1
-                return True
-
-            async def take_steers() -> None:
-                nonlocal input_messages
+            async def take_steers() -> bool:
                 stored = await self._consume_steers(
                     iteration_messages,
                     user_id=user_id,
@@ -1022,23 +976,20 @@ class Agent:
                     turn_id=trace_metadata.get("turn_id"),
                 )
                 if not stored:
-                    return
+                    return False
                 steer_messages.extend(stored)
-                input_messages = msg_handler.sanitize_input_messages(list(iteration_messages))
                 self.memory_handler.schedule_experience_write(messages=turn_experience())
+                return True
 
-            while True:
-                if iteration_index >= loop_cap and not allow_extra:
-                    if not (self.inbox.has_pending_steer() and grant_extra()):
-                        payload = turn_error(
-                            code=ERROR_TURN_EXHAUSTED,
-                            cause=f"Failed to generate response after {loop_cap} attempts",
-                        )
-                        for event in end_turn(payload):
-                            yield event
+            # Only an accepted follow-up can use the extra iteration. An interim
+            # text reply may already have drained it into the conversation history.
+            loop_cap = max(0, loop_cap)
+            for iteration_index in range(loop_cap + 1):
+                if iteration_index == loop_cap:
+                    pending = self.inbox.close_steering()
+                    if not (pending or drain_steers):
                         break
-                    self.inbox.close_steering()
-                allow_extra = False
+                drain_steers = False
                 if self.inbox.abort_requested() and not self.inbox.has_pending_steer():
                     for event in end_turn({"type": "aborted"}):
                         yield event
@@ -1047,12 +998,15 @@ class Agent:
                 # Inject only before a model call, after the previous tool
                 # batch has appended every call/result pair. Later iterations
                 # keep the same iteration_messages list, so the steer stays.
-                await take_steers()
+                added_steers = await take_steers()
+                if added_steers or iteration_index > 0:
+                    input_messages = msg_handler.sanitize_input_messages(list(iteration_messages))
 
                 message_id = self._turn_message_id(user_msg, iteration_index)
                 text_parts: list[str] = []
                 message_started = False
                 tool_calls = []
+                model_error = None
 
                 logger.info(
                     "Model iteration turn_id=%s iteration=%s current_task_images=%s",
@@ -1079,20 +1033,20 @@ class Agent:
                         continue
 
                     if model_event.type == "tool_calls":
-                        tool_calls = model_event.tool_calls
+                        tool_calls = [ChatToolCall.for_execution(call) for call in model_event.tool_calls]
                         continue
 
                     if model_event.type == "error":
-                        payload = turn_error(
-                            code=map_model_error(model_event.error),
-                            cause=model_event.error,
-                        )
-                        if advance_for_steer():
-                            held_error = payload
-                            continue
-                        for event in end_turn(payload):
-                            yield event
-                        return
+                        model_error = turn_error(code=map_model_error(model_event.error), cause=model_event.error)
+                        break
+
+                if model_error is not None:
+                    if self.inbox.close_steering():
+                        held_error = model_error
+                        continue
+                    for event in end_turn(model_error):
+                        yield event
+                    return
 
                 visible_text = "".join(text_parts)
                 logger.info(
@@ -1108,18 +1062,17 @@ class Agent:
                         delivered_messages.append(preface)
 
                 if self.inbox.abort_requested() and tool_calls:
-                    if advance_for_steer():
+                    if self.inbox.close_steering():
                         continue
                     for event in end_turn({"type": "aborted"}):
                         yield event
                     return
 
                 if tool_calls:
-                    calls = [ChatToolCall.for_execution(call) for call in tool_calls]
-                    if any(call.name == _FINISH_WITHOUT_REPLY for call in calls):
+                    if any(call.name == _FINISH_WITHOUT_REPLY for call in tool_calls):
                         # Validate the control action before executing any sibling tool.
                         try:
-                            valid = len(calls) == 1 and json.loads(calls[0].arguments) == {}
+                            valid = len(tool_calls) == 1 and json.loads(tool_calls[0].arguments) == {}
                         except (TypeError, ValueError):
                             valid = False
                         if not valid:
@@ -1127,11 +1080,10 @@ class Agent:
                                     cause="Invalid finish_without_reply tool call")):
                                 yield event
                             return
-                        self.inbox.close_steering()
-                        if advance_for_steer():
+                        if self.inbox.close_steering():
                             continue
                         self.memory_handler.schedule_experience_write(messages=turn_experience())
-                        for event in end_turn(silent=True):
+                        for event in end_turn():
                             yield event
                         return
 
@@ -1188,14 +1140,12 @@ class Agent:
                         # Replay the tool result so the model can finish the user's request.
 
                     if self.inbox.abort_requested():
-                        if advance_for_steer():
+                        if self.inbox.close_steering():
                             continue
                         for event in end_turn({"type": "aborted"}):
                             yield event
                         return
 
-                    input_messages = msg_handler.sanitize_input_messages(list(iteration_messages))
-                    iteration_index += 1
                     continue
 
                 if visible_text.strip():
@@ -1206,10 +1156,10 @@ class Agent:
                         delivered_paths=delivered_paths,
                     )
                     if not cleaned_text.strip() and not extracted_attachments:
-                        self.inbox.close_steering()
+                        pending = self.inbox.close_steering()
                         if message_started:
                             yield self._message_done_event(message_id, "final", "")
-                        if advance_for_steer():
+                        if pending:
                             continue
                         # A repeated Markdown link may refer to an attachment already sent.
                         if delivered_paths:
@@ -1224,8 +1174,7 @@ class Agent:
                     # Stop accepting, then drain once. Text already queued
                     # stays in this generator. A later steer returns false
                     # and the sender's own stream carries that reply.
-                    self.inbox.close_steering()
-                    drain_steers = self.inbox.has_pending_steer() and can_drain()
+                    drain_steers = self.inbox.close_steering()
                     phase = "interim" if drain_steers else "final"
                     for event in self._message_events(
                         message_id, phase, cleaned_text, started=message_started,
@@ -1239,8 +1188,6 @@ class Agent:
                         await take_steers()
                     assistant_msg = await store_reply(cleaned_text, phase, extracted_attachments or None)
                     if drain_steers:
-                        input_messages = msg_handler.sanitize_input_messages(list(iteration_messages))
-                        iteration_index += 1
                         continue
 
                     self.memory_handler.schedule_experience_write(messages=turn_experience(assistant_msg))
@@ -1251,7 +1198,7 @@ class Agent:
                         yield event
                     return
 
-                if advance_for_steer():
+                if self.inbox.close_steering():
                     continue
 
                 payload = turn_error(
@@ -1261,6 +1208,10 @@ class Agent:
                 for event in end_turn(payload):
                     yield event
                 return
+
+            payload = turn_error(code=ERROR_TURN_EXHAUSTED, cause=f"Failed to generate response after {loop_cap} attempts")
+            for event in end_turn(payload):
+                yield event
 
         # Flush after turn context exits
         try:
@@ -1586,6 +1537,5 @@ class Agent:
         return [done] if started else [cls._message_start_event(message_id, phase), done]
 
     @staticmethod
-    def _tool_event(event_type: str, tool_call: Any) -> dict:
-        call = ChatToolCall.for_execution(tool_call)
+    def _tool_event(event_type: str, call: ChatToolCall) -> dict:
         return {"type": event_type, "call_id": call.call_id, "name": call.name}

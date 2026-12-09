@@ -240,24 +240,18 @@ class AgentInbox:
         stops accepting, this returns False and the caller uses the normal queue.
         """
         text = str(content or "").strip()
-        if not text or not str(turn_id or "").strip() or not self._steering_open:
+        if not text or not self._steering_open or turn_id != self.current_turn_id:
             return False
-        current = self._current
-        if current is None or current.turn_id != turn_id:
-            return False
-        if _scope_text(channel) != _scope_text(current.channel):
-            return False
-        if _scope_text(user_id) != _scope_text(current.user_id):
-            return False
-        if _scope_text(room_name) != _scope_text(current.room_name):
+        if not self.matches_session(channel=channel, user_id=user_id, room_name=room_name):
             return False
         self.request_version += 1
         self._steering.append(PendingSteer(text, metadata or {}))
         return True
 
-    def close_steering(self) -> None:
-        """Reject new steers. Text already queued stays until it is drained."""
+    def close_steering(self) -> bool:
+        """Reject new steers and report whether accepted text still needs draining."""
         self._steering_open = False
+        return self.has_pending_steer()
 
     def has_pending_steer(self) -> bool:
         return bool(self._steering)

@@ -361,14 +361,11 @@ export function ChatProvider({ children, activeAgent = "default" }: { children: 
     return new Promise<void>((resolve, reject) => {
       const socket = new WebSocket(webSocketUrl("/ws/chat"));
       let settled = false;
-      let aborted = false;
       const textByMessageId = new Map<string, string>();
       const localMessageIds = new Set<string>([assistantId]);
       const remoteToLocalMessageId = new Map<string, string>();
       let claimedPlaceholder = false;
-      let duplicate = false;
-      let steeredStream = false;
-      let silent = false;
+      let acknowledgement: "steered" | "duplicate" | "aborted" | undefined;
       let activeToolCalls = 0;
       const followup = Boolean(options?.followup);
       const followupUserId = options?.userMessageId;
@@ -412,7 +409,7 @@ export function ChatProvider({ children, activeAgent = "default" }: { children: 
         }
         setPanel((panel) => {
           let messages = panel.messages;
-          if (followup && error && !steeredStream && followupUserId) {
+          if (followup && error && acknowledgement !== "steered" && followupUserId) {
             messages = placeQueuedFollowup(messages, followupUserId, {
               id: assistantId,
               role: "assistant",
@@ -426,7 +423,7 @@ export function ChatProvider({ children, activeAgent = "default" }: { children: 
             progress: followup ? panel.progress : undefined,
             messages: messages.flatMap((message) => {
               if (!localMessageIds.has(message.id) || !message.pending) return [message];
-              if ((aborted || duplicate || steeredStream || silent) && !message.content && !message.attachments?.length) return [];
+              if ((!error || acknowledgement) && !message.content && !message.attachments?.length) return [];
               return [{
                 ...message,
                 pending: false,
@@ -471,22 +468,14 @@ export function ChatProvider({ children, activeAgent = "default" }: { children: 
           }
           return;
         }
-        if (parsed.type === "duplicate") {
-          duplicate = true;
-          return;
-        }
-        if (parsed.type === "steered") {
-          steeredStream = true;
-          if (followupUserId) {
+        if (parsed.type === "steered" || parsed.type === "duplicate" || parsed.type === "aborted") {
+          acknowledgement = parsed.type;
+          if (parsed.type === "steered" && followupUserId) {
             setPanel((panel) => ({
               ...panel,
               messages: placeSteeredUser(panel.messages, followupUserId),
             }));
           }
-          return;
-        }
-        if (parsed.type === "aborted") {
-          aborted = true;
           return;
         }
 
@@ -578,7 +567,6 @@ export function ChatProvider({ children, activeAgent = "default" }: { children: 
 
         if (parsed.type === "done") {
           if (parsed.steered && !followup && parsed.event_id !== payload.event_id) return;
-          silent = parsed.output === "silent";
           finish();
         }
       });

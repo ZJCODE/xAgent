@@ -1816,6 +1816,26 @@ class AgentChatFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(events[-1]["output"], "reply")
         self.assertEqual([m.role for m in storage.messages], [RoleType.USER, RoleType.USER, RoleType.ASSISTANT])
 
+    async def test_model_error_at_last_iteration_drains_accepted_followup_once(self):
+        storage = InMemoryMessageStorage()
+        calls = []
+
+        async def decide(messages, **kwargs):
+            calls.append(copy.deepcopy(messages))
+            if len(calls) == 1:
+                self.assertTrue(await agent.steer(agent.inbox.current_turn_id, "Count them", channel="api", user_id="alice"))
+                yield ModelStreamEvent(type="error", error="model unavailable")
+            else:
+                yield ModelStreamEvent(type="text", delta="7")
+
+        agent = self._build_agent(storage, SimpleNamespace(model_turn_events=decide))
+        events = [e async for e in agent.chat_events("Check", user_id="alice", channel="api", max_agent_loops=1)]
+        self.assertEqual(len(calls), 2)
+        self.assertIn("Count them", repr(calls[1]))
+        self.assertEqual([e["content"] for e in events if e["type"] == "message_done"], ["7"])
+        self.assertEqual([e["type"] for e in events[-2:]], ["error", "done"])
+        self.assertNotIn("output", events[-1])
+
     async def test_chat_events_includes_tool_attachments_on_done_event(self):
         storage = InMemoryMessageStorage()
         attachment = {

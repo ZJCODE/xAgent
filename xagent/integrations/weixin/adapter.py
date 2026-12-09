@@ -604,8 +604,6 @@ class WeixinAdapter:
                     sent_count += 1
                     try:
                         async with receipt.locked() if receipt else nullcontext():
-                            if receipt and "done" in receipt.parts:
-                                continue
                             if event_type == "message_done":
                                 text = str(event.get("content") or "").strip()
                                 attachments = self._outbound_attachments_from_event(event)
@@ -675,7 +673,7 @@ class WeixinAdapter:
         chunks = split_text(self._format_message(text), receipt.text_limit if receipt else self.config.text_max_chars)
         for index, chunk in enumerate(chunks, start=1):
             part = f"{stable_key}:text:{index}"
-            if receipt and part in receipt.parts:
+            if receipt and receipt.confirmed(part):
                 continue
             client_id = make_client_id(stable_key=part)
             await journal_delivery(part, lambda: self._call_send_with_retries(
@@ -698,7 +696,7 @@ class WeixinAdapter:
         stable_key: str, receipt: ReplyReceipt | None = None,
     ) -> None:
         assert self.client is not None
-        if receipt and stable_key in receipt.parts:
+        if receipt and receipt.confirmed(stable_key):
             return
         if attachment.caption.strip():
             await self._send_text(user_id=user_id, context_token=context_token, text=attachment.caption.strip(), stable_key=f"{stable_key}:caption", receipt=receipt)

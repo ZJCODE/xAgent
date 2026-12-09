@@ -6,7 +6,6 @@ import logging
 import queue
 import threading
 import time
-import uuid
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -1094,7 +1093,6 @@ class VoiceRuntime:
             except Exception:
                 pass
 
-        started = False
         message_delta_seen: set[str] = set()
         sanitizer = StreamingTTSSanitizer()
         raw_reply_parts: list[str] = []
@@ -1125,43 +1123,35 @@ class VoiceRuntime:
                     self._active_voice_turn_id = event.get("turn_id")
                 elif event_type in {"done", "aborted", "error"}:
                     self._active_voice_turn_id = None
-                message_id = str(event.get("message_id") or uuid.uuid4().hex)
-                if event_type == "message_delta":
-                    delta = str(event.get("delta") or "")
-                    if not delta:
-                        continue
-                    message_delta_seen.add(message_id)
-                    raw_reply_parts.append(delta)
-                    if reply_buffer is not None:
-                        reply_buffer.append(delta)
-                    if not started:
-                        self.output("Agent: ", end="")
-                    self.output(delta, end="")
-                    started = True
-                    for spoken in sanitizer.feed(delta):
-                        yield spoken
-                elif event_type == "message_done":
-                    content = str(event.get("content") or "")
-                    if content and message_id not in message_delta_seen:
-                        raw_reply_parts.append(content)
-                        if reply_buffer is not None:
-                            reply_buffer.append(content)
-                        if not started:
-                            self.output("Agent: ", end="")
-                        self.output(content, end="")
-                        started = True
-                        for spoken in sanitizer.feed(content):
-                            yield spoken
-                elif event_type == "error":
-                    error = str(event.get("error") or "Agent processing error.")
-                    if started:
+                if event_type == "error":
+                    if raw_reply_parts:
                         self.output("")
-                    raise RuntimeError(f"Agent error: {error}")
+                    raise RuntimeError(f"Agent error: {event.get('error') or 'Agent processing error.'}")
+                if event_type not in {"message_delta", "message_done"}:
+                    continue
+                message_id = event.get("message_id")
+                if event_type == "message_delta":
+                    text = str(event.get("delta") or "")
+                    if text and message_id:
+                        message_delta_seen.add(message_id)
+                elif message_id and message_id in message_delta_seen:
+                    continue
+                else:
+                    text = str(event.get("content") or "")
+                if not text:
+                    continue
+                if not raw_reply_parts:
+                    self.output("Agent: ", end="")
+                raw_reply_parts.append(text)
+                if reply_buffer is not None:
+                    reply_buffer.append(text)
+                self.output(text, end="")
+                for spoken in sanitizer.feed(text):
+                    yield spoken
         for spoken in sanitizer.flush():
             yield spoken
         if raw_reply_parts:
             self._language_tracker.observe_reply("".join(raw_reply_parts))
-        if started:
             self.output("")
 
     def _delivery_context(self, *, user_id: str) -> ScheduledDeliveryContext:

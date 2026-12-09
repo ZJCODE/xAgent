@@ -362,7 +362,6 @@ class AgentCLI:
         stream: bool,
     ) -> None:
         line_open = False
-        line_has_streamed_text = False
         with _cli_delivery_context(user_id):
             async for event in self.agent.chat_events(
                 user_message=user_message,
@@ -376,7 +375,6 @@ class AgentCLI:
                     if line_open:
                         print()
                     line_open = False
-                    line_has_streamed_text = False
                     continue
                 if event_type == "message_delta":
                     delta = self._format_cli_output(event.get("delta", ""))
@@ -385,21 +383,18 @@ class AgentCLI:
                     if not line_open:
                         print("🤖 Agent: ", end="", flush=True)
                         line_open = True
-                        line_has_streamed_text = False
                     print(delta, end="", flush=True)
-                    line_has_streamed_text = True
                     continue
                 if event_type == "message_done":
                     attachments_text = self._format_cli_event_attachments(event.get("attachments"))
                     content = self._format_cli_output(event.get("content", ""))
-                    if content and not line_has_streamed_text:
+                    if content and not line_open:
                         print(f"🤖 Agent: {content}")
                     if line_open:
                         print()
                         line_open = False
                     if attachments_text:
                         print(attachments_text)
-                    line_has_streamed_text = False
                     continue
                 if event_type == "error":
                     if line_open:
@@ -422,7 +417,6 @@ class AgentCLI:
             if state["line_open"] and console is not None:
                 console.print()
             state["line_open"] = False
-            state["line_has_streamed_text"] = False
             return
         if event_type == "message_delta":
             delta = self._format_cli_output(event.get("delta", ""))
@@ -431,15 +425,13 @@ class AgentCLI:
             if not state["line_open"] and console is not None:
                 console.print("[magenta]xAgent[/magenta]: ", end="")
                 state["line_open"] = True
-                state["line_has_streamed_text"] = False
             if console is not None:
                 console.print(delta, end="", markup=False, highlight=False, soft_wrap=True)
-                state["line_has_streamed_text"] = True
             return
         if event_type == "message_done":
             attachments_text = self._format_cli_event_attachments(event.get("attachments"))
             content = self._format_cli_output(event.get("content", ""))
-            if state["line_has_streamed_text"]:
+            if state["line_open"]:
                 if console is not None:
                     console.print()
             elif content:
@@ -447,12 +439,10 @@ class AgentCLI:
             if attachments_text:
                 ui.print_panel(attachments_text, title="Attachments")
             state["line_open"] = False
-            state["line_has_streamed_text"] = False
             return
         if event_type == "error":
             ui.print_panel(event.get("error", "Agent processing error."), title="Error", border_style="red")
             state["line_open"] = False
-            state["line_has_streamed_text"] = False
 
     async def _print_chat_events_terminal_ui(
         self,
@@ -464,7 +454,7 @@ class AgentCLI:
         lines: asyncio.Queue | None = None,
     ) -> None:
         console = ui.console
-        state = {"line_open": False, "line_has_streamed_text": False}
+        state = {"line_open": False}
 
         with _cli_delivery_context(user_id):
             events = self.agent.chat_events(

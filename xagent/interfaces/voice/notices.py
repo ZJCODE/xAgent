@@ -46,10 +46,6 @@ class VoiceNoticeCatalog:
                     NoticeLine("back_online", "I'm listening again."),
                     NoticeLine("back_online", "Ears are back online."),
                 ],
-                "still_working": [
-                    NoticeLine("still_working", "Still working on that."),
-                    NoticeLine("still_working", "One moment, I'm still on it."),
-                ],
                 "error": [
                     NoticeLine("error", "Something went wrong on my side."),
                     NoticeLine("error", "I hit an error. Let's try again."),

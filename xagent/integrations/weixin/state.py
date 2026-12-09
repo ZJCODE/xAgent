@@ -65,11 +65,20 @@ class ReplyReceipt:
             self.text_limit = data.get("text_limit", self.text_limit)
             yield self
 
+    def confirmed(self, part: str) -> bool:
+        return "done" in self.parts or part in self.parts
+
     async def confirm(self, part: str) -> None:
-        if part not in self.parts:
+        if self.confirmed(part):
+            return
+        if part == "done":
+            # Completed replies only need the terminal marker for future replays.
+            self.parts = {"done"}
+            data = {"parts": ["done"]}
+        else:
             self.parts.add(part)
             data = {"parts": sorted(self.parts), "text_limit": self.text_limit}
-            await finish_write(asyncio.to_thread(atomic_write_bytes, self.path, json.dumps(data).encode()))
+        await finish_write(asyncio.to_thread(atomic_write_bytes, self.path, json.dumps(data).encode()))
 
 
 class WeixinStateStore:
