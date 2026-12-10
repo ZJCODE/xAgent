@@ -82,8 +82,9 @@ class EmptyModelResponseTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(reason=reason, refusal=bool(refusal)):
                 events, requests, logs = await self.run_sequence([response(reason=reason, refusal=refusal)])
                 self.assertEqual(len(requests), 1)
-                self.assertEqual(events[-1].error.code, 'empty_model_response')
-                self.assertEqual(json.loads(events[-1].error.details)['finish_reason'], reason)
+                refused = refusal is not None or reason == 'content_filter'
+                self.assertEqual(events[-1].error.code, 'model_refused' if refused else 'model_incomplete')
+                self.assertEqual(events[-1].error.details, 'refusal' if refusal else reason)
                 self.assertNotIn('private refusal reason', logs)
 
     async def test_resource_failure_uses_existing_three_attempt_limit(self):

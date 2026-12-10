@@ -522,6 +522,8 @@ class SubconsciousLoop:
 
         if accepts_kwarg(model_client.model_turn_events, "response_format"):
             turn_kwargs["response_format"] = self._build_response_format(contacts)
+        if accepts_kwarg(model_client.model_turn_events, "allow_format_fallback"):
+            turn_kwargs["allow_format_fallback"] = True
         async for model_event in model_client.model_turn_events(**turn_kwargs):
             if model_event.type in {"delta", "text"} and model_event.delta:
                 text_parts.append(model_event.delta)

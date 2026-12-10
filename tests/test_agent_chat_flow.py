@@ -359,15 +359,16 @@ def _chat_response(content=None, tool_calls=None, reasoning_content=None):
         tool_calls=tool_calls or [],
         reasoning_content=reasoning_content,
     )
-    return SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason="stop")])
+    return SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason="tool_calls" if tool_calls else "stop")])
 
 
 def _anthropic_response(content):
-    return SimpleNamespace(content=content, stop_reason="end_turn")
+    tools = any(block["type"] == "tool_use" for block in content)
+    return SimpleNamespace(content=content, stop_reason="tool_use" if tools else "end_turn")
 
 
 def _responses_response(output_text=None, output=None):
-    return SimpleNamespace(output_text=output_text, output=output or [])
+    return SimpleNamespace(status="completed", output_text=output_text, output=output or [])
 
 
 class ModelClientResponseTests(unittest.IsolatedAsyncioTestCase):
@@ -380,7 +381,7 @@ class ModelClientResponseTests(unittest.IsolatedAsyncioTestCase):
         response = _chat_response(content="I will look that up first.", tool_calls=[raw_tool_call])
 
         model = ModelClient(client=FakeOpenAIClient([response]), model="test-model")
-        reply_type, payload = await model.call(messages=[], tool_specs=[])
+        reply_type, payload = await model.call(messages=[], tool_specs=[{"type": "function", "function": {"name": "lookup"}}])
 
         self.assertEqual(reply_type, ReplyType.TOOL_CALL)
         self.assertEqual(payload[0].call_id, "call-1")
@@ -400,7 +401,7 @@ class ModelClientResponseTests(unittest.IsolatedAsyncioTestCase):
         )
 
         model = ModelClient(client=FakeOpenAIClient([response]), model="test-model")
-        reply_type, payload = await model.call(messages=[], tool_specs=[])
+        reply_type, payload = await model.call(messages=[], tool_specs=[{"type": "function", "function": {"name": "lookup"}}])
 
         self.assertEqual(reply_type, ReplyType.TOOL_CALL)
         self.assertEqual(payload[0].reasoning_content, "I need to inspect local state before answering.")
@@ -805,6 +806,7 @@ class ModelClientResponseTests(unittest.IsolatedAsyncioTestCase):
                 index=0,
                 delta=SimpleNamespace(type="signature_delta", signature="sig"),
             ),
+            SimpleNamespace(type="content_block_stop", index=0),
             SimpleNamespace(
                 type="content_block_start",
                 index=1,
@@ -815,6 +817,9 @@ class ModelClientResponseTests(unittest.IsolatedAsyncioTestCase):
                 index=1,
                 delta=SimpleNamespace(type="input_json_delta", partial_json='{"query":"x"}'),
             ),
+            SimpleNamespace(type="content_block_stop", index=1),
+            SimpleNamespace(type="message_delta", delta=SimpleNamespace(stop_reason="tool_use")),
+            SimpleNamespace(type="message_stop"),
         ])
         client = FakeAnthropicClient([stream])
         model = ModelClient(
@@ -1009,7 +1014,7 @@ class ModelClientResponseTests(unittest.IsolatedAsyncioTestCase):
     async def test_stream_text_yields_chunks_and_stores_final_text(self):
         chunks = [
             SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="Hel", tool_calls=None))]),
-            SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="lo", tool_calls=None))]),
+            SimpleNamespace(choices=[SimpleNamespace(finish_reason="stop", delta=SimpleNamespace(content="lo", tool_calls=None))]),
         ]
         client = FakeOpenAIClient([AsyncChunkStream(chunks)])
         model = ModelClient(client=client, model="test-model")
@@ -1031,7 +1036,7 @@ class ModelClientResponseTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_chat_stream_requests_include_usage(self):
         chunks = [
-            SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="ok", tool_calls=None))]),
+            SimpleNamespace(choices=[SimpleNamespace(finish_reason="stop", delta=SimpleNamespace(content="ok", tool_calls=None))]),
             SimpleNamespace(choices=[], usage=SimpleNamespace(prompt_tokens=1, completion_tokens=1)),
         ]
         client = FakeOpenAIClient([AsyncChunkStream(chunks)])
@@ -1066,6 +1071,7 @@ class ModelClientResponseTests(unittest.IsolatedAsyncioTestCase):
         events = [
             SimpleNamespace(type="response.output_text.delta", delta="Hel"),
             SimpleNamespace(type="response.output_text.delta", delta="lo"),
+            SimpleNamespace(type="response.completed", response=_responses_response(output_text="Hello")),
         ]
         client = FakeOpenAIClient(response_api_responses=[AsyncChunkStream(events)])
         model = ModelClient(
@@ -1098,6 +1104,7 @@ class ModelClientResponseTests(unittest.IsolatedAsyncioTestCase):
             SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(tool_calls=[
                 SimpleNamespace(index=0, id=None, type=None, function=SimpleNamespace(name=None, arguments=': "ok"}'))
             ], content=None, reasoning_content=None))]),
+            SimpleNamespace(choices=[SimpleNamespace(delta={}, finish_reason="tool_calls")]),
         ]
         client = FakeOpenAIClient([AsyncChunkStream(chunks)])
         model = ModelClient(client=client, model="test-model")
@@ -1131,6 +1138,7 @@ class ModelClientResponseTests(unittest.IsolatedAsyncioTestCase):
             SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(tool_calls=[
                 SimpleNamespace(index=0, id="call-1", type="function", function=SimpleNamespace(name="lookup", arguments="{}"))
             ], content=None, reasoning_content=None))]),
+            SimpleNamespace(choices=[SimpleNamespace(delta={}, finish_reason="tool_calls")]),
         ]
         client = FakeOpenAIClient([AsyncChunkStream(chunks)])
         model = ModelClient(client=client, model="test-model")
@@ -1147,11 +1155,11 @@ class ModelClientResponseTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(events[1].tool_calls[0].call_id, "call-1")
         self.assertEqual(events[1].tool_calls[0].assistant_content, "I will check.")
 
-    async def test_responses_stream_tool_calls_accumulates_split_arguments(self):
+    async def test_responses_stream_uses_final_tool_item_after_argument_deltas(self):
         events = [
             SimpleNamespace(
                 type="response.output_item.added",
-                output_index=1,
+                output_index=0,
                 item=SimpleNamespace(
                     type="function_call",
                     id="fc_1",
@@ -1162,16 +1170,21 @@ class ModelClientResponseTests(unittest.IsolatedAsyncioTestCase):
             ),
             SimpleNamespace(
                 type="response.function_call_arguments.delta",
-                output_index=1,
+                output_index=0,
                 item_id="fc_1",
                 delta='{"value"',
             ),
             SimpleNamespace(
                 type="response.function_call_arguments.delta",
-                output_index=1,
+                output_index=0,
                 item_id="fc_1",
                 delta=': "ok"}',
             ),
+            SimpleNamespace(type="response.output_item.done", output_index=0, item={
+                "type": "function_call", "id": "fc_1", "call_id": "call-1",
+                "name": "lookup", "arguments": '{"value": "ok"}',
+            }),
+            SimpleNamespace(type="response.completed", response={"status": "completed"}),
         ]
         client = FakeOpenAIClient(response_api_responses=[AsyncChunkStream(events)])
         model = ModelClient(
@@ -1219,6 +1232,10 @@ class ModelClientResponseTests(unittest.IsolatedAsyncioTestCase):
                     arguments="{}",
                 ),
             ),
+            SimpleNamespace(type="response.completed", response=_responses_response(output=[
+                {"type": "message", "content": [{"type": "output_text", "text": "I will check."}]},
+                {"type": "function_call", "id": "fc_1", "call_id": "call-1", "name": "lookup", "arguments": "{}"},
+            ])),
         ]
         client = FakeOpenAIClient(response_api_responses=[AsyncChunkStream(events)])
         model = ModelClient(

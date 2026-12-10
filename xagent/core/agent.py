@@ -56,7 +56,7 @@ from .inbox import (
     InboxCancelledError,
 )
 from .handlers import MemoryHandler, MessageHandler, ModelClient
-from .handlers.model import ChatToolCall
+from .handlers.model import ChatToolCall, ModelErrorEvent
 from .journal import JournalLLMService
 from .outbound import accepts_kwarg, normalize_outbound_reply
 from .providers import (
@@ -800,6 +800,7 @@ class Agent:
         finished = False
         iterator = None
         final_events = []
+        terminal_errors = []
         terminal = "completed"
         side_effect_started = False
         try:
@@ -833,6 +834,10 @@ class Agent:
                     event["needs_review"] = True
                 if event.get("type") in {"message_done", "error", "aborted", "done"}:
                     final_events.append(event)
+                if event.get("type") in {"error", "aborted"}:
+                    # Clients may disconnect on the first error. Commit its receipt before delivery.
+                    terminal_errors.append(event)
+                    continue
                 if event.get("type") == "done":
                     # The model loop rejects accidental empty responses. A successful
                     # turn with no committed message can only be an explicit finish.
@@ -842,6 +847,8 @@ class Agent:
                         input_cursor=(user_msg.metadata or {}).get("storage_cursor"),
                         needs_review=side_effect_started and terminal != "completed")
                     finished = True
+                    for error in terminal_errors:
+                        yield error
                     logger.info("Turn finished request_id=%s turn_id=%s state=%s", request_id, ticket.turn_id, terminal)
                 yield event
             if not finished:
@@ -1037,10 +1044,15 @@ class Agent:
                         continue
 
                     if model_event.type == "error":
-                        model_error = turn_error(code=map_model_error(model_event.error), cause=model_event.error)
+                        error = model_event.error
+                        model_error = turn_error(code=map_model_error(error), cause=error)
+                        if isinstance(error, ModelErrorEvent) and error.code in {"model_incomplete", "model_refused", "invalid_tool_call"}:
+                            model_error["stop_reason"] = error.details
                         break
 
                 if model_error is not None:
+                    if text_parts:
+                        model_error.update(message_id=message_id, partial_content="".join(text_parts))
                     if self.inbox.close_steering():
                         held_error = model_error
                         continue
@@ -1438,6 +1450,8 @@ class Agent:
                         },
                     },
                 }
+            if accepts_kwarg(self.model_client.call, "allow_format_fallback"):
+                call_kwargs["allow_format_fallback"] = True
             reply_type, payload = await self.model_client.call(**call_kwargs)
             if reply_type == ReplyType.SIMPLE_REPLY:
                 return self._parse_participation_decision(str(payload))

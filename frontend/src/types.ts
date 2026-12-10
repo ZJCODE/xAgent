@@ -90,6 +90,7 @@ export interface ChatEvent {
   message_id?: string;
   phase?: string;
   error?: string;
+  partial_content?: string;
   error_code?: string;
   error_id?: string;
   status_code?: number;

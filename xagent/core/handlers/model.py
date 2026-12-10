@@ -3,13 +3,16 @@ import copy
 import inspect
 import json
 import logging
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Any, AsyncGenerator, Callable, Optional, Union
 
 import httpx
+import jsonschema
 from anthropic import AsyncAnthropic
 from openai import AsyncOpenAI
+from referencing import Registry
 from tenacity import AsyncRetrying, retry_if_exception, wait_exponential
 
 from ..config import AgentConfig, ReplyType
@@ -91,7 +94,7 @@ class ChatToolCall:
         return cls(
             call_id=_field(raw_tool_call, "id") or "",
             name=_field(function, "name") or "",
-            arguments=_field(function, "arguments") or "{}",
+            arguments=_field(function, "arguments") or "",
             assistant_content=assistant_content,
             reasoning_content=reasoning_content,
             type=_field(raw_tool_call, "type") or "function",
@@ -104,11 +107,10 @@ class ChatToolCall:
         content_blocks: Optional[list[dict]] = None,
         assistant_content: Optional[str] = None,
     ) -> "ChatToolCall":
-        input_value = _field(raw_tool_block, "input") or {}
         return cls(
             call_id=_field(raw_tool_block, "id") or "",
             name=_field(raw_tool_block, "name") or "",
-            arguments=ModelClient._json_dumps(input_value),
+            arguments=json.dumps(_field(raw_tool_block, "input"), ensure_ascii=False),
             assistant_content=assistant_content,
             content_blocks=content_blocks,
             type="function",
@@ -122,9 +124,9 @@ class ChatToolCall:
         assistant_content: Optional[str] = None,
     ) -> "ChatToolCall":
         return cls(
-            call_id=_field(raw_tool_call, "call_id") or _field(raw_tool_call, "id") or "",
+            call_id=_field(raw_tool_call, "call_id") or "",
             name=_field(raw_tool_call, "name") or "",
-            arguments=_field(raw_tool_call, "arguments") or "{}",
+            arguments=_field(raw_tool_call, "arguments") or "",
             assistant_content=assistant_content,
             response_items=response_items,
             type="function",
@@ -138,6 +140,63 @@ class ModelErrorEvent:
     code: str
     message: str
     details: Optional[str] = None
+    partial_text: str = field(default="", repr=False)
+
+
+class _TurnOutputError(ValueError):
+    """A provider turn cannot be accepted or dispatched."""
+
+    def __init__(self, reason: str, code: str = "model_incomplete"):
+        super().__init__(reason)
+        self.code = code
+        self.partial_text = ""
+
+
+def _reject_json_constant(value: str):
+    raise ValueError(f"Invalid JSON constant {value}")
+
+
+def _tool_arguments(arguments: str) -> dict:
+    try:
+        value = json.loads(arguments, parse_constant=_reject_json_constant)
+    except (TypeError, ValueError) as exc:
+        raise _TurnOutputError("invalid_tool_arguments", "invalid_tool_call") from exc
+    if not isinstance(value, dict):
+        raise _TurnOutputError("invalid_tool_arguments", "invalid_tool_call")
+    return value
+
+
+def _terminal_error(reason: Optional[str]) -> _TurnOutputError:
+    if reason in {"refusal", "content_filter"}:
+        return _TurnOutputError(reason, "model_refused")
+    if reason in {"failed", "error", "insufficient_system_resource"}:
+        return _TurnOutputError(reason, "model_call_failed")
+    return _TurnOutputError(reason or "missing_terminal")
+
+
+def _check_stop(reason: Optional[str], has_calls: bool, *,
+                text_stops: tuple[str, ...], tool_stop: str) -> None:
+    if reason not in (*text_stops, tool_stop):
+        raise _terminal_error(reason)
+    if (reason == tool_stop) != has_calls:
+        raise _TurnOutputError("tool_stop_mismatch", "invalid_tool_call")
+
+
+def _validate_tool_batch(calls: list[ChatToolCall], specs: Optional[list]) -> None:
+    offered = {_field(_field(spec, "function") or spec, "name") for spec in specs or []}
+    seen = set()
+    for call in calls:
+        if (call.type != "function" or not isinstance(call.call_id, str) or not call.call_id.strip()
+                or not isinstance(call.name, str) or not call.name.strip() or call.call_id in seen):
+            raise _TurnOutputError("invalid_tool_identity", "invalid_tool_call")
+        if call.name not in offered:
+            raise _TurnOutputError("unrequested_tool", "invalid_tool_call")
+        seen.add(call.call_id)
+        _tool_arguments(call.arguments)
+
+
+def _requires_json(fmt: Optional[dict]) -> bool:
+    return bool(fmt and fmt.get("type") in {"json_schema", "json_object"})
 
 
 class _EmptyModelResponseError(RuntimeError):
@@ -150,6 +209,9 @@ class _EmptyModelResponseError(RuntimeError):
 
 
 def _model_error_event(exc: BaseException, *, stream: bool = False) -> ModelErrorEvent:
+    if isinstance(exc, _TurnOutputError):
+        return ModelErrorEvent(code=exc.code, message="Model output could not be accepted.",
+                               details=str(exc), partial_text=exc.partial_text)
     if isinstance(exc, _EmptyModelResponseError):
         return ModelErrorEvent(
             code="empty_model_response",
@@ -221,6 +283,7 @@ class ModelClient:
         instructions: Optional[Union[str, list[dict]]] = None,
         *,
         response_format: Optional[dict] = None,
+        allow_format_fallback: bool = False,
     ) -> tuple[ReplyType, object]:
         """
         Call the AI model with prepared messages.
@@ -230,6 +293,7 @@ class ModelClient:
             tool_specs: Tool specifications for the model.
             instructions: Static behavioural instructions (system prompt).
             response_format: Optional structured output schema/format specification.
+            allow_format_fallback: Allow local validation when the endpoint rejects the format.
         Returns:
             Tuple of (ReplyType, response_object).
         """
@@ -238,14 +302,17 @@ class ModelClient:
                 messages,
                 tool_specs,
                 instructions=instructions,
-                response_format=response_format,
+                response_format=response_format, allow_format_fallback=allow_format_fallback,
             )
             if calls:
                 return ReplyType.TOOL_CALL, calls
-            if text:
+            if text.strip():
                 return ReplyType.SIMPLE_REPLY, text
             logger.warning("%s response contains no valid output", self.model_api)
             return ReplyType.ERROR, self._empty_output_error()
+        except _TurnOutputError as exc:
+            logger.warning("Model output rejected: %s", exc)
+            return ReplyType.ERROR, _model_error_event(exc)
         except Exception as e:
             logger.exception("Model call failed: %s", e)
             return ReplyType.ERROR, _model_error_event(e)
@@ -264,47 +331,77 @@ class ModelClient:
         )
 
     @staticmethod
-    def _is_unsupported_response_format_error(exc: BaseException) -> bool:
-        status = getattr(exc, "status_code", None)
-        if status is not None and status != 400:
+    def _is_unsupported_response_format_error(exc: BaseException, parameter: str) -> bool:
+        if getattr(exc, "status_code", None) not in (400, 422):
             return False
-        detail = str(exc).lower()
-        return any(
-            token in detail
-            for token in ("response_format", "json_schema", "output_config", "text.format")
-        )
+        body = getattr(exc, "body", None) or {}
+        error = _field(body, "error") or body
+        code = _field(error, "code")
+        param = _field(error, "param")
+        if param and param not in {parameter, parameter + ".type"}:
+            return False
+        detail = str(_field(error, "message") or exc).lower()
+        if code == "invalid_json_schema" or "invalid schema" in detail or "invalid json schema" in detail:
+            return False
+        if param and code in {"unsupported_parameter", "unknown_parameter"}:
+            return True
+        # Require an explicit capability rejection tied to the format itself.
+        # A schema keyword or another output_config field may be unsupported.
+        detail = detail.translate(str.maketrans("", "", "'\"’`"))
+        target = rf"(?:{re.escape(parameter)}(?:\.type)?|json_schema|json_object)"
+        return bool(re.search(
+            rf"(?<![\w.]){target} (?:is |are )?(?:unsupported|not supported)\b|"
+            rf"(?:does not support|unknown parameter:|unsupported parameter:)\s+{target}(?![\w.])",
+            detail,
+        ))
+
+    @staticmethod
+    def _validate_structured_output(text: str, fmt: dict) -> None:
+        try:
+            value = json.loads(text, parse_constant=_reject_json_constant)
+            if fmt.get("type") == "json_schema":
+                jsonschema.validate(value, fmt["json_schema"]["schema"], registry=Registry())
+            elif fmt.get("type") == "json_object" and not isinstance(value, dict):
+                raise ValueError("expected a JSON object")
+        except (ValueError, KeyError, jsonschema.ValidationError, jsonschema.SchemaError):
+            raise _TurnOutputError("invalid_structured_output", "invalid_structured_output") from None
 
     async def _create_response(
         self, messages: list, tool_specs: Optional[list],
         instructions: Optional[Union[str, list[dict]]], *, stream: bool,
-        response_format: Optional[dict] = None,
+        response_format: Optional[dict] = None, allow_format_fallback: bool = False,
     ):
-        async def _send(fmt: Optional[dict]):
-            if self.model_api == MODEL_API_ANTHROPIC_MESSAGES:
-                return await self.client.messages.create(
-                    **self._build_anthropic_create_params(messages, tool_specs, instructions, stream, response_format=fmt)
-                )
-            if self.model_api == MODEL_API_OPENAI_RESPONSES:
-                return await self.client.responses.create(
-                    **self._build_responses_create_params(messages, tool_specs, instructions, stream, response_format=fmt)
-                )
-            return await self.client.chat.completions.create(
-                **self._build_create_params(messages, tool_specs, instructions, stream, response_format=fmt)
-            )
-
+        if self.model_api == MODEL_API_ANTHROPIC_MESSAGES:
+            create = self.client.messages.create
+            build = self._build_anthropic_create_params
+            parameter = "output_config.format"
+        elif self.model_api == MODEL_API_OPENAI_RESPONSES:
+            create = self.client.responses.create
+            build = self._build_responses_create_params
+            parameter = "text.format"
+        else:
+            create = self.client.chat.completions.create
+            build = self._build_create_params
+            parameter = "response_format"
+        params = build(messages, tool_specs, instructions, stream, response_format=response_format)
         try:
-            return await _send(response_format)
+            return await create(**params)
         except Exception as exc:
-            if response_format is not None and self._is_unsupported_response_format_error(exc):
-                logger.debug("Provider rejected response_format; retrying without it: %s", exc)
-                return await _send(None)
-            raise
+            if not (allow_format_fallback and _requires_json(response_format)
+                    and self._is_unsupported_response_format_error(exc, parameter)):
+                raise
+            fallback = build(messages, tool_specs, instructions, stream, response_format=None)
+            if params == fallback:
+                raise
+            logger.info("Endpoint does not support %s; validating structured output locally", parameter)
+            return await create(**fallback)
 
     async def _request_output(
         self, messages: list, tool_specs: Optional[list],
         instructions: Optional[Union[str, list[dict]]] = None,
         *,
         response_format: Optional[dict] = None,
+        allow_format_fallback: bool = False,
     ):
         empty_retries = 0
         async for attempt in self._retries():
@@ -312,16 +409,31 @@ class ModelClient:
                 response = await asyncio.wait_for(
                     self._create_response(
                         messages, tool_specs, instructions, stream=False, response_format=response_format,
+                        allow_format_fallback=allow_format_fallback,
                     ),
                     timeout=self.request_timeout,
                 )
+                if self.model_api == MODEL_API_OPENAI_CHAT_COMPLETIONS:
+                    choice = self._first_choice(response)
+                    message = _field(choice, "message")
+                    finish = _field(choice, "finish_reason")
+                    text = self._extract_response_text(response)
+                    if (finish in {"stop", "insufficient_system_resource"} and not text.strip()
+                            and not _field(message, "tool_calls") and not _field(message, "refusal")):
+                        error = self._empty_chat_response_error(response, text, attempt.retry_state.attempt_number)
+                        if finish == "stop":
+                            error.retryable = empty_retries == 0
+                            empty_retries += 1
+                        raise error
                 text, calls = self._non_stream_output(response, self.model_api)
-                if self.model_api == MODEL_API_OPENAI_CHAT_COMPLETIONS and not (text.strip() or calls):
-                    error = self._empty_chat_response_error(response, text, attempt.retry_state.attempt_number)
-                    if error.retryable and error.details["finish_reason"] != "insufficient_system_resource":
-                        error.retryable = empty_retries == 0
-                        empty_retries += 1
-                    raise error
+                if calls:
+                    try:
+                        _validate_tool_batch(calls, tool_specs)
+                    except _TurnOutputError as exc:
+                        exc.partial_text = text
+                        raise
+                if _requires_json(response_format) and not tool_specs:
+                    self._validate_structured_output(text, response_format)
                 return text, calls
 
     def _empty_chat_response_error(self, response, text: str, attempt: int) -> _EmptyModelResponseError:
@@ -359,6 +471,7 @@ class ModelClient:
         instructions: Optional[Union[str, list[dict]]],
         *,
         response_format: Optional[dict] = None,
+        allow_format_fallback: bool = False,
     ) -> AsyncGenerator[ModelStreamEvent, None]:
         response = None
         events = None
@@ -367,6 +480,7 @@ class ModelClient:
             response = await asyncio.wait_for(
                 self._create_response(
                     messages, tool_specs, instructions, stream=True, response_format=response_format,
+                    allow_format_fallback=allow_format_fallback,
                 ),
                 timeout=self.request_timeout,
             )
@@ -384,6 +498,8 @@ class ModelClient:
                     event = await asyncio.wait_for(events.__anext__(), timeout=remaining)
                 except StopAsyncIteration:
                     return
+                if event.type == "tool_calls":
+                    _validate_tool_batch(event.tool_calls, tool_specs)
                 yield event
         finally:
             if events is not None:
@@ -406,6 +522,7 @@ class ModelClient:
         max_tokens: Optional[int] = None,
         reasoning: Optional[ReasoningConfig] = None,
         response_format: Optional[dict] = None,
+        allow_format_fallback: bool = False,
     ) -> AsyncGenerator[ModelStreamEvent, None]:
         """Emit one model turn; retry streams only before any event is exposed.
 
@@ -427,6 +544,7 @@ class ModelClient:
             if not stream:
                 text, calls = await client._request_output(
                     messages, tool_specs, instructions, response_format=response_format,
+                    allow_format_fallback=allow_format_fallback,
                 )
                 for event in client._completed_turn_events(text, calls):
                     yield event
@@ -436,15 +554,30 @@ class ModelClient:
                 with attempt:
                     events = client._stream_response_once(
                         messages, tool_specs, instructions, response_format=response_format,
+                        allow_format_fallback=allow_format_fallback,
                     )
+                    structured = _requires_json(response_format) and not tool_specs
+                    parts = []
                     try:
                         async for event in events:
                             emitted = True
+                            if structured and event.type == "delta":
+                                parts.append(event.delta)
+                                continue
                             yield event
+                            if event.type == "error":
+                                return
+                        if structured:
+                            text = "".join(parts)
+                            self._validate_structured_output(text, response_format)
+                            yield ModelStreamEvent(type="delta", delta=text)
                     finally:
                         await events.aclose()
         except Exception as exc:
-            logger.exception("Model %s failed: %s", "stream" if stream else "call", exc)
+            if isinstance(exc, _TurnOutputError) and exc.partial_text and not (_requires_json(response_format) and not tool_specs):
+                yield ModelStreamEvent(type="text", delta=exc.partial_text)
+            logger.error("Model %s failed: %s", "stream" if stream else "call", exc,
+                         exc_info=not isinstance(exc, (_TurnOutputError, _EmptyModelResponseError)))
             yield ModelStreamEvent(
                 type="error",
                 error=_model_error_event(exc, stream=True),
@@ -882,17 +1015,46 @@ class ModelClient:
 
     @classmethod
     def _non_stream_output(cls, response, model_api: str) -> tuple[str, list[ChatToolCall]]:
-        if model_api == MODEL_API_ANTHROPIC_MESSAGES:
-            content = _field(response, "content") or []
-            blocks = cls._normalize_anthropic_content_blocks(content)
-            text = cls._text_from_anthropic_blocks(blocks)
-            return text, cls._anthropic_calls(content, blocks, text)
-        if model_api == MODEL_API_OPENAI_RESPONSES:
-            text = cls._extract_responses_text(response)
-            items = _field(response, "output") or []
-            return text, cls._responses_calls(items, cls._to_plain_data(items), text)
-        text = cls._extract_response_text(response)
-        return text, cls._extract_tool_calls(response, text)
+        text = ""
+        try:
+            if model_api == MODEL_API_ANTHROPIC_MESSAGES:
+                blocks = cls._normalize_anthropic_content_blocks(_field(response, "content") or [])
+                text = cls._text_from_anthropic_blocks(blocks)
+                calls = cls._anthropic_calls(blocks, blocks, text)
+                _check_stop(_field(response, "stop_reason"), bool(calls),
+                            text_stops=("end_turn", "stop_sequence"), tool_stop="tool_use")
+            elif model_api == MODEL_API_OPENAI_RESPONSES:
+                text = cls._extract_responses_text(response)
+                calls = cls._completed_responses_calls(response, text)
+            else:
+                text = cls._extract_response_text(response)
+                choice = cls._first_choice(response)
+                if _field(_field(choice, "message"), "refusal"):
+                    raise _TurnOutputError("refusal", "model_refused")
+                calls = cls._extract_tool_calls(response, text)
+                _check_stop(_field(choice, "finish_reason"), bool(calls), text_stops=("stop",), tool_stop="tool_calls")
+            return text, calls
+        except _TurnOutputError as exc:
+            exc.partial_text = text
+            raise
+
+    @classmethod
+    def _completed_responses_calls(cls, response, text: str) -> list[ChatToolCall]:
+        items = cls._to_plain_data(_field(response, "output") or [])
+        status = _field(response, "status")
+        if status != "completed":
+            reason = _field(_field(response, "incomplete_details"), "reason") or status
+            raise _terminal_error(reason)
+        if any(block.get("type") == "refusal" for item in items if item.get("type") == "message"
+               for block in item.get("content") or []):
+            raise _TurnOutputError("refusal", "model_refused")
+        if any(item.get("status") not in (None, "completed") for item in items):
+            raise _TurnOutputError("incomplete_output_item")
+        for item in items:
+            kind = item.get("type") or ""
+            if (kind.endswith("_call") and kind != "function_call") or kind == "mcp_approval_request":
+                raise _TurnOutputError("unsupported_tool_call", "invalid_tool_call")
+        return cls._responses_calls(items, items, text)
 
     @staticmethod
     def _empty_output_error() -> ModelErrorEvent:
@@ -905,7 +1067,7 @@ class ModelClient:
         tool_calls: list[ChatToolCall],
     ) -> list[ModelStreamEvent]:
         events: list[ModelStreamEvent] = []
-        if text:
+        if text.strip():
             events.append(ModelStreamEvent(type="text", delta=text))
         if tool_calls:
             events.append(ModelStreamEvent(type="tool_calls", tool_calls=tool_calls))
@@ -922,7 +1084,7 @@ class ModelClient:
             yield ModelStreamEvent(type="tool_calls", tool_calls=tool_calls)
             return
 
-        if not text_parts:
+        if not any(part.strip() for part in text_parts):
             yield ModelStreamEvent(
                 type="error",
                 error=ModelErrorEvent(
@@ -936,81 +1098,147 @@ class ModelClient:
         reasoning_parts: list[str] = []
         tool_call_parts: dict[int, dict] = {}
 
+        finish = None
+        refused = False
         async for chunk in response:
-            reasoning_delta = self._chat_delta(chunk, "reasoning_content")
-            if reasoning_delta:
-                reasoning_parts.append(reasoning_delta)
-
-            self._merge_stream_tool_calls(tool_call_parts, chunk)
-
-            content = self._chat_delta(chunk, "content")
+            choice = self._first_choice(chunk)
+            if choice is None:  # Final usage chunk, or a different choice.
+                continue
+            if finish is not None:
+                raise _TurnOutputError("choice_after_finish")
+            delta = _field(choice, "delta")
+            finish = _field(choice, "finish_reason")
+            refused |= bool(_field(delta, "refusal"))
+            reasoning = _field(delta, "reasoning_content")
+            if reasoning:
+                reasoning_parts.append(reasoning)
+            self._merge_stream_tool_calls(tool_call_parts, delta)
+            content = _field(delta, "content")
             if content:
                 text_parts.append(content)
                 yield ModelStreamEvent(type="delta", delta=content)
 
-        reasoning_content = "".join(reasoning_parts) if reasoning_parts else None
-        assistant_content = "".join(text_parts) or None
-        tool_calls = self._finalize_stream_tool_calls(
-            tool_call_parts,
-            reasoning_content=reasoning_content,
-            assistant_content=assistant_content,
-        )
-        for event in self._stream_end_events(tool_calls, text_parts):
+        if refused:
+            raise _TurnOutputError("refusal", "model_refused")
+        reasoning = "".join(reasoning_parts) or None
+        text = "".join(text_parts) or None
+        calls = [ChatToolCall.from_raw(tool_call_parts[i], reasoning, text) for i in sorted(tool_call_parts)]
+        _check_stop(finish, bool(calls), text_stops=("stop",), tool_stop="tool_calls")
+        for event in self._stream_end_events(calls, text_parts):
             yield event
 
     async def _iter_responses_turn_events(self, response) -> AsyncGenerator[ModelStreamEvent, None]:
         text_parts: list[str] = []
-        tool_call_parts: dict[int, dict] = {}
-        response_items: list[dict] = []
-        completed_response = None
-
+        final_items = {}
+        pending_items = set()
+        observed_calls = {}
+        refused = False
         async for event in response:
-            completed_response = self._merge_responses_stream_event(
-                tool_call_parts,
-                response_items,
-                event,
-            ) or completed_response
-
-            content = self._extract_responses_stream_text_delta(event)
-            if content:
-                text_parts.append(content)
-                yield ModelStreamEvent(type="delta", delta=content)
-
-        assistant_content = "".join(text_parts) or None
-        tool_calls = self._finalize_responses_stream_tool_calls(
-            tool_call_parts,
-            response_items,
-            assistant_content=assistant_content,
-        )
-        if not tool_calls and completed_response is not None:
-            text, tool_calls = self._non_stream_output(completed_response, MODEL_API_OPENAI_RESPONSES)
-            if assistant_content:
-                self._set_tool_calls_assistant_content(tool_calls, assistant_content)
-            if not tool_calls and not text_parts and text:
-                yield ModelStreamEvent(type="delta", delta=text)
+            kind = _field(event, "type")
+            index = _field(event, "output_index")
+            if kind in {"response.output_item.added", "response.output_item.done"}:
+                item = _field(event, "item")
+                if type(index) is not int or index < 0 or item is None:
+                    raise _TurnOutputError("invalid_output_item")
+                if _field(item, "type") == "function_call":
+                    call_id = _field(item, "call_id")
+                    if observed_calls.get(index) and call_id and observed_calls[index] != call_id:
+                        raise _TurnOutputError("inconsistent_output_item")
+                    observed_calls[index] = call_id or observed_calls.get(index)
+                if kind == "response.output_item.added":
+                    pending_items.add(index)
+                else:
+                    final_items[index] = item
+                    pending_items.discard(index)
+            elif kind in {"response.refusal.delta", "response.refusal.done"}:
+                refused = True
+            elif kind in {"response.output_text.delta", "response.text.delta"}:
+                delta = _field(event, "delta")
+                if delta:
+                    text_parts.append(delta)
+                    yield ModelStreamEvent(type="delta", delta=delta)
+            elif kind in {"response.failed", "response.incomplete", "error", "response.completed"}:
+                result = _field(event, "response")
+                if kind == "response.completed" and result is None:
+                    raise _TurnOutputError("missing_completed_response")
+                # The complete output array is authoritative. Compatible endpoints
+                # may instead send final items individually, keyed by output_index.
+                items = _field(result, "output")
+                if items is None:
+                    if kind == "response.completed" and (pending_items or set(final_items) != set(range(len(final_items)))):
+                        raise _TurnOutputError("unfinished_output_item")
+                    items = [final_items[i] for i in sorted(final_items)]
+                elif kind == "response.completed":
+                    for i, call_id in observed_calls.items():
+                        item = items[i] if i < len(items) else None
+                        if _field(item, "type") != "function_call" or (call_id and call_id != _field(item, "call_id")):
+                            raise _TurnOutputError("inconsistent_output_item")
+                snapshot = {"status": _field(result, "status", "completed"), "output": items,
+                            "output_text": _field(result, "output_text")}
+                final_text = self._extract_responses_text(snapshot)
+                streamed = "".join(text_parts)
+                if final_text and final_text != streamed:
+                    if not final_text.startswith(streamed):
+                        raise _TurnOutputError("inconsistent_output_text")
+                    suffix = final_text[len(streamed):]
+                    text_parts.append(suffix)
+                    yield ModelStreamEvent(type="delta", delta=suffix)
+                if kind != "response.completed":
+                    reason = _field(_field(result, "incomplete_details"), "reason")
+                    raise _terminal_error(reason or kind.removeprefix("response."))
+                if refused:
+                    raise _TurnOutputError("refusal", "model_refused")
+                calls = self._completed_responses_calls(snapshot, final_text or streamed)
+                for end in self._stream_end_events(calls, text_parts):
+                    yield end
                 return
-
-        for event in self._stream_end_events(tool_calls, text_parts):
-            yield event
+        raise _TurnOutputError("missing_terminal")
 
     async def _iter_anthropic_turn_events(self, response) -> AsyncGenerator[ModelStreamEvent, None]:
         text_parts: list[str] = []
-        content_blocks: dict[int, dict] = {}
-
+        blocks: dict[int, dict] = {}
+        open_blocks = set()
+        finish = None
         async for event in response:
-            self._merge_anthropic_stream_event(content_blocks, event)
+            kind = _field(event, "type")
+            index = _field(event, "index")
+            if finish and kind.startswith("content_block_"):
+                raise _TurnOutputError("content_after_finish")
+            if kind == "content_block_start":
+                if type(index) is not int or index < 0 or index in blocks:
+                    raise _TurnOutputError("invalid_block_start")
+                open_blocks.add(index)
+            elif kind in {"content_block_delta", "content_block_stop"}:
+                if index not in open_blocks:
+                    raise _TurnOutputError("unexpected_block_event")
+                if kind == "content_block_stop":
+                    open_blocks.remove(index)
+            elif kind == "message_delta":
+                reason = _field(_field(event, "delta"), "stop_reason")
+                if reason:
+                    if finish:
+                        raise _TurnOutputError("duplicate_stop_reason")
+                    finish = reason
+            elif kind == "error":
+                raise _terminal_error("error")
+            elif kind == "message_stop":
+                has_calls = any(block.get("type") == "tool_use" for block in blocks.values())
+                _check_stop(finish, has_calls, text_stops=("end_turn", "stop_sequence"), tool_stop="tool_use")
+                if open_blocks or set(blocks) != set(range(len(blocks))):
+                    raise _TurnOutputError("unfinished_content_block")
+                calls = self._finalize_anthropic_stream_tool_calls(blocks, "".join(text_parts) or None)
+                for end in self._stream_end_events(calls, text_parts):
+                    yield end
+                return
+
+            self._merge_anthropic_stream_event(blocks, event)
             content = self._extract_anthropic_stream_text_delta(event)
+            if kind == "content_block_start" and _field(blocks[index], "type") == "text":
+                content = _field(blocks[index], "text")
             if content:
                 text_parts.append(content)
                 yield ModelStreamEvent(type="delta", delta=content)
-
-        assistant_content = "".join(text_parts) or None
-        tool_calls = self._finalize_anthropic_stream_tool_calls(
-            content_blocks,
-            assistant_content=assistant_content,
-        )
-        for event in self._stream_end_events(tool_calls, text_parts):
-            yield event
+        raise _TurnOutputError("missing_terminal")
 
     # ---- Static helpers ----
 
@@ -1018,21 +1246,19 @@ class ModelClient:
     def _to_plain_data(cls, value: Any) -> Any:
         model_dump = getattr(value, "model_dump", None)
         if callable(model_dump):
-            return cls._to_plain_data(model_dump(exclude_none=True))
+            return cls._to_plain_data(model_dump(exclude_unset=True))
         if isinstance(value, dict):
             return {
                 key: cls._to_plain_data(item)
                 for key, item in value.items()
-                if item is not None
             }
         if hasattr(value, "__dict__"):
             return {
                 key: cls._to_plain_data(item)
                 for key, item in vars(value).items()
-                if item is not None
             }
         if isinstance(value, list):
-            return [cls._to_plain_data(item) for item in value if item is not None]
+            return [cls._to_plain_data(item) for item in value]
         return value
 
     @staticmethod
@@ -1044,13 +1270,6 @@ class ModelClient:
             except Exception:
                 return {}
         return value if isinstance(value, dict) else {}
-
-    @staticmethod
-    def _json_dumps(value: Any) -> str:
-        try:
-            return json.dumps(value if value is not None else {}, ensure_ascii=False)
-        except TypeError:
-            return json.dumps(str(value), ensure_ascii=False)
 
     @classmethod
     def _content_to_text(cls, content: Any) -> str:
@@ -1077,43 +1296,7 @@ class ModelClient:
 
     @classmethod
     def _normalize_anthropic_content_blocks(cls, content: list) -> list[dict]:
-        blocks = []
-        for block in content:
-            block_type = _field(block, "type")
-            if not block_type:
-                continue
-            if block_type == "text":
-                text = _field(block, "text")
-                if text:
-                    blocks.append({"type": "text", "text": str(text)})
-                continue
-            if block_type == "thinking":
-                thinking = _field(block, "thinking")
-                signature = _field(block, "signature")
-                normalized = {
-                    "type": "thinking",
-                    "thinking": str(thinking) if thinking is not None else "",
-                }
-                if signature:
-                    normalized["signature"] = signature
-                blocks.append(normalized)
-                continue
-            if block_type == "redacted_thinking":
-                normalized = cls._to_plain_data(block)
-                if isinstance(normalized, dict):
-                    blocks.append(normalized)
-                continue
-            if block_type == "tool_use":
-                blocks.append({
-                    "type": "tool_use",
-                    "id": _field(block, "id") or "call_0",
-                    "name": _field(block, "name") or "",
-                    "input": _field(block, "input") or {},
-                })
-                continue
-            if isinstance(block, dict):
-                blocks.append(dict(block))
-        return blocks
+        return [cls._to_plain_data(block) for block in content if _field(block, "type")]
 
     @classmethod
     def _text_from_anthropic_blocks(cls, content_blocks: list[dict]) -> str:
@@ -1127,19 +1310,8 @@ class ModelClient:
         return "".join(text_parts)
 
     @staticmethod
-    def _set_tool_calls_assistant_content(
-        tool_calls: list[ChatToolCall],
-        assistant_content: Optional[str],
-    ) -> None:
-        if not assistant_content:
-            return
-        for tool_call in tool_calls:
-            tool_call.assistant_content = assistant_content
-
-    @staticmethod
     def _first_choice(response) -> Any:
-        choices = _field(response, "choices") or []
-        return choices[0] if choices else None
+        return next((c for c in _field(response, "choices") or [] if _field(c, "index", 0) == 0), None)
 
     @staticmethod
     def _extract_tool_calls(response, text: str) -> list[ChatToolCall]:
@@ -1157,20 +1329,7 @@ class ModelClient:
                 assistant_content=text or None,
             )
             for tool_call in raw_tool_calls
-            if _field(tool_call, "type") in (None, "function")
         ]
-
-    @staticmethod
-    def _chunk_choices(chunk) -> list:
-        return _field(chunk, "choices") or []
-
-    @classmethod
-    def _chat_delta(cls, chunk, field: str) -> str:
-        for choice in cls._chunk_choices(chunk):
-            content = _field(_field(choice, "delta"), field)
-            if isinstance(content, str) and content:
-                return content
-        return ""
 
     @staticmethod
     def _extract_response_text(response, fallback_text: str = "") -> str:
@@ -1217,198 +1376,51 @@ class ModelClient:
         return [
             ChatToolCall.from_responses_item(item, replay, text or None)
             for item in items
-            if _field(item, "type") == "function_call" and _field(item, "name")
+            if _field(item, "type") == "function_call"
         ]
 
     @staticmethod
     def _anthropic_calls(items, replay, text) -> list[ChatToolCall]:
+        if any(_field(block, "type") in {"server_tool_use", "mcp_tool_use"} for block in items):
+            raise _TurnOutputError("unsupported_tool_call", "invalid_tool_call")
         return [
             ChatToolCall.from_anthropic_block(block, replay, text or None)
             for block in items
-            if _field(block, "type") == "tool_use" and _field(block, "name")
+            if _field(block, "type") == "tool_use"
         ]
 
     @staticmethod
-    def _merge_stream_tool_calls(tool_call_parts: dict[int, dict], chunk) -> None:
-        for choice in ModelClient._chunk_choices(chunk):
-            delta = _field(choice, "delta")
-            for raw_tool_call in _field(delta, "tool_calls") or []:
-                index = _field(raw_tool_call, "index")
-                if index is None:
-                    index = len(tool_call_parts)
-                part = tool_call_parts.setdefault(
-                    int(index),
-                    {
-                        "id": "",
-                        "type": "function",
-                        "function": {"name": "", "arguments": ""},
-                    },
-                )
-                call_id = _field(raw_tool_call, "id")
-                if call_id:
-                    part["id"] = call_id
-                call_type = _field(raw_tool_call, "type")
-                if call_type:
-                    part["type"] = call_type
-
-                function = _field(raw_tool_call, "function") or {}
-                name = _field(function, "name")
-                if name:
-                    part["function"]["name"] = name
-                arguments = _field(function, "arguments")
-                if arguments:
-                    part["function"]["arguments"] += arguments
-
-    @staticmethod
-    def _finalize_stream_tool_calls(
-        tool_call_parts: dict[int, dict],
-        reasoning_content: Optional[str] = None,
-        assistant_content: Optional[str] = None,
-    ) -> list[ChatToolCall]:
-        tool_calls = []
-        for index in sorted(tool_call_parts):
-            part = tool_call_parts[index]
-            if not part["id"]:
-                part["id"] = f"call_{index}"
-            tool_call = ChatToolCall.from_raw(
-                part,
-                reasoning_content=reasoning_content,
-                assistant_content=assistant_content,
+    def _merge_stream_tool_calls(tool_call_parts: dict[int, dict], delta) -> None:
+        for raw_tool_call in _field(delta, "tool_calls") or []:
+            index = _field(raw_tool_call, "index")
+            if index is None:
+                raise _TurnOutputError("missing_tool_index", "invalid_tool_call")
+            part = tool_call_parts.setdefault(
+                int(index),
+                {
+                    "id": "",
+                    "type": "function",
+                    "function": {"name": "", "arguments": ""},
+                },
             )
-            if tool_call.name:
-                tool_calls.append(tool_call)
-        return tool_calls
+            call_id = _field(raw_tool_call, "id")
+            if call_id:
+                if part["id"] and part["id"] != call_id:
+                    raise _TurnOutputError("conflicting_tool_id", "invalid_tool_call")
+                part["id"] = call_id
+            call_type = _field(raw_tool_call, "type")
+            if call_type:
+                part["type"] = call_type
 
-    @staticmethod
-    def _extract_responses_stream_text_delta(event) -> str:
-        event_type = _field(event, "type")
-        if event_type not in {"response.output_text.delta", "response.text.delta"}:
-            return ""
-        delta = _field(event, "delta")
-        return delta if isinstance(delta, str) else ""
-
-    @classmethod
-    def _merge_responses_stream_event(
-        cls,
-        tool_call_parts: dict[int, dict],
-        response_items: list[dict],
-        event,
-    ) -> Any:
-        event_type = _field(event, "type")
-        if event_type == "response.completed":
-            return _field(event, "response")
-
-        if event_type == "response.output_item.added":
-            raw_item = _field(event, "item") or {}
-            item = cls._to_plain_data(raw_item)
-            if item:
-                response_items.append(item)
-            if _field(raw_item, "type") == "function_call":
-                index = _field(event, "output_index")
-                if index is None:
-                    index = len(tool_call_parts)
-                part = tool_call_parts.setdefault(int(index), cls._empty_responses_tool_part())
-                cls._merge_responses_tool_item(part, raw_item)
-            return None
-
-        if event_type == "response.function_call_arguments.delta":
-            index = _field(event, "output_index")
-            if index is None:
-                index = len(tool_call_parts)
-            part = tool_call_parts.setdefault(int(index), cls._empty_responses_tool_part())
-            item_id = _field(event, "item_id")
-            if item_id:
-                part["id"] = item_id
-            delta = _field(event, "delta")
-            if isinstance(delta, str):
-                part["arguments"] += delta
-            return None
-
-        if event_type == "response.function_call_arguments.done":
-            index = _field(event, "output_index")
-            if index is None:
-                index = len(tool_call_parts)
-            part = tool_call_parts.setdefault(int(index), cls._empty_responses_tool_part())
-            raw_item = _field(event, "item")
-            if raw_item is not None:
-                cls._merge_responses_tool_item(part, raw_item, replace_arguments=True)
-                return None
-            arguments = _field(event, "arguments")
-            if isinstance(arguments, str):
-                part["arguments"] = arguments
-            return None
-
-        return None
-
-    @staticmethod
-    def _empty_responses_tool_part() -> dict:
-        return {
-            "id": "",
-            "type": "function_call",
-            "call_id": "",
-            "name": "",
-            "arguments": "",
-        }
-
-    @classmethod
-    def _merge_responses_tool_item(
-        cls,
-        part: dict,
-        raw_item: Any,
-        *,
-        replace_arguments: bool = False,
-    ) -> None:
-        item_id = _field(raw_item, "id")
-        if item_id:
-            part["id"] = item_id
-        call_id = _field(raw_item, "call_id")
-        if call_id:
-            part["call_id"] = call_id
-        name = _field(raw_item, "name")
-        if name:
-            part["name"] = name
-        arguments = _field(raw_item, "arguments")
-        if isinstance(arguments, str):
-            if replace_arguments:
-                part["arguments"] = arguments
-            else:
-                part["arguments"] += arguments
-
-    @classmethod
-    def _finalize_responses_stream_tool_calls(
-        cls,
-        tool_call_parts: dict[int, dict],
-        response_items: list[dict],
-        assistant_content: Optional[str] = None,
-    ) -> list[ChatToolCall]:
-        function_items = []
-        for index in sorted(tool_call_parts):
-            part = dict(tool_call_parts[index])
-            if not part.get("call_id"):
-                part["call_id"] = part.get("id") or f"call_{index}"
-            if not part.get("arguments"):
-                part["arguments"] = "{}"
-            function_items.append(part)
-
-        replay_items = [item for item in response_items if item.get("type") != "function_call"]
-        if assistant_content and not cls._response_items_have_message_text(replay_items):
-            replay_items.append({
-                "type": "message",
-                "role": "assistant",
-                "content": [{"type": "output_text", "text": assistant_content}],
-            })
-        replay_items.extend(function_items)
-        return cls._responses_calls(function_items, replay_items, assistant_content)
-
-    @classmethod
-    def _response_items_have_message_text(cls, response_items: list[dict]) -> bool:
-        for item in response_items:
-            if _field(item, "type") != "message":
-                continue
-            for content_item in _field(item, "content", []) or []:
-                if _field(content_item, "text"):
-                    return True
-        return False
+            function = _field(raw_tool_call, "function") or {}
+            name = _field(function, "name")
+            if name:
+                if part["function"]["name"] and part["function"]["name"] != name:
+                    raise _TurnOutputError("conflicting_tool_name", "invalid_tool_call")
+                part["function"]["name"] = name
+            arguments = _field(function, "arguments")
+            if arguments:
+                part["function"]["arguments"] += arguments
 
     @staticmethod
     def _extract_anthropic_stream_text_delta(event) -> str:
@@ -1429,50 +1441,31 @@ class ModelClient:
         index = int(index)
 
         if event_type == "content_block_start":
-            raw_block = _field(event, "content_block")
-            block_type = _field(raw_block, "type")
-            if block_type == "text":
-                content_blocks[index] = {"type": "text", "text": _field(raw_block, "text") or ""}
-            elif block_type == "thinking":
-                content_blocks[index] = {
-                    "type": "thinking",
-                    "thinking": _field(raw_block, "thinking") or "",
-                }
-                signature = _field(raw_block, "signature")
-                if signature:
-                    content_blocks[index]["signature"] = signature
-            elif block_type == "redacted_thinking":
-                normalized = ModelClient._to_plain_data(raw_block)
-                if isinstance(normalized, dict):
-                    content_blocks[index] = normalized
-            elif block_type == "tool_use":
-                content_blocks[index] = {
-                    "type": "tool_use",
-                    "id": _field(raw_block, "id") or f"call_{index}",
-                    "name": _field(raw_block, "name") or "",
-                    "input_json": "",
-                }
+            content_blocks[index] = ModelClient._to_plain_data(_field(event, "content_block"))
             return
-
         if event_type != "content_block_delta":
             return
 
         delta = _field(event, "delta")
-        delta_type = _field(delta, "type")
-        block = content_blocks.setdefault(index, {"type": "text", "text": ""})
-        if delta_type == "text_delta":
-            block["type"] = "text"
-            block["text"] = str(block.get("text") or "") + (_field(delta, "text") or "")
-        elif delta_type == "thinking_delta":
-            block["type"] = "thinking"
-            block["thinking"] = str(block.get("thinking") or "") + (_field(delta, "thinking") or "")
-        elif delta_type == "signature_delta":
-            block["signature"] = _field(delta, "signature") or ""
-        elif delta_type == "input_json_delta":
-            block["type"] = "tool_use"
-            block["input_json"] = str(block.get("input_json") or "") + (
-                _field(delta, "partial_json") or ""
-            )
+        block = content_blocks[index]
+        # Preserve signed thinking and redacted blocks verbatim for the next request.
+        delta_fields = {
+            "text_delta": ("text", "text", "text"),
+            "thinking_delta": ("thinking", "thinking", "thinking"),
+            "signature_delta": ("thinking", "signature", "signature"),
+            "input_json_delta": ("tool_use", "input_json", "partial_json"),
+        }
+        fields = delta_fields.get(_field(delta, "type"))
+        if fields:
+            block_type, target, source = fields
+            if block.get("type") != block_type:
+                raise _TurnOutputError("unexpected_block_delta")
+            fragment = _field(delta, source)
+            if not isinstance(fragment, str):
+                raise _TurnOutputError("invalid_block_delta")
+            block[target] = block.get(target, "") + fragment
+        elif block.get("type") == "tool_use":
+            raise _TurnOutputError("unknown_tool_delta", "invalid_tool_call")
 
     @staticmethod
     def _finalize_anthropic_stream_tool_calls(
@@ -1483,7 +1476,9 @@ class ModelClient:
         for index in sorted(content_blocks):
             block = dict(content_blocks[index])
             if block.get("type") == "tool_use":
-                block["input"] = ModelClient._json_loads(block.pop("input_json", "") or "{}")
+                raw = block.pop("input_json", "")
+                if raw:
+                    block["input"] = _tool_arguments(raw)
             normalized_blocks.append(block)
 
         if assistant_content is None:

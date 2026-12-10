@@ -493,7 +493,17 @@ export function ChatProvider({ children, activeAgent = "default" }: { children: 
         }
 
         if (parsed.type === "error" || parsed.error) {
-          finish(new Error(parsed.error || "WebSocket chat failed."));
+          const reason = parsed.error || "WebSocket chat failed.";
+          if (parsed.partial_content) {
+            const localId = ensureAssistantMessage(parsed);
+            setPanel((panel) => ({
+              ...panel,
+              messages: panel.messages.map((message) => message.id === localId
+                ? { ...message, pending: false, error: true, content: `${parsed.partial_content}\n\n${reason}` }
+                : message),
+            }));
+          }
+          finish(new Error(reason));
           return;
         }
 

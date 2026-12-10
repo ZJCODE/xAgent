@@ -205,7 +205,7 @@ class StructuredResponseFormatTests(unittest.IsolatedAsyncioTestCase):
             "json_schema": {"name": "test", "strict": True, "schema": {"type": "object"}},
         }
         reply_type, payload = await mc.call(
-            [{"role": "user", "content": "ping"}], None, response_format=schema_fmt,
+            [{"role": "user", "content": "ping"}], None, response_format=schema_fmt, allow_format_fallback=True,
         )
         self.assertEqual(reply_type, ReplyType.SIMPLE_REPLY)
         self.assertEqual(json.loads(payload)["should_reply"], True)

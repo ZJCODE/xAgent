@@ -15,6 +15,8 @@ ERROR_QUOTA_EXCEEDED = "quota_exceeded"
 ERROR_MODEL_NOT_FOUND = "model_not_found"
 ERROR_NETWORK = "network_error"
 ERROR_MODEL_UNAVAILABLE = "model_unavailable"
+ERROR_MODEL_INCOMPLETE = "model_incomplete"
+ERROR_MODEL_REFUSED = "model_refused"
 ERROR_EMPTY_RESPONSE = "empty_response"
 ERROR_TURN_EXHAUSTED = "turn_exhausted"
 ERROR_TIMEOUT = "timeout"
@@ -27,6 +29,8 @@ DEFAULT_MESSAGES: Mapping[str, str] = {
     ERROR_QUOTA_EXCEEDED: "The provider reported a quota or rate limit. Check your account balance.",
     ERROR_MODEL_NOT_FOUND: "The provider does not recognize this model. Check provider.model.",
     ERROR_NETWORK: "Could not reach the provider. Check provider.base_url and your network.",
+    ERROR_MODEL_INCOMPLETE: "The model stopped before completing its response.",
+    ERROR_MODEL_REFUSED: "The provider declined to complete this response.",
     ERROR_MODEL_UNAVAILABLE: "Model request failed. Please try again.",
     ERROR_EMPTY_RESPONSE: "The model returned no response. Please try again.",
     ERROR_TURN_EXHAUSTED: "Sorry, I could not generate a response after multiple attempts.",
@@ -41,6 +45,8 @@ STATUS_BY_CODE: Mapping[str, int] = {
     ERROR_QUOTA_EXCEEDED: 429,
     ERROR_MODEL_NOT_FOUND: 404,
     ERROR_NETWORK: 502,
+    ERROR_MODEL_INCOMPLETE: 502,
+    ERROR_MODEL_REFUSED: 422,
     ERROR_MODEL_UNAVAILABLE: 502,
     ERROR_EMPTY_RESPONSE: 502,
     ERROR_TURN_EXHAUSTED: 503,
@@ -50,6 +56,8 @@ STATUS_BY_CODE: Mapping[str, int] = {
 }
 
 _MODEL_CODE_MAP: Mapping[str, str] = {
+    "model_incomplete": ERROR_MODEL_INCOMPLETE,
+    "model_refused": ERROR_MODEL_REFUSED,
     "model_auth_failed": ERROR_AUTH_FAILED,
     "model_quota_exceeded": ERROR_QUOTA_EXCEEDED,
     "model_not_found": ERROR_MODEL_NOT_FOUND,

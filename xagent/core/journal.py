@@ -296,6 +296,7 @@ Return only the summary text."""
             tool_specs=None,
             instructions=system_prompt,
             response_format=response_format,
+            allow_format_fallback=bool(response_format),
         )
         if getattr(reply_type, "value", None) == "simple_reply":
             return str(payload)

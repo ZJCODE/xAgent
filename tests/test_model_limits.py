@@ -73,17 +73,30 @@ class LocalStream:
         self.api, self.text, self.error = api, text, error
         self.delay, self.count = delay, count
         self.closed = False
+        self.start = ([{"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}]
+                      if api == MODEL_API_ANTHROPIC_MESSAGES else [])
+        if api == MODEL_API_ANTHROPIC_MESSAGES:
+            self.end = [{"type": "content_block_stop", "index": 0},
+                        {"type": "message_delta", "delta": {"stop_reason": "end_turn"}}, {"type": "message_stop"}]
+        elif api == MODEL_API_OPENAI_RESPONSES:
+            self.end = [{"type": "response.completed", "response": {"status": "completed"}}]
+        else:
+            self.end = [{"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}]
 
     def __aiter__(self):
         return self
 
     async def __anext__(self):
+        if self.start:
+            return self.start.pop(0)
         if self.count:
             self.count -= 1
             await asyncio.sleep(self.delay)
             return delta_chunk(self.api, self.text)
         if self.error:
             raise self.error
+        if self.end:
+            return self.end.pop(0)
         raise StopAsyncIteration
 
     async def close(self):
