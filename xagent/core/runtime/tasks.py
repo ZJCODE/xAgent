@@ -9,7 +9,7 @@ import re
 import uuid
 from zoneinfo import ZoneInfo
 from datetime import timezone
-from .task_store import TaskStore, aware, stamp, system_timezone, validate_timezone
+from .task_store import TaskStore, aware, encode, stamp, system_timezone, validate_timezone
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -390,6 +390,54 @@ def list_archived_task_records(tasks_dir):
 def count_archived_task_records(tasks_dir):
     with TaskStore(tasks_dir).connect() as connection:
         return connection.execute("SELECT COUNT(*) FROM tasks WHERE status='completed'").fetchone()[0]
+
+
+def scheduled_task_signature(payload: dict) -> tuple:
+    """Identity of a task that would deliver the same text at the same moments."""
+    body = payload.get("task") if isinstance(payload.get("task"), dict) else {}
+    delivery = payload.get("delivery") if isinstance(payload.get("delivery"), dict) else {}
+    rules = normalize_recurrence_rules(payload.get("recurrence"))
+    if rules:
+        schedule = ("recurring", encode(rules))
+    else:
+        tz = payload.get("timezone") or system_timezone()
+        schedule = ("once", aware(payload.get("run_at"), tz).isoformat())
+    return (
+        str(body.get("type") or "").strip().lower(),
+        " ".join(str(body.get("content") or "").split()),
+        str(delivery.get("channel") or "").strip(),
+        str(delivery.get("user_id") or "").strip(),
+        schedule,
+    )
+
+
+def find_duplicate_scheduled_task(
+    tasks_dir: Path | str,
+    *,
+    task_type: str,
+    content: str,
+    run_at: datetime,
+    recurrence: Any = None,
+    channel: str = "",
+    user_id: str = "",
+    timezone_name: str | None = None,
+) -> Optional[ScheduledTaskRecord]:
+    """Return a still-scheduled task that would fire identically, if one exists."""
+    candidate = {
+        "timezone": validate_timezone(timezone_name or system_timezone()),
+        "task": {"type": str(task_type or "").strip().lower(), "content": str(content or "")},
+        "delivery": {"channel": str(channel or "").strip(), "user_id": str(user_id or "").strip()},
+        "recurrence": normalize_recurrence_rules(recurrence) if recurrence else None,
+        "run_at": run_at,
+    }
+    signature = scheduled_task_signature(candidate)
+    for record in list_active_task_records(tasks_dir):
+        try:
+            if scheduled_task_signature(record.payload) == signature:
+                return record
+        except ValueError:
+            continue
+    return None
 
 
 def get_scheduled_task(tasks_dir, task_id):
