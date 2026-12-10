@@ -665,6 +665,10 @@ def build_agent_edit_setup_schema(config: dict[str, Any]) -> dict[str, Any]:
         },
     ]
 
+    # Keep a pinned model selectable when its preset leaves the new-agent catalog.
+    model_options = create_schema["models"].get(model_provider)
+    if model_options is not None and model_provider != PROVIDER_CUSTOM and model_name not in model_options:
+        model_options.append(model_name)
     current_reasoning = provider_cfg.get("reasoning") if isinstance(provider_cfg.get("reasoning"), dict) else None
     return {
         "features": features,

@@ -29,6 +29,8 @@ function reasoningCapabilityFor(
   if (provider === "custom") {
     return schema.model.reasoning.custom_model_apis[modelApi] || null;
   }
+  const modelCapability = schema.model.reasoning.by_model?.[provider]?.[model];
+  if (modelCapability) return modelCapability;
   const capability = schema.model.reasoning.providers[provider] || null;
   if (
     capability &&

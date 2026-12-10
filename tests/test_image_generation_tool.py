@@ -1,10 +1,15 @@
 import base64
+import json
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import httpx
+from openai import AsyncOpenAI
+
+from xagent.interfaces.configuration import validate_agent_config
 from xagent.tools.image_generation_tool import (
     create_image_generation_tool,
     normalize_image_generation_provider,
@@ -82,6 +87,7 @@ class ImageGenerationToolTests(unittest.IsolatedAsyncioTestCase):
                     "output_compression",
                     "n",
                     "moderation",
+                    "complexity",
                 },
             )
 
@@ -103,6 +109,8 @@ class ImageGenerationToolTests(unittest.IsolatedAsyncioTestCase):
                     "seed",
                     "negative_prompt",
                     "prompt_extend",
+                    "prompt_extend_mode",
+                    "enable_thinking",
                     "watermark",
                 },
             )
@@ -187,19 +195,87 @@ class ImageGenerationToolTests(unittest.IsolatedAsyncioTestCase):
             )
 
             self.assertEqual(result["status"], "ok")
-            self.assertEqual(result["model"], "gpt-image-2")
+            self.assertEqual(result["model"], "gpt-image-2.6-flare")
             self.assertEqual(result["size"], "auto")
             self.assertEqual(result["quality"], "auto")
             self.assertEqual(result["output_format"], "jpeg")
 
         call = client.images.calls[0]
-        self.assertEqual(call["model"], "gpt-image-2")
+        self.assertEqual(call["model"], "gpt-image-2.6-flare")
         self.assertEqual(call["size"], "auto")
         self.assertEqual(call["quality"], "auto")
         self.assertEqual(call["output_format"], "jpeg")
         self.assertEqual(call["output_compression"], 45)
         self.assertEqual(call["moderation"], "low")
         self.assertEqual(call["n"], 2)
+
+    async def test_openai_sdk_sends_new_settings_and_saves_result(self):
+        requests = []
+
+        def mock_generation(request):
+            self.assertEqual(request.url.path, "/v1/images/generations")
+            requests.append(json.loads(request.content))
+            return httpx.Response(200, json={"created": 1, "data": [{"b64_json": "aW1hZ2U="}]})
+
+        settings = {
+            "provider": "openai", "model": "gpt-image-2.6-sunburst", "quality": "xhigh",
+            "size": "3840x2160", "background": "transparent", "complexity": "medium",
+        }
+        validate_agent_config({"provider": {"name": "openai", "model": "test"}, "image_generation": settings})
+        async with AsyncOpenAI(
+            api_key="test", base_url="https://example.test/v1",
+            http_client=httpx.AsyncClient(transport=httpx.MockTransport(mock_generation)),
+        ) as client:
+            with tempfile.TemporaryDirectory() as tmpdir:
+                tool = create_image_generation_tool(settings, client=client, workspace_dir=tmpdir)
+                result = await tool(prompt="A shop sign", quality="max", complexity="low")
+                self.assertEqual((Path(tmpdir) / result["image"]["path"]).read_bytes(), b"image")
+        self.assertEqual(requests, [{
+            "model": "gpt-image-2.6-sunburst", "prompt": "A shop sign", "size": "3840x2160",
+            "quality": "max", "complexity": "low", "background": "transparent", "output_format": "png",
+        }])
+
+    async def test_invalid_settings_rejected_at_startup_and_tool_call(self):
+        for provider, model, options in (
+            ("openai", "gpt-image-2", {"quality": "max"}),
+            ("openai", "gpt-image-2.5-flare", {"complexity": "low"}),
+            ("openai", "gpt-image-2.6-flare", {"background": "transparent", "output_format": "jpeg"}),
+            ("openai", "gpt-image-2.6-flare", {"size": "1025x1024"}),
+            ("openai", "gpt-image-2.6-flare", {"size": "3840x1024"}),
+            ("openai", "gpt-image-2.6-flare", {"size": "512x512"}),
+            ("qwen", "qwen-image-3.0", {"size": "8192*256"}),
+            ("qwen", "qwen-image-3.0-pro", {"n": 7}),
+            ("qwen", "qwen-image-2.0-pro", {"prompt_extend_mode": "agent"}),
+            ("qwen", "qwen-image-2.1-pro", {"negative_prompt": "blur"}),
+        ):
+            with self.subTest(model=model, options=options), tempfile.TemporaryDirectory() as tmpdir:
+                config = {"provider": provider, "model": model, "api_key": "test"}
+                with self.assertRaisesRegex(ValueError, "image_generation"):
+                    validate_agent_config({
+                        "provider": {"name": provider, "model": "test"}, "image_generation": {**config, **options},
+                    })
+                client = FakeOpenAIClient(None)
+                tool = create_image_generation_tool(config, client=client, workspace_dir=tmpdir)
+                with patch("xagent.tools.image_generation_tool.httpx.AsyncClient") as http_client:
+                    result = await tool(prompt="A sign", **options)
+                    self.assertEqual(result["status"], "error")
+                    http_client.assert_not_called()
+                    self.assertFalse(client.images.calls)
+
+    async def test_qwen_auto_size_depends_on_model(self):
+        for model, expected_size in (("qwen-image-3.0-pro", None), ("qwen-image-2.0-pro", "2048*2048")):
+            with self.subTest(model=model), tempfile.TemporaryDirectory() as tmpdir:
+                client = FakeAsyncHTTPClient({"output": {"results": [{"url": "https://example.test/image.png"}]}})
+                settings = {"provider": "qwen", "model": model, "api_key": "test", "n": 6}
+                tool = create_image_generation_tool(settings, workspace_dir=tmpdir)
+                with patch("xagent.tools.image_generation_tool.httpx.AsyncClient", return_value=client):
+                    result = await tool(prompt="A landscape", size="auto")
+                self.assertEqual(result["status"], "ok")
+                expected = {"n": 6}
+                if expected_size:
+                    expected["size"] = expected_size
+                self.assertEqual(client.calls[0]["json"]["parameters"], expected)
+                self.assertEqual(result["model"], model)
 
     async def test_qwen_image_generation_writes_workspace_file(self):
         image_bytes = b"\x89PNG\r\n\x1a\nfake qwen image bytes"
@@ -237,13 +313,15 @@ class ImageGenerationToolTests(unittest.IsolatedAsyncioTestCase):
                     n=2,
                     negative_prompt="文字模糊，扭曲",
                     prompt_extend=True,
+                    prompt_extend_mode="agent",
+                    enable_thinking=False,
                     watermark=False,
                     seed=123,
                 )
 
             self.assertEqual(result["status"], "ok")
             self.assertEqual(result["provider"], "qwen")
-            self.assertEqual(result["model"], "qwen-image-2.0-pro")
+            self.assertEqual(result["model"], "qwen-image-3.0-pro")
             self.assertEqual(result["size"], "2048*2048")
             self.assertEqual(result["output_format"], "png")
             self.assertEqual(result["request_id"], "qwen-request-id")
@@ -261,7 +339,7 @@ class ImageGenerationToolTests(unittest.IsolatedAsyncioTestCase):
             "https://dashscope-intl.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation",
         )
         self.assertEqual(post_call["headers"]["Authorization"], "Bearer qwen-key")
-        self.assertEqual(post_call["json"]["model"], "qwen-image-2.0-pro")
+        self.assertEqual(post_call["json"]["model"], "qwen-image-3.0-pro")
         self.assertEqual(
             post_call["json"]["input"]["messages"][0]["content"][0]["text"],
             "Draw a bilingual poster with clean Chinese text",
@@ -273,6 +351,8 @@ class ImageGenerationToolTests(unittest.IsolatedAsyncioTestCase):
                 "n": 2,
                 "seed": 123,
                 "prompt_extend": True,
+                "prompt_extend_mode": "agent",
+                "enable_thinking": False,
                 "watermark": False,
                 "negative_prompt": "文字模糊，扭曲",
             },

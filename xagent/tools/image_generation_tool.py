@@ -6,6 +6,7 @@ import base64
 import binascii
 import logging
 import os
+import re
 import time
 import uuid
 from dataclasses import dataclass
@@ -30,13 +31,13 @@ SUPPORTED_IMAGE_GENERATION_PROVIDERS = {
     IMAGE_GENERATION_PROVIDER_NONE,
 }
 
-DEFAULT_IMAGE_GENERATION_MODEL = "gpt-image-2"
+DEFAULT_IMAGE_GENERATION_MODEL = "gpt-image-2.6-flare"
 DEFAULT_IMAGE_GENERATION_SIZE = "auto"
 DEFAULT_IMAGE_GENERATION_QUALITY = "auto"
 DEFAULT_IMAGE_GENERATION_FORMAT = "png"
 DEFAULT_IMAGE_GENERATION_BACKGROUND = "auto"
-DEFAULT_QWEN_IMAGE_GENERATION_MODEL = "qwen-image-2.0-pro"
-DEFAULT_QWEN_IMAGE_GENERATION_SIZE = "2048*2048"
+DEFAULT_QWEN_IMAGE_GENERATION_MODEL = "qwen-image-3.0-pro"
+DEFAULT_QWEN_IMAGE_GENERATION_SIZE = "auto"
 IMAGE_GENERATION_OUTPUT_DIR = "assets/generated/images"
 QWEN_IMAGE_GENERATION_ENDPOINT = "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation"
 QWEN_IMAGE_GENERATION_TIMEOUT = 300.0
@@ -62,6 +63,7 @@ IMAGE_GENERATION_TOOL_PARAMETERS = {
         "output_compression",
         "n",
         "moderation",
+        "complexity",
     },
     IMAGE_GENERATION_PROVIDER_QWEN: {
         "prompt",
@@ -70,6 +72,8 @@ IMAGE_GENERATION_TOOL_PARAMETERS = {
         "seed",
         "negative_prompt",
         "prompt_extend",
+        "prompt_extend_mode",
+        "enable_thinking",
         "watermark",
     },
 }
@@ -98,70 +102,42 @@ class ConfiguredImageGenerationProvider:
         prompt_extend: Optional[bool] = None,
         watermark: Optional[bool] = None,
         moderation: Optional[str] = None,
+        complexity: Optional[str] = None,
+        prompt_extend_mode: Optional[str] = None,
+        enable_thinking: Optional[bool] = None,
     ) -> dict:
         prompt = prompt.strip()
         if not prompt:
             return _error_response(self.provider, "prompt is required")
+        overrides = {
+            "size": size,
+            "quality": quality,
+            "output_format": output_format,
+            "background": background,
+            "output_compression": output_compression,
+            "n": n,
+            "seed": seed,
+            "negative_prompt": negative_prompt,
+            "prompt_extend": prompt_extend,
+            "watermark": watermark,
+            "moderation": moderation,
+            "complexity": complexity,
+            "prompt_extend_mode": prompt_extend_mode,
+            "enable_thinking": enable_thinking,
+        }
+        supplied = {key: value for key, value in overrides.items() if value is not None}
+        if self.provider not in IMAGE_GENERATION_TOOL_PARAMETERS:
+            return _error_response(self.provider, "image generation is disabled")
+        unsupported = supplied.keys() - IMAGE_GENERATION_TOOL_PARAMETERS[self.provider]
+        if unsupported:
+            names = ", ".join(sorted(unsupported))
+            return _error_response(self.provider, f"{self.provider} image generation does not support parameter(s): {names}")
+        options = {**self.config, **supplied}
         if self.provider == IMAGE_GENERATION_PROVIDER_OPENAI:
-            unsupported = {
-                "seed": seed,
-                "negative_prompt": negative_prompt,
-                "prompt_extend": prompt_extend,
-                "watermark": watermark,
-            }
-            unsupported_names = [name for name, value in unsupported.items() if value not in (None, "", [])]
-            if unsupported_names:
-                return _error_response(
-                    self.provider,
-                    f"OpenAI image generation does not support parameter(s): {', '.join(unsupported_names)}",
-                )
-            return await self._generate_openai(
-                prompt=prompt,
-                size=size,
-                quality=quality,
-                output_format=output_format,
-                background=background,
-                output_compression=output_compression,
-                n=n,
-                moderation=moderation,
-            )
-        if self.provider == IMAGE_GENERATION_PROVIDER_QWEN:
-            unsupported = {
-                "quality": quality,
-                "output_format": output_format,
-                "background": background,
-                "output_compression": output_compression,
-                "moderation": moderation,
-            }
-            unsupported_names = [name for name, value in unsupported.items() if value not in (None, "", [])]
-            if unsupported_names:
-                return _error_response(
-                    self.provider,
-                    f"Qwen image generation does not support parameter(s): {', '.join(unsupported_names)}",
-                )
-            return await self._generate_qwen(
-                prompt=prompt,
-                size=size,
-                n=n,
-                seed=seed,
-                negative_prompt=negative_prompt,
-                prompt_extend=prompt_extend,
-                watermark=watermark,
-            )
-        return _error_response(self.provider, "image generation is disabled")
+            return await self._generate_openai(prompt, options)
+        return await self._generate_qwen(prompt, options)
 
-    async def _generate_openai(
-        self,
-        *,
-        prompt: str,
-        size: Optional[str],
-        quality: Optional[str],
-        output_format: Optional[str],
-        background: Optional[str],
-        output_compression: Optional[int],
-        n: Optional[int],
-        moderation: Optional[str],
-    ) -> dict:
+    async def _generate_openai(self, prompt: str, options: dict) -> dict:
         image_client = self.client
         if image_client is None:
             try:
@@ -169,54 +145,18 @@ class ConfiguredImageGenerationProvider:
             except Exception as exception:
                 return _error_response(self.provider, f"OpenAI client is not configured: {exception}")
 
-        model = str(self.config.get("model") or DEFAULT_IMAGE_GENERATION_MODEL).strip()
         try:
-            image_format = _normalize_output_format(
-                output_format or self.config.get("output_format") or DEFAULT_IMAGE_GENERATION_FORMAT
-            )
-            params: dict[str, Any] = {
-                "model": model,
-                "prompt": prompt,
-                "size": _normalize_openai_size(size or self.config.get("size") or DEFAULT_IMAGE_GENERATION_SIZE),
-                "quality": _normalize_openai_quality(quality or self.config.get("quality") or DEFAULT_IMAGE_GENERATION_QUALITY),
-                "output_format": image_format,
-            }
-            normalized_background = _normalize_openai_background(
-                background or self.config.get("background") or DEFAULT_IMAGE_GENERATION_BACKGROUND
-            )
+            params = openai_image_parameters(options)
         except ValueError as exception:
             return _error_response(self.provider, str(exception))
-        if normalized_background:
-            if _is_gpt_image_2(model) and normalized_background == "transparent":
-                return _error_response(
-                    self.provider,
-                    "gpt-image-2 does not support transparent backgrounds; use auto, opaque, or another GPT Image model",
-                )
-            params["background"] = normalized_background
+        image_format = params["output_format"]
+        # extra_body also works with SDK versions predating the complexity keyword.
+        request = dict(params)
+        if "complexity" in request:
+            request["extra_body"] = {"complexity": request.pop("complexity")}
 
         try:
-            normalized_compression = _normalize_output_compression(
-                output_compression if output_compression is not None else self.config.get("output_compression")
-            )
-        except ValueError as exception:
-            return _error_response(self.provider, str(exception))
-        if normalized_compression is not None and image_format in {"jpeg", "webp"}:
-            params["output_compression"] = normalized_compression
-        try:
-            normalized_count = _normalize_count(n if n is not None else self.config.get("n"), max_count=10)
-        except ValueError as exception:
-            return _error_response(self.provider, str(exception))
-        if normalized_count is not None:
-            params["n"] = normalized_count
-        try:
-            normalized_moderation = _normalize_openai_moderation(moderation or self.config.get("moderation"))
-        except ValueError as exception:
-            return _error_response(self.provider, str(exception))
-        if normalized_moderation:
-            params["moderation"] = normalized_moderation
-
-        try:
-            response = await image_client.images.generate(**params)
+            response = await image_client.images.generate(prompt=prompt, **request)
         except Exception as exception:
             logger.warning("OpenAI image generation failed: %s", exception)
             return _error_response(self.provider, str(exception))
@@ -248,21 +188,12 @@ class ConfiguredImageGenerationProvider:
             images=saved_images,
             extra={
                 "moderation": params.get("moderation"),
+                "complexity": params.get("complexity"),
                 "n": params.get("n"),
             },
         )
 
-    async def _generate_qwen(
-        self,
-        *,
-        prompt: str,
-        size: Optional[str],
-        n: Optional[int],
-        seed: Optional[int],
-        negative_prompt: Optional[str],
-        prompt_extend: Optional[bool],
-        watermark: Optional[bool],
-    ) -> dict:
+    async def _generate_qwen(self, prompt: str, options: dict) -> dict:
         api_key = _get_qwen_api_key(self.config)
         if not api_key:
             return _error_response(
@@ -270,34 +201,11 @@ class ConfiguredImageGenerationProvider:
                 "Qwen image generation requires image_generation.api_key, provider.api_key, or DASHSCOPE_API_KEY",
             )
 
-        model = str(self.config.get("model") or DEFAULT_QWEN_IMAGE_GENERATION_MODEL).strip()
+        model = str(options.get("model") or DEFAULT_QWEN_IMAGE_GENERATION_MODEL).strip()
         try:
-            normalized_size = _normalize_qwen_size(size or self.config.get("size") or DEFAULT_QWEN_IMAGE_GENERATION_SIZE)
-            normalized_count = _normalize_qwen_count(n if n is not None else self.config.get("n"), model=model)
-            normalized_seed = _normalize_qwen_seed(seed if seed is not None else self.config.get("seed"))
-            normalized_prompt_extend = _normalize_optional_bool(
-                prompt_extend if prompt_extend is not None else self.config.get("prompt_extend")
-            )
-            normalized_watermark = _normalize_optional_bool(
-                watermark if watermark is not None else self.config.get("watermark")
-            )
+            parameters = qwen_image_parameters(options, model)
         except ValueError as exception:
             return _error_response(self.provider, str(exception))
-
-        parameters: dict[str, Any] = {"size": normalized_size}
-        if normalized_count is not None:
-            parameters["n"] = normalized_count
-        if normalized_seed is not None:
-            parameters["seed"] = normalized_seed
-        if normalized_prompt_extend is not None:
-            parameters["prompt_extend"] = normalized_prompt_extend
-        if normalized_watermark is not None:
-            parameters["watermark"] = normalized_watermark
-        configured_negative_prompt = _clean_optional(
-            negative_prompt if negative_prompt is not None else self.config.get("negative_prompt")
-        )
-        if configured_negative_prompt:
-            parameters["negative_prompt"] = configured_negative_prompt
 
         payload: dict[str, Any] = {
             "model": model,
@@ -355,17 +263,13 @@ class ConfiguredImageGenerationProvider:
             prompt=prompt,
             revised_prompt=_extract_qwen_revised_prompt(response_json),
             model=model,
-            size=normalized_size,
+            size=parameters.get("size", "auto"),
             quality=None,
             background=None,
             output_format=saved_images[0]["format"],
             images=saved_images,
             extra={
-                "n": parameters.get("n"),
-                "seed": parameters.get("seed"),
-                "negative_prompt": parameters.get("negative_prompt"),
-                "prompt_extend": parameters.get("prompt_extend"),
-                "watermark": parameters.get("watermark"),
+                **parameters,
                 "request_id": _field(response_json, "request_id"),
             },
         )
@@ -408,8 +312,20 @@ def create_image_generation_tool(
         workspace_dir=Path(workspace_dir).expanduser().resolve(),
     )
 
+    exposed_parameters = IMAGE_GENERATION_TOOL_PARAMETERS[provider].copy()
+    if provider == IMAGE_GENERATION_PROVIDER_OPENAI:
+        model = str(config.get("model") or DEFAULT_IMAGE_GENERATION_MODEL)
+        if not _is_openai_26(model):
+            exposed_parameters.discard("complexity")
+    else:
+        model = str(config.get("model") or DEFAULT_QWEN_IMAGE_GENERATION_MODEL).strip().lower()
+        if not _supports_qwen_rewrite_modes(model):
+            exposed_parameters -= {"prompt_extend_mode", "enable_thinking"}
+        if model.startswith("qwen-image-2.1"):
+            exposed_parameters.discard("negative_prompt")
+
     return function_tool(
-        exposed_parameters=IMAGE_GENERATION_TOOL_PARAMETERS[provider],
+        exposed_parameters=exposed_parameters,
         name="generate_image",
         description=(
             "Generate an image from a text prompt using the configured image provider "
@@ -417,8 +333,8 @@ def create_image_generation_tool(
         ),
         param_descriptions={
             "prompt": "Image prompt: subject, style, composition, text, and constraints.",
-            "size": "Optional output size such as 1024x1024, 1024x1536, 1536x1024, or auto.",
-            "quality": "Optional quality value such as low, medium, high, or auto.",
+            "size": "Output dimensions, e.g. 1024x1024 or 1536x1024, or auto.",
+            "quality": "Rendering quality: auto, low, medium, high, or on GPT Image 2.5/2.6, xhigh or max.",
             "output_format": "Optional output format: png, jpeg, or webp.",
             "background": "Optional background value such as auto, opaque, or transparent when supported.",
             "output_compression": "Optional JPEG/WebP compression level from 0 to 100.",
@@ -426,6 +342,9 @@ def create_image_generation_tool(
             "seed": "Optional Qwen seed for more reproducible outputs.",
             "negative_prompt": "Optional Qwen negative prompt describing content to avoid.",
             "prompt_extend": "Optional Qwen prompt rewriting toggle.",
+            "complexity": "GPT Image 2.6 planning effort: low, medium, or high.",
+            "prompt_extend_mode": "Qwen prompt rewriting mode: direct or agent.",
+            "enable_thinking": "Enable reasoning during Qwen prompt rewriting.",
             "watermark": "Optional Qwen watermark toggle.",
             "moderation": "Optional OpenAI moderation strictness such as auto or low.",
         },
@@ -625,20 +544,59 @@ def _normalize_output_format(value: Any) -> str:
     raise ValueError("output_format must be one of: png, jpeg, webp")
 
 
-def _normalize_openai_size(value: Any) -> str:
-    normalized = str(value or DEFAULT_IMAGE_GENERATION_SIZE).strip().lower()
-    allowed = {"auto", "1024x1024", "1024x1536", "1536x1024"}
-    if normalized in allowed:
-        return normalized
-    raise ValueError("size must be one of: auto, 1024x1024, 1024x1536, 1536x1024")
+def _is_openai_26(model: str) -> bool:
+    return model.strip().lower().startswith(("gpt-image-2.6-flare", "gpt-image-2.6-sunburst"))
 
 
-def _normalize_openai_quality(value: Any) -> str:
-    normalized = str(value or DEFAULT_IMAGE_GENERATION_QUALITY).strip().lower()
-    allowed = {"auto", "low", "medium", "high"}
-    if normalized in allowed:
-        return normalized
-    raise ValueError("quality must be one of: auto, low, medium, high")
+def openai_image_parameters(options: dict) -> dict[str, Any]:
+    """Build the Images API parameters used for both config validation and requests."""
+    model = str(options.get("model") or DEFAULT_IMAGE_GENERATION_MODEL).strip()
+    model_id = model.lower()
+    extended_quality = _is_openai_26(model) or model_id.startswith(("gpt-image-2.5-flare", "gpt-image-2.5-sunburst"))
+    size = str(options.get("size", DEFAULT_IMAGE_GENERATION_SIZE)).strip().lower()
+    if size not in {"auto", "1024x1024", "1024x1536", "1536x1024"}:
+        if not (extended_quality or model_id == "gpt-image-2" or model_id.startswith("gpt-image-2-")):
+            raise ValueError("size must be auto, 1024x1024, 1024x1536, or 1536x1024 for this model")
+        match = re.fullmatch(r"([0-9]{1,4})x([0-9]{1,4})", size)
+        if not match:
+            raise ValueError("size must be auto or WIDTHxHEIGHT")
+        width, height = map(int, match.groups())
+        if (
+            width % 16 or height % 16
+            or max(width, height) > 3840
+            or max(width, height) > 3 * min(width, height)
+            or not 655_360 <= width * height <= 8_294_400
+        ):
+            raise ValueError(
+                "size requires multiples of 16, at most 3840 per edge, a ratio up to 3:1, and 655360–8294400 pixels"
+            )
+
+    qualities = ["auto", "low", "medium", "high"]
+    if extended_quality:
+        qualities.extend(("xhigh", "max"))
+    quality = str(options.get("quality", DEFAULT_IMAGE_GENERATION_QUALITY)).strip().lower()
+    if quality not in qualities:
+        raise ValueError(f"quality must be one of: {', '.join(qualities)}")
+    image_format = _normalize_output_format(options.get("output_format"))
+    background = _normalize_openai_background(options.get("background") or DEFAULT_IMAGE_GENERATION_BACKGROUND)
+    if background == "transparent" and image_format == "jpeg":
+        raise ValueError("transparent background requires png or webp output_format")
+    params = {"model": model, "size": size, "quality": quality, "background": background, "output_format": image_format}
+    complexity = _clean_optional(options.get("complexity"))
+    if complexity:
+        if not _is_openai_26(model) or complexity not in {"low", "medium", "high"}:
+            raise ValueError("complexity requires GPT Image 2.6 and must be low, medium, or high")
+        params["complexity"] = complexity
+    compression = _normalize_output_compression(options.get("output_compression"))
+    if compression is not None and image_format in {"jpeg", "webp"}:
+        params["output_compression"] = compression
+    count = _normalize_count(options.get("n"), max_count=10)
+    if count is not None:
+        params["n"] = count
+    moderation = _normalize_openai_moderation(options.get("moderation"))
+    if moderation:
+        params["moderation"] = moderation
+    return params
 
 
 def _normalize_openai_background(value: Any) -> Optional[str]:
@@ -709,10 +667,10 @@ def _normalize_optional_bool(value: Any) -> Optional[bool]:
     raise ValueError("Boolean image generation options must be true or false")
 
 
-def _normalize_qwen_size(value: Any) -> str:
+def _normalize_qwen_size(value: Any, *, adaptive: bool) -> str:
     normalized = str(value or DEFAULT_QWEN_IMAGE_GENERATION_SIZE).strip().lower()
     if normalized == "auto":
-        return DEFAULT_QWEN_IMAGE_GENERATION_SIZE
+        return "auto" if adaptive else "2048*2048"
     normalized = normalized.replace("x", "*")
     if "*" not in normalized:
         raise ValueError("Qwen size must be auto or WIDTH*HEIGHT")
@@ -724,18 +682,43 @@ def _normalize_qwen_size(value: Any) -> str:
         raise ValueError("Qwen size must be auto or WIDTH*HEIGHT")
     if width <= 0 or height <= 0:
         raise ValueError("Qwen size width and height must be positive")
+    if adaptive and max(width, height) > 8 * min(width, height):
+        raise ValueError("Qwen size aspect ratio must be between 1:8 and 8:1")
     total_pixels = width * height
     if total_pixels < 512 * 512 or total_pixels > 2048 * 2048:
         raise ValueError("Qwen size total pixels must be between 512*512 and 2048*2048")
     return f"{width}*{height}"
 
 
-def _normalize_qwen_count(value: Any, *, model: str) -> Optional[int]:
-    max_count = 6 if _is_qwen_2_model(model) else 1
-    count = _normalize_count(value, max_count=max_count)
-    if count is not None and max_count == 1 and count != 1:
-        raise ValueError("n must be 1 for qwen-image, qwen-image-plus, and qwen-image-max models")
-    return count
+def _supports_qwen_rewrite_modes(model: str) -> bool:
+    return model.strip().lower().startswith(("qwen-image-2.1", "qwen-image-3.0"))
+
+
+def qwen_image_parameters(options: dict, model: str) -> dict[str, Any]:
+    """Build synchronous DashScope parameters for the selected Qwen Image model."""
+    adaptive = _supports_qwen_rewrite_modes(model)
+    size = _normalize_qwen_size(options.get("size"), adaptive=adaptive)
+    max_count = 6 if adaptive or model.lower().startswith("qwen-image-2.0") else 1
+    count = _normalize_count(options.get("n"), max_count=max_count)
+    params = {
+        "n": count,
+        "seed": _normalize_qwen_seed(options.get("seed")),
+        "watermark": _normalize_optional_bool(options.get("watermark")),
+        "prompt_extend": _normalize_optional_bool(options.get("prompt_extend")),
+        "negative_prompt": _clean_optional(options.get("negative_prompt")),
+        "prompt_extend_mode": _clean_optional(options.get("prompt_extend_mode")),
+        "enable_thinking": _normalize_optional_bool(options.get("enable_thinking")),
+    }
+    if size != "auto":
+        params["size"] = size
+    if model.lower().startswith("qwen-image-2.1") and params["negative_prompt"]:
+        raise ValueError("negative_prompt is unsupported for Qwen Image 2.1")
+    if params["prompt_extend_mode"] is not None or params["enable_thinking"] is not None:
+        if not adaptive:
+            raise ValueError("prompt_extend_mode and enable_thinking require Qwen Image 2.1 or 3.0")
+        if params["prompt_extend_mode"] not in {None, "agent", "direct"}:
+            raise ValueError("prompt_extend_mode must be agent or direct")
+    return {key: value for key, value in params.items() if value is not None}
 
 
 def _normalize_qwen_seed(value: Any) -> Optional[int]:
@@ -775,14 +758,6 @@ def _qwen_image_generation_endpoint(config: dict) -> str:
     if configured_endpoint.endswith("/api/v1"):
         return f"{configured_endpoint}/services/aigc/multimodal-generation/generation"
     return f"{configured_endpoint}/api/v1/services/aigc/multimodal-generation/generation"
-
-
-def _is_gpt_image_2(model: str) -> bool:
-    return model.strip().lower() == "gpt-image-2"
-
-
-def _is_qwen_2_model(model: str) -> bool:
-    return model.strip().lower().startswith("qwen-image-2.0")
 
 
 def _detect_image_format(image_bytes: bytes, *, fallback: str) -> str:

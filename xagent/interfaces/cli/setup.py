@@ -15,6 +15,7 @@ from rich.text import Text  # type: ignore[import-not-found]
 
 from ...core.config import AgentConfig, BaseAgentConfig
 from ...core.providers import (
+    ANTHROPIC_ADAPTIVE_MODELS,
     KNOWN_PROVIDERS,
     OPENAI_MODELS_WITHOUT_MINIMAL_EFFORT,
     MODEL_API_ANTHROPIC_MESSAGES,
@@ -112,28 +113,18 @@ DEFAULT_MEMORY_LIST_DAYS = 7
 MEMORY_LIST_DAY_CHOICES = (1, 3, 7)
 
 OPENAI_MODELS = (
-    "gpt-5.6-terra",
-    "gpt-5.6-luna",
-    "gpt-5.6-sol",
-    "gpt-6-luna",
     "gpt-6.1-terra",
-    "gpt-6.1-sol",
-    "gpt-6-astra",
+    "gpt-6-luna",
+    "gpt-6.2-sol",
+    "gpt-6.2-astra",
 )
 OPENAI_MODEL_DESCRIPTIONS = {
-    "gpt-5.6-terra": "Recommended everyday default — balances intelligence and cost.",
-    "gpt-5.6-luna": "Cost-sensitive / high-volume (heartbeat, diary, light chat).",
-    "gpt-5.6-sol": "GPT-5.6 flagship for complex professional work.",
-    "gpt-6-luna": "Latest efficient model for focused, high-volume tasks.",
-    "gpt-6.1-terra": "Fast model for visual reasoning, computer use, and writing.",
-    "gpt-6.1-sol": "Latest balanced model for complex work at lower cost than Astra.",
-    "gpt-6-astra": "GPT-6 flagship for the hardest reasoning and coding.",
+    "gpt-6.1-terra": "Everyday default for visual reasoning, computer use, and writing.",
+    "gpt-6-luna": "Efficient model for focused, high-volume tasks.",
+    "gpt-6.2-sol": "General-purpose model for coding and professional work.",
+    "gpt-6.2-astra": "Flagship model for complex reasoning and long-running tasks.",
 }
-ANTHROPIC_MODELS = (
-    "claude-sonnet-4-20250514",
-    "claude-opus-4-1-20250805",
-    "claude-3-5-haiku-20241022",
-)
+ANTHROPIC_MODELS = ANTHROPIC_ADAPTIVE_MODELS
 DEEPSEEK_MODELS = (
     "deepseek-flash",
     "deepseek-v4-pro",
@@ -147,9 +138,9 @@ DEEPSEEK_MODEL_DESCRIPTIONS = {
     ),
 }
 QWEN_MODELS = (
-    "qwen3.7-max",
-    "qwen3.6-flash",
-    "qwen3.6-plus",
+    "qwen4-max",
+    "qwen3.8-flash",
+    "qwen3.7-plus",
 )
 MODELS_BY_PROVIDER = {
     PROVIDER_OPENAI: OPENAI_MODELS,
@@ -160,9 +151,9 @@ MODELS_BY_PROVIDER = {
 }
 DEFAULT_MODELS = {
     PROVIDER_OPENAI: AgentConfig.DEFAULT_MODEL,
-    PROVIDER_ANTHROPIC: "claude-sonnet-4-20250514",
+    PROVIDER_ANTHROPIC: "claude-sonnet-5-5",
     PROVIDER_DEEPSEEK: "deepseek-flash",
-    PROVIDER_QWEN: "qwen3.6-flash",
+    PROVIDER_QWEN: "qwen3.8-flash",
     PROVIDER_CUSTOM: MODEL_PLACEHOLDER,
 }
 SEARCH_PROVIDERS = (
@@ -177,7 +168,7 @@ IMAGE_GENERATION_PROVIDERS = (
 )
 
 _PROVIDER_DESCRIPTIONS = {
-    PROVIDER_OPENAI: "GPT-6 Astra and GPT-5.6 (Terra, Luna, Sol). All accept images.",
+    PROVIDER_OPENAI: "GPT models for reasoning, writing, coding, and visual tasks.",
     PROVIDER_DEEPSEEK: "DeepSeek Flash (vision) and V4 Pro.",
     PROVIDER_QWEN: "Qwen models via DashScope-compatible APIs.",
     PROVIDER_ANTHROPIC: "Claude models via Anthropic Messages.",
@@ -213,6 +204,7 @@ def init_selection_from_mapping(data: Mapping[str, Any]) -> InitSelection:
     model_api = str(data.get("model_api") or "")
     reasoning_provider_cfg: dict[str, Any] = {
         "name": provider,
+        "model": model,
         "model_api": model_api or MODEL_API_OPENAI_CHAT_COMPLETIONS,
         "reasoning": data.get("reasoning"),
     }
@@ -263,6 +255,10 @@ def build_setup_schema() -> dict[str, Any]:
         ],
         "reasoning": {
             "openai_models_without_minimal_effort": sorted(OPENAI_MODELS_WITHOUT_MINIMAL_EFFORT),
+            "by_model": {
+                provider: {model: reasoning_capability(provider, model=model).to_dict() for model in models}
+                for provider, models in MODELS_BY_PROVIDER.items() if models
+            },
             "providers": {
                 provider: reasoning_capability(provider).to_dict()
                 for provider in KNOWN_PROVIDERS
@@ -507,7 +503,7 @@ def _default_init_selection() -> InitSelection:
         provider="openai",
         base_url=OPENAI_BASE_URL,
         api_key=API_KEY_PLACEHOLDER,
-        model="gpt-5.6-terra",
+        model=DEFAULT_MODELS[PROVIDER_OPENAI],
         identity=_default_identity_markdown(),
     )
 

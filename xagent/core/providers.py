@@ -46,6 +46,22 @@ PROVIDER_BASE_URLS = {
     PROVIDER_ANTHROPIC: "https://api.anthropic.com",
 }
 
+ANTHROPIC_ADAPTIVE_MODELS = (
+    "claude-sonnet-5-5",
+    "claude-opus-5-5",
+    "claude-haiku-5-5",
+    "claude-fable-5-2",
+)
+OPENAI_MODELS_REQUIRING_REASONING = {"gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.2-sol"}
+OPENAI_MODELS_WITHOUT_MINIMAL_EFFORT = OPENAI_MODELS_REQUIRING_REASONING | {"gpt-6.1-terra", "gpt-6-luna", "gpt-6-sol"}
+
+
+def _requires_reasoning(provider: str, model: Optional[str]) -> bool:
+    if provider == PROVIDER_OPENAI:
+        return model in OPENAI_MODELS_REQUIRING_REASONING
+    return provider == PROVIDER_ANTHROPIC and model in {"claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2"}
+
+
 VISION_CAPABLE_PROVIDERS = frozenset({
     PROVIDER_OPENAI,
     PROVIDER_DEEPSEEK,
@@ -55,8 +71,7 @@ VISION_CAPABLE_PROVIDERS = frozenset({
 # Exact (provider, model) overrides that differ from the provider default.
 # Delete a row when that model ID starts accepting images; do not use prefixes
 # (e.g. "flash") or vision-capable SKUs like deepseek-flash are hit.
-# OpenAI latest chat models (GPT-6 Astra, GPT-5.6 Terra/Luna/Sol) all accept
-# images and inherit the provider default — no per-model rows.
+# OpenAI chat presets accept images and inherit the provider default.
 # deepseek-v4-flash / deepseek-v4-flash-vision-exp are retired aliases that
 # DeepSeek now serves with V4.1-Flash, so they inherit the provider default.
 VISION_MODEL_OVERRIDES: dict[tuple[str, str], bool] = {
@@ -126,7 +141,7 @@ def maintenance_reasoning_config(
     """Disable configured reasoning and DeepSeek's default thinking for maintenance."""
     if reasoning is None and normalize_provider_name(provider_name) != PROVIDER_DEEPSEEK:
         return None
-    if normalize_provider_name(provider_name) == PROVIDER_OPENAI and model in {"gpt-6-astra", "gpt-6.1-sol"}:
+    if _requires_reasoning(normalize_provider_name(provider_name), model):
         return ReasoningConfig(enabled=True, effort="low")
     return ReasoningConfig(enabled=False)
 
@@ -213,6 +228,8 @@ def provider_supports_vision(provider_cfg: dict[str, Any]) -> bool:
     if provider == PROVIDER_CUSTOM:
         return False
     model = str(provider_cfg.get("model") or "").strip().lower()
+    if provider == PROVIDER_ANTHROPIC and model in ANTHROPIC_ADAPTIVE_MODELS:
+        return True
     if provider and model:
         override = VISION_MODEL_OVERRIDES.get((provider, model))
         if override is not None:
@@ -246,9 +263,6 @@ def resolved_provider_name(provider_cfg: dict[str, Any]) -> str:
     return PROVIDER_OPENAI if provider_is_official_openai(provider_cfg) else PROVIDER_CUSTOM
 
 
-OPENAI_MODELS_WITHOUT_MINIMAL_EFFORT = {"gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna", "gpt-6-sol"}
-
-
 def reasoning_capability(
     provider_name: str,
     model_api: Optional[str] = None,
@@ -277,6 +291,8 @@ def reasoning_capability(
             min_budget_tokens=1,
         )
     if provider == PROVIDER_ANTHROPIC:
+        if model in ANTHROPIC_ADAPTIVE_MODELS:
+            return ReasoningCapability(supported=True, controls=("effort",), effort_values=ANTHROPIC_REASONING_EFFORTS)
         return ReasoningCapability(
             supported=True,
             controls=("effort", "budget_tokens"),
@@ -357,7 +373,7 @@ def normalize_reasoning_config(provider_cfg: dict[str, Any]) -> Optional[Reasoni
 
     capability = provider_reasoning_capability(provider_cfg)
     provider = resolved_provider_name(provider_cfg)
-    if not enabled and provider == PROVIDER_OPENAI and provider_cfg.get("model") in {"gpt-6-astra", "gpt-6.1-sol"}:
+    if not enabled and _requires_reasoning(provider, provider_cfg.get("model")):
         raise ValueError("provider.reasoning cannot be disabled for this model; use low effort instead")
     if not capability.supported:
         raise ValueError(f"provider.reasoning is not supported for provider {provider}")

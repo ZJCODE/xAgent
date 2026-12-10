@@ -74,6 +74,7 @@ from .runtime import (
     handle_web_stop,
 )
 from .setup import (
+    DEFAULT_MODELS,
     MODELS_BY_PROVIDER,
     _menu_option_rows,
     _terminal_select_model_option,
@@ -1004,11 +1005,16 @@ def _run_model_config_launcher(ui: TerminalUI, config_dir: Path) -> bool:
         model = ui.ask_text("Model", default=current_model or MODEL_PLACEHOLDER).strip() or MODEL_PLACEHOLDER
     else:
         model_options = MODELS_BY_PROVIDER.get(provider, (MODEL_PLACEHOLDER,))
+        selected = DEFAULT_MODELS[provider]
+        if provider == current_provider and current_model:
+            selected = current_model
+            if current_model not in model_options:
+                model_options = (*model_options, current_model)
         model = _terminal_select_model_option(
             ui,
             "Model",
             model_options,
-            default_index=_default_model_index(model_options, current_model),
+            default_index=_default_model_index(model_options, selected),
             subtitle=f"Choose a {provider} model.",
         )
         base_url = provider_base_url(provider)

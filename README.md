@@ -49,6 +49,12 @@ xagent
 
 The interactive launcher will guide you through creating and managing your agents.
 
+### Image generation
+
+Enable **Image** in the agent settings to use OpenAI or Qwen. OpenAI defaults to `gpt-image-2.6-flare` for everyday generation. Set `image_generation.model` to `gpt-image-2.6-sunburst` for more detailed compositions. Qwen defaults to `qwen-image-3.0-pro`. With `size: auto`, Qwen 3.0 chooses dimensions from the prompt.
+
+If an existing agent has a model pinned in `config.yaml`, update `image_generation.model` or remove that key to follow the provider default, then restart the agent.
+
 ## Updating
 
 Update xAgent without changing how it was installed:

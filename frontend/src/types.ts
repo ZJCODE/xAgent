@@ -417,6 +417,7 @@ export interface AgentSetupSchema {
   custom_model_apis: string[];
   reasoning: {
     openai_models_without_minimal_effort?: string[];
+    by_model?: Record<string, Record<string, ReasoningCapability>>;
     providers: Record<string, ReasoningCapability>;
     custom_model_apis: Record<string, ReasoningCapability>;
   };

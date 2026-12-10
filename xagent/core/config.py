@@ -61,7 +61,7 @@ class AgentConfig:
     # LLM selection, generation caps, user identity, and tool-call
     # parallelism. These are the most frequently tuned knobs.
     # ============================================================
-    DEFAULT_MODEL = "gpt-5.6-terra"
+    DEFAULT_MODEL = "gpt-6.1-terra"
     DEFAULT_MAX_TOKENS = 8192
     JOURNAL_MAX_TOKENS = 4096
     SUBCONSCIOUS_MAX_TOKENS = 2048

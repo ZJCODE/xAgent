@@ -27,7 +27,7 @@ class JournalLLMService:
     def __init__(
         self,
         client: Optional[Any] = None,
-        model: str = "gpt-5.6-terra",
+        model: str = AgentConfig.DEFAULT_MODEL,
         model_api: str = DEFAULT_OPENAI_CHAT_MODEL_API,
         max_tokens: Optional[int] = AgentConfig.JOURNAL_MAX_TOKENS,
         provider_name: str = PROVIDER_OPENAI,

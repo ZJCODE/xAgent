@@ -194,7 +194,7 @@ class ProviderConfigTests(unittest.TestCase):
                     normalize_reasoning_config(provider_cfg)
 
     def test_gpt6_reasoning_compatibility_and_maintenance(self):
-        for model in ("gpt-6-astra", "gpt-6.1-sol"):
+        for model in ("gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.2-sol"):
             with self.subTest(model=model):
                 for reasoning in ({"enabled": False}, {"enabled": True, "effort": "minimal"}):
                     with self.assertRaises(ValueError):
@@ -205,6 +205,19 @@ class ProviderConfigTests(unittest.TestCase):
                 )
         self.assertNotIn("minimal", reasoning_capability("openai", model="gpt-6.1-terra").effort_values)
         self.assertEqual(normalize_reasoning_config({"name": "openai", "model": "gpt-6.1-terra", "reasoning": {"enabled": False}}), ReasoningConfig(enabled=False))
+
+    def test_new_claude_presets_validate_reasoning_on_creation(self):
+        schema = build_setup_schema()
+        for model in ("claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5", "claude-fable-5-2"):
+            with self.subTest(model=model):
+                selection = {"provider": "anthropic", "model": model}
+                self.assertEqual(schema["reasoning"]["by_model"]["anthropic"][model]["controls"], ["effort"])
+                with self.assertRaisesRegex(ValueError, "budget_tokens"):
+                    init_selection_from_mapping({**selection, "reasoning": {"enabled": True, "budget_tokens": 4096}})
+                reasoning = init_selection_from_mapping({**selection, "reasoning": {"enabled": True, "effort": "high"}}).reasoning
+                maintenance = maintenance_reasoning_config(reasoning, provider_name="anthropic", model=model)
+                self.assertEqual(maintenance.enabled, model != "claude-haiku-5-5")
+                self.assertTrue(provider_supports_vision({"name": "anthropic", "model": model}))
 
     def test_provider_reasoning_is_disabled_only_for_maintenance_clients(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -689,7 +702,7 @@ provider:
             self.assertEqual(config["agent"], {"recent_messages": 12, "max_agent_loops": 50, "max_concurrent_tools": 4, "diary_write_batch": 32, "diary_context_days": 2, "subconscious_interval_seconds": 1800})
             self.assertEqual(config["provider"]["base_url"], "https://api.openai.com/v1")
             self.assertEqual(config["provider"]["api_key"], "your_api_key_here")
-            self.assertEqual(config["provider"]["model"], "gpt-5.6-terra")
+            self.assertEqual(config["provider"]["model"], "gpt-6.1-terra")
             self.assertEqual(config["provider"]["name"], "openai")
             self.assertNotIn("backend", config["provider"])
             self.assertNotIn("model_api", config["provider"])
@@ -918,7 +931,7 @@ provider:
         self.assertEqual(selection.model_api, "")
         self.assertEqual(selection.base_url, "https://api.openai.com/v1")
         self.assertEqual(selection.api_key, "openai-key")
-        self.assertEqual(selection.model, "gpt-5.6-terra")
+        self.assertEqual(selection.model, "gpt-6.1-terra")
         self.assertEqual(selection.identity, "# Identity\n\nYou investigate codebases.\n")
 
     def test_collect_init_selection_deepseek_empty_custom_model_uses_model_placeholder(self):
@@ -944,10 +957,10 @@ provider:
     def test_setup_schema_and_cli_share_provider_model_defaults(self):
         schema = build_setup_schema()
         expected_defaults = {
-            "openai": "gpt-5.6-terra",
+            "openai": "gpt-6.1-terra",
             "deepseek": "deepseek-flash",
-            "qwen": "qwen3.6-flash",
-            "anthropic": "claude-sonnet-4-20250514",
+            "qwen": "qwen3.8-flash",
+            "anthropic": "claude-sonnet-5-5",
         }
         for index, provider in enumerate(schema["providers"]):
             name = provider["id"]
@@ -1039,7 +1052,7 @@ provider:
         self.assertEqual(selection.model_api, "")
         self.assertEqual(selection.base_url, "https://dashscope.aliyuncs.com/compatible-mode/v1")
         self.assertEqual(selection.api_key, "qwen-key")
-        self.assertEqual(selection.model, "qwen3.6-plus")
+        self.assertEqual(selection.model, "qwen3.7-plus")
 
 
     def test_collect_init_selection_supports_anthropic_provider(self):
@@ -1058,7 +1071,7 @@ provider:
         self.assertEqual(selection.provider, "anthropic")
         self.assertEqual(selection.base_url, "https://api.anthropic.com")
         self.assertEqual(selection.api_key, "anthropic-key")
-        self.assertEqual(selection.model, "claude-sonnet-4-20250514")
+        self.assertEqual(selection.model, "claude-sonnet-5-5")
 
     def test_collect_init_selection_custom_provider_selects_model_api_before_base_url(self):
         answers = iter([
@@ -1095,7 +1108,7 @@ provider:
             )
 
         self.assertEqual(selection.provider, "openai")
-        self.assertEqual(selection.model, "gpt-5.6-terra")
+        self.assertEqual(selection.model, "gpt-6.1-terra")
         self.assertIn("Describe this agent's role", selection.identity)
         self.assertNotIn("(default)", stdout.getvalue())
         self.assertNotIn("Search provider", stdout.getvalue())
