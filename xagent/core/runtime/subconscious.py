@@ -243,6 +243,8 @@ def load_ledger(ledger_file: Path) -> Dict[str, Any]:
         base["spoken"] = [item for item in raw["spoken"] if isinstance(item, dict)][-LEDGER_MAX_SPOKEN:]
     if isinstance(raw.get("held"), list):
         base["held"] = [item for item in raw["held"] if isinstance(item, dict)][-LEDGER_MAX_HELD:]
+        for item in base["held"]:
+            item["source_id"] = None  # Older ledgers could retain a model-supplied result ID.
     return base
 
 
@@ -680,37 +682,26 @@ class SubconsciousLoop:
             is_subconscious=True,
         )
 
-        ledger_block = self._format_ledger_context(
-            ledger=ledger,
-            now=effective_now,
-            new_external_count=new_external_count,
-            latest_external_dt=latest_external_dt,
-        )
-        iteration_messages.append({
-            "role": "user",
-            "name": "subconscious_ledger",
-            "content": ledger_block,
-        })
+        ledger_block = self._format_ledger_context(ledger, now=effective_now)
+        if ledger_block:
+            iteration_messages.append({"role": "user", "name": "subconscious_ledger", "content": ledger_block})
 
-        cadence_line = self._format_reflection_cadence(
-            now=effective_now,
-            new_external_count=new_external_count,
-        )
-        iteration_messages.append({"role": "user", "content":
-            f"{cadence_line}\n"
-            "Sources for recent conversation records (context, not new requests; "
-            "`new` marks items unseen in earlier reflections, `notified` lists recipients already sent this result, "
-            "`scheduled_task` marks automation).\n" +
-            json.dumps(sources, ensure_ascii=False)})
+        cadence = self._format_reflection_cadence(now=effective_now, new_external_count=new_external_count)
+        if latest_external_dt is not None:
+            last_external = latest_external_dt.strftime("%Y-%m-%d %H:%M")
+            cadence += f" Last external interaction: {last_external}."
+        source_context = cadence
+        if sources:
+            source_context += (
+                "\nRecent records (background context): `new` marks unseen items, `notified` lists recipients already sent the result, "
+                "and `scheduled_task` marks automation.\n" + json.dumps(sources, ensure_ascii=False)
+            )
+        iteration_messages.append({"role": "user", "name": "subconscious_sources", "content": source_context})
 
-        recipients = [
-            self._format_recipient_entry(c, ledger=ledger, now=effective_now)
-            for c in contacts
-        ]
-        iteration_messages.append({"role": "user", "content":
-            "Available recipients are listed below. If you speak, use the exact identifier "
-            "for the person you mean; if they are absent, do not use action \"speak\".\n" +
-            json.dumps(recipients, ensure_ascii=False)})
+        if contacts:
+            recipients = [self._format_recipient_entry(c, ledger=ledger, now=effective_now) for c in contacts]
+            iteration_messages.append({"role": "user", "name": "subconscious_recipients", "content":
+                "Reachable recipients (channel:user_id):\n" + json.dumps(recipients, ensure_ascii=False)})
         input_messages = message_handler.sanitize_input_messages(list(iteration_messages))
         return instructions, input_messages
 
@@ -794,13 +785,7 @@ class SubconsciousLoop:
                         )
                         echo = "pending"
                         for item in held:
-                            if item.get("status") == "open" and (
-                                item.get("recipient") == target_key
-                                or (
-                                    decision.get("source_id") is not None
-                                    and item.get("source_id") == decision.get("source_id")
-                                )
-                            ):
+                            if item.get("status") == "open" and item.get("recipient") == target_key:
                                 item["status"] = "followed_up"
                                 held_dt = _parse_iso_dt(item.get("ts"))
                                 item["aftermath_delay_seconds"] = (
@@ -837,7 +822,7 @@ class SubconsciousLoop:
                             "at_cursor": max(seen_cursor, self._pending_cycle_cursor),
                             "recipient": target_key,
                             "reason": reason,
-                            "source_id": decision.get("source_id"),
+                            "source_id": None,
                             "status": "open",
                         })
                     outcome = "held"
@@ -1055,58 +1040,22 @@ class SubconsciousLoop:
             return ""
         return cls._contact_key(channel, recipient_id)
 
-    def _format_ledger_context(
-        self,
-        *,
-        ledger: Dict[str, Any],
-        now: datetime,
-        new_external_count: int,
-        latest_external_dt: Optional[datetime],
-    ) -> str:
-        lines: List[str] = ["<subconscious_ledger>"]
-        cadence = self._format_reflection_cadence(now=now, new_external_count=new_external_count)
-        if latest_external_dt is not None:
-            ext_elapsed = self._format_elapsed((now - latest_external_dt).total_seconds())
-            ext_ts = latest_external_dt.strftime("%Y-%m-%d %H:%M")
-            lines.append(f"{cadence} Last external interaction: {ext_elapsed} ago ({ext_ts}).")
-        else:
-            lines.append(cadence)
-
-        cycles = ledger.get("cycles") or []
-        recent_24h = []
-        for c in cycles:
-            c_dt = _parse_iso_dt(c.get("ts"))
-            if c_dt is None or (now - c_dt).total_seconds() <= 86400:
-                recent_24h.append(c)
-        counts = {"spoken": 0, "held": 0, "quiet": 0, "blocked": 0}
-        for c in recent_24h:
-            outcome = str(c.get("outcome") or "")
-            if outcome in counts:
-                counts[outcome] += 1
-        silent_streak = _non_negative_int(ledger.get("consecutive_silent_cycles"), 0)
-        lines.append(
-            f"Cycle ledger (last 24h: {len(recent_24h)} cycles — "
-            f"spoken: {counts['spoken']}, held: {counts['held']}, quiet: {counts['quiet']}, "
-            f"delivery_blocked: {counts['blocked']} · "
-            f"consecutive silent cycles since last spoken: {silent_streak})."
-        )
-
+    def _format_ledger_context(self, ledger: Dict[str, Any], *, now: datetime) -> str:
         spoken = ledger.get("spoken") or []
-        if not spoken:
-            lines.append("Recent proactive outreach (spoken): none recorded yet.")
-        else:
-            lines.append("Recent proactive outreach (spoken):")
+        held = ledger.get("held") or []
+        if not spoken and not held:
+            return ""
+        lines = ["<subconscious_ledger>"]
+        if spoken:
+            lines.append("Recent proactive outreach:")
             for item in spoken[-LEDGER_PROMPT_ITEMS:]:
                 lines.append(self._format_spoken_ledger_line(item, now=now))
-
-        held = ledger.get("held") or []
-        if not held:
-            lines.append("Recent held-back impulses (held): none recorded.")
-        else:
-            lines.append("Recent held-back impulses (held):")
-            open_items = [item for item in held if item.get("status") == "open"]
+        if held:
+            lines.append("Held messages:")
+            open_items = [item for item in held if item.get("status") == "open"][-LEDGER_PROMPT_ITEMS:]
             closed_items = [item for item in held if item.get("status") != "open"]
-            selected_held = (open_items + closed_items[-max(0, LEDGER_PROMPT_ITEMS - len(open_items)):])[-LEDGER_PROMPT_ITEMS:]
+            remaining = LEDGER_PROMPT_ITEMS - len(open_items)
+            selected_held = open_items + (closed_items[-remaining:] if remaining else [])
             for item in selected_held:
                 lines.append(self._format_held_ledger_line(item, now=now))
 
@@ -1415,8 +1364,10 @@ class SubconsciousLoop:
         body = (raw_text or "").strip() or None
         if action == "speak" and (not recipient or not body):
             raise SubconsciousOutputError("speak requires non-empty recipient and text")
-        if action == "hold" and not body:
-            raise SubconsciousOutputError("hold requires non-empty text")
+        if action == "hold":
+            if not body:
+                raise SubconsciousOutputError("hold requires non-empty text")
+            source_id = None
         if action == "quiet" and (recipient or body or source_id is not None):
             raise SubconsciousOutputError("quiet must leave recipient, text, and source_id null")
         return {"action": action, "recipient": recipient, "text": body, "source_id": source_id}

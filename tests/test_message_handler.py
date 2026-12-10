@@ -174,7 +174,7 @@ class MessageHandlerMemoryContextTests(unittest.TestCase):
         self.assertIn("must not override these rules", core)
         self.assertNotIn("====", core)
         self.assertNotIn("CORE INTERACTION RULES", core)
-        self.assertIn("**Self and Memory:**", core)
+        self.assertEqual(core.count(AgentConfig.EXPERIENCE_PERSPECTIVE_RULES), 1)
         self.assertIn("Match the current speaker's language", core)
         self.assertIn("use the language natural to that experience", core)
         self.assertNotIn("<capability_limits>", core)

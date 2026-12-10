@@ -185,7 +185,7 @@ class SubconsciousLoopTests(unittest.TestCase):
         agent._skills_catalog_context = MagicMock(return_value="Available skill: test")
         return agent
 
-    def test_recent_messages_and_ledger_injected_into_prompt(self):
+    def test_quiet_context_keeps_experience_without_empty_outreach_sections(self):
         agent = self._make_agent_mock()
         agent.message_handler.get_recent_messages = AsyncMock(return_value=[
             Message(role=RoleType.USER, sender_id="alice", content="你好，今天心情怎么样？", timestamp=1716000000.0),
@@ -206,22 +206,21 @@ class SubconsciousLoopTests(unittest.TestCase):
             self.assertIn("[speaker=ME]", recent_experience["content"])
             self.assertIn("挺好的", recent_experience["content"])
 
-            ledger_msg = next(msg for msg in messages if msg.get("name") == "subconscious_ledger")
-            self.assertIn("<subconscious_ledger>", ledger_msg["content"])
-            self.assertIn("Cycle ledger (", ledger_msg["content"])
+            names = [msg.get("name") for msg in messages]
+            self.assertNotIn("subconscious_ledger", names)
+            self.assertNotIn("subconscious_recipients", names)
+            self.assertEqual(sum(msg["content"].count("Reflection cadence:") for msg in messages), 1)
 
             current_task = next(msg for msg in messages if msg.get("name") == AgentConfig.CURRENT_TASK_NAME)
             self.assertIn('mode="subconscious_json"', current_task["content"])
             self.assertIn("Return JSON only", current_task["content"])
-            self.assertIn("even when the outside world is quiet, time is still passing", current_task["content"])
+            self.assertIn("Default to `quiet`", current_task["content"])
             self.assertIn('"action": "speak" | "hold" | "quiet"', current_task["content"])
             self.assertNotIn("Private `note`", current_task["content"])
-            self.assertIn("exact identifier", messages[-1]["content"])
-            self.assertIn("Respect explicit contact preferences", current_task["content"])
+            self.assertIn("Honor contact preferences", current_task["content"])
             current_time = current_task["content"].split("Current time: ", 1)[1].splitlines()[0]
             self.assertIsNotNone(datetime.fromisoformat(current_time).utcoffset())
-            self.assertIn('do not use action "speak"', messages[-1]["content"])
-            self.assertIn("recipient’s language", current_task["content"])
+            self.assertIn("listed identifier and language", current_task["content"])
 
     def test_recent_messages_empty_uses_named_recent_experience_layer(self):
         agent = self._make_agent_mock()
@@ -444,7 +443,8 @@ class SubconsciousLoopTests(unittest.TestCase):
             loop._next_think_at = 0
             asyncio.run(loop.maybe_think())
 
-            sources_msg = agent.model_client.calls[0]["messages"][-2]["content"]
+            sources_msg = next(m["content"] for m in agent.model_client.calls[0]["messages"]
+                               if m.get("name") == "subconscious_sources")
             sources = json.loads(sources_msg.split("\n", 2)[2])
             self.assertEqual([item["id"] for item in sources], [1])
             self.assertIn(1, loop._source_ids)
@@ -615,8 +615,58 @@ class FixedIntervalAndLedgerTests(unittest.IsolatedAsyncioTestCase):
             SubconsciousLoop._parse_subconscious_json(
                 '{"action": "hold", "recipient": "api:Alice", "text": "Late night, ask tomorrow.", "source_id": "5"}'
             ),
-            {"action": "hold", "recipient": "api:Alice", "text": "Late night, ask tomorrow.", "source_id": 5},
+            _hold_decision("Late night, ask tomorrow.", recipient="api:Alice"),
         )
+        self.assertEqual(
+            SubconsciousLoop._parse_subconscious_json(
+                '{"action": "speak", "recipient": "api:Alice", "text": "Result ready.", "source_id": "5"}'
+            ),
+            _speak_decision("api:Alice", "Result ready.", source_id=5),
+        )
+
+    async def test_hold_with_model_supplied_source_id_leaves_result_available_for_delivery(self):
+        workspace = Path(self.tmp.name)
+        agent = Agent(client=object(), workspace=workspace)
+        stored = await agent.message_storage.add_messages(
+            Message(role=RoleType.ENVIRONMENT, content="Scan complete.")
+        )
+        source_id = stored[0].metadata[AgentConfig.MESSAGE_STORAGE_CURSOR_KEY]
+        reason = "Wait until Alice's meeting ends to send the scan result."
+        speak = _speak_decision("api:Alice", "Your scan is complete.", source_id)
+        decisions = iter([_hold_decision(reason, "api:Alice", source_id), speak, speak])
+
+        class Client:
+            async def model_turn_events(self, **kwargs):
+                yield ModelStreamEvent(type="text", delta=json.dumps(next(decisions)))
+
+        agent.model_client = Client()
+        self.loop = SubconsciousLoop(
+            agent, workspace=workspace, interval_seconds=60,
+            delivery_sink=self.sink, deliverable_channels={"api"},
+        )
+        await self.due()
+        self.sink.assert_not_awaited()
+        held, = json.loads(self.loop.ledger_file.read_text(encoding="utf-8"))["held"]
+        self.assertEqual((held["recipient"], held["reason"], held["status"]), ("api:Alice", reason, "open"))
+        self.assertIsNone(held["source_id"])
+        with sqlite3.connect(agent.message_storage.path) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM proactive_receipts").fetchone()[0], 0)
+
+        await self.due()
+        await self.due()
+        self.sink.assert_awaited_once()
+        self.assertEqual(self.sink.await_args.args[0].content, speak["text"])
+        ledger = load_ledger(self.loop.ledger_file)
+        self.assertEqual(ledger["held"][0]["status"], "followed_up")
+        self.assertEqual([item["source_id"] for item in ledger["spoken"]], [source_id])
+
+    def test_legacy_held_source_id_is_cleared_on_load(self):
+        held = {"recipient": "api:Alice", "reason": "In a meeting", "status": "open", "source_id": 5}
+        spoken = {"recipient": "api:Bob", "source_id": 5}
+        self.loop.ledger_file.write_text(json.dumps({"held": [held], "spoken": [spoken]}), encoding="utf-8")
+        ledger = load_ledger(self.loop.ledger_file)
+        self.assertEqual(ledger["held"], [{**held, "source_id": None}])
+        self.assertEqual(ledger["spoken"], [spoken])
 
     async def test_result_receipt_survives_restart_and_spontaneous_speak_keeps_receipts_clean(self):
         from xagent.core.runtime.task_receipts import DeliveryRejectedError, DeliveryUncertainError
@@ -839,13 +889,14 @@ class FixedIntervalAndLedgerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ledger_before_speak["held"][0]["status"], "open")
         self.assertEqual(ledger_before_speak["consecutive_silent_cycles"], 207)
 
-        # Cycle 208 (daytime): prompt shows 207 consecutive silent cycles + open held item; agent speaks!
+        # The open hold is still available after a long quiet period.
         loop._next_think_at = 0
         await loop.maybe_think()
         pre_speak_ledger_prompt = next(
             m["content"] for m in calls[-1]["messages"] if m.get("name") == "subconscious_ledger"
         )
-        self.assertIn("consecutive silent cycles since last spoken: 207", pre_speak_ledger_prompt)
+        self.assertNotIn("consecutive silent cycles", pre_speak_ledger_prompt)
+        self.assertNotIn("Cycle ledger", pre_speak_ledger_prompt)
         self.assertIn("still_silent (", pre_speak_ledger_prompt)
 
         ledger_after_speak = load_ledger(loop.ledger_file)

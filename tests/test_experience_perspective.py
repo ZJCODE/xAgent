@@ -27,8 +27,8 @@ class ExperiencePerspectiveTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(prompt.count(rules), 1)
         task = AgentConfig.build_subconscious_current_task()
         self.assertIn('your own experience', task)
-        self.assertIn('even when they cannot currently be contacted', task)
-        self.assertIn('privacy of everyone involved', task)
+        self.assertIn('private matters in confidence', rules)
+        self.assertIn('Default to `quiet`', task)
 
     async def test_outbound_audience_survives_history_diary_and_compaction(self):
         with tempfile.TemporaryDirectory() as root:
@@ -92,10 +92,9 @@ class ExperiencePerspectiveTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn('[person: weixin:jun]', cards)
             self.assertIn('[person: api:jun]', cards)
             self.assertNotIn('[person: api:unused]', cards)
-            addresses = context[-1]['content']
+            addresses = next(m['content'] for m in context if m.get('name') == 'subconscious_recipients')
             targets = json.loads(addresses.split('\n', 1)[1])
             self.assertNotIn('weixin:jun', [t['recipient'] for t in targets])
-            self.assertIn('exact identifier for the person you mean', addresses)
             self.assertIn('api:jun', [t['recipient'] for t in targets])
 
     async def test_synthetic_review_cases_build_with_the_production_context(self):

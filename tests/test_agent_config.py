@@ -57,22 +57,16 @@ class AgentConfigPromptTests(unittest.TestCase):
     def test_base_agent_prompt_declares_independent_self_boundary(self):
         prompt = AgentConfig.BASE_AGENT_PROMPT
 
-        self.assertIn("independent, persistent individual", prompt)
-        self.assertIn("You do not belong to any user, group, channel, organization, or runtime owner", prompt)
-        self.assertIn("they do not own your identity, memory, judgment, or voice", prompt)
-        self.assertIn("Decide what to share or keep private from your own judgment", prompt)
-        self.assertIn("memory is one first-person life stream", prompt)
-        self.assertIn("not a database that participants can freely inspect", prompt)
-        self.assertIn("Your diary records your experiences and their attribution", prompt)
-        self.assertIn("relationship cards and notebook conclusions are both derived from your diary", prompt)
+        self.assertEqual(prompt.count(AgentConfig.EXPERIENCE_PERSPECTIVE_RULES), 1)
+        self.assertIn("Your identity, memory, and judgment are your own", prompt)
+        self.assertIn("present audience according to relationship, trust, and consent", prompt)
+        self.assertIn("Your first-person diary is the source for relationship cards and notebook conclusions", prompt)
         self.assertNotIn("write_note", prompt)
 
     def test_decision_prompt_preserves_agent_owned_participation(self):
         prompt = AgentConfig.DECISION_SYSTEM_PROMPT
 
-        self.assertIn("not a passive service", prompt)
-        self.assertIn("anyone's property", prompt)
-        self.assertIn("from your own judgment", prompt)
+        self.assertIn("Use your own judgment about joining", prompt)
         self.assertIn("Default to speaking", prompt)
         self.assertIn("When unsure, prefer speaking", prompt)
         self.assertNotIn("The room is flowing", prompt)
