@@ -60,6 +60,38 @@ def encode(value) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False)
 
 
+def delivery_target(delivery: dict) -> dict:
+    raw_target = delivery.get("target")
+    target = dict(raw_target) if isinstance(raw_target, dict) else {}
+    for key in ("channel", "user_id"):
+        if delivery.get(key):
+            target.setdefault(key, str(delivery[key]))
+    return target
+
+
+def scheduled_task_signature(payload: dict) -> tuple:
+    body = payload["task"]
+    delivery = payload["delivery"]
+    execution = payload.get("execution") or {}
+    tz = payload.get("timezone") or system_timezone()
+    rules = normalize_recurrence_rules(payload.get("recurrence"))
+    if not rules:
+        schedule = ("once", aware(payload["run_at"], tz))
+    elif rules[0]["kind"] == "interval":
+        rule = rules[0]
+        schedule = (
+            "interval", tz, aware(payload["run_at"], tz),
+            rule["every_seconds"], aware(rule["end_at"], tz),
+        )
+    else:
+        schedule = ("calendar", tz, encode(rules))
+    return (
+        body["type"], body["content"].strip(), delivery["channel"], delivery.get("user_id", ""),
+        encode(delivery_target(delivery)), schedule,
+        execution.get("max_lateness_seconds", 86400), execution.get("block_on_uncertain", False),
+    )
+
+
 def next_due(payload: dict, due: datetime) -> datetime | None:
     """Calendar recurrences use frozen wall time; intervals use elapsed time."""
     rules = normalize_recurrence_rules(payload.get("recurrence"))
@@ -163,12 +195,36 @@ class TaskStore:
             connection.close()
             temporary.unlink(missing_ok=True)
 
-    def insert_task(self, payload):
+    def find_duplicate(self, connection, payload):
+        signature = scheduled_task_signature(payload)
+        rows = connection.execute(
+            "SELECT * FROM tasks WHERE status IN ('active','paused') ORDER BY status, next_due, id"
+        )
+        for row in rows:
+            existing = json.loads(row["payload"])
+            # Compare the remaining interval ticks after the worker advances next_due.
+            if row["next_due"]:
+                existing["run_at"] = row["next_due"]
+            try:
+                existing_signature = scheduled_task_signature(existing)
+            except ValueError:
+                continue
+            if existing_signature == signature:
+                return self.task_view(connection, row)
+        return None
+
+    def insert_task(self, payload, *, deduplicate=False):
         payload = {key: value for key, value in payload.items() if key in TASK_FIELDS}
         due = aware(payload["run_at"], payload["timezone"])
         with self.transaction() as c:
+            if deduplicate:
+                existing = self.find_duplicate(c, payload)
+                if existing is not None:
+                    return existing
             c.execute("INSERT INTO tasks(id,payload,next_due,status) VALUES(?,?,?,?)",
                       (payload["id"], encode(payload), stamp(due), payload.get("status", "active")))
+            row = c.execute("SELECT * FROM tasks WHERE id=?", (payload["id"],)).fetchone()
+            return self.task_view(c, row)
 
     def tasks(self, include_completed=False):
         with self.connect() as c:

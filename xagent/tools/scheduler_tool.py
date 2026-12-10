@@ -9,7 +9,6 @@ from xagent.core.runtime import (
     delete_scheduled_task,
     duplicate_archived_task,
     enqueue_scheduled_task,
-    find_duplicate_scheduled_task,
     get_scheduled_task,
     list_archived_task_records,
     list_task_records,
@@ -185,27 +184,22 @@ def create_schedule_task_tool(*, tasks_dir: str):
                             "Create this reminder from Web Chat, Weixin, Voice, or CLI chat "
                             "so it has a place to deliver when due."
                         )
-                    existing = find_duplicate_scheduled_task(
-                        task_root, task_type=task_type, content=content, run_at=scheduled_at,
-                        recurrence=rules or None, channel=context.channel, user_id=context.user_id,
-                        timezone_name=timezone,
-                    )
-                    if existing is not None:
-                        return {
-                            "ok": True, "action": "create", "deduplicated": True,
-                            "task": existing.to_task_view(), "tasks_dir": str(task_root),
-                            "note": (
-                                "An identical task is already scheduled; nothing new was created. "
-                                f"Existing task_id={existing.task_id} status={existing.status}. "
-                                "Use action=update to change it, or action=delete before creating a different one."
-                            ),
-                        }
                     task = enqueue_scheduled_task(
                         tasks_dir=task_root, title=title or "Reminder", content=content, task_type=task_type,
                         run_at=scheduled_at, recurrence=rules or None, timezone_name=timezone, execution=execution,
                         channel=context.channel, target=dict(context.target), user_id=context.user_id,
-                        source=context.metadata,
+                        source=context.metadata, deduplicate=True,
                     )
+                    if task.deduplicated:
+                        return {
+                            "ok": True, "action": "create", "deduplicated": True,
+                            "task": task.to_task_view(), "tasks_dir": str(task_root),
+                            "note": (
+                                "An identical task is already scheduled; nothing new was created. "
+                                f"Existing task_id={task.task_id} status={task.status}. "
+                                "Use action=update to change it, or action=delete before creating a different one."
+                            ),
+                        }
             else:
                 raise ValueError("action must be one of: create, list, duplicate, update, pause, resume, delete")
         except Exception as exc:

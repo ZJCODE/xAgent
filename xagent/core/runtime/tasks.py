@@ -9,7 +9,7 @@ import re
 import uuid
 from zoneinfo import ZoneInfo
 from datetime import timezone
-from .task_store import TaskStore, aware, encode, stamp, system_timezone, validate_timezone
+from .task_store import TaskStore, aware, delivery_target, stamp, system_timezone, validate_timezone
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -61,6 +61,7 @@ class ScheduledTaskRecord:
     state: str = TASK_STATE_PENDING
     payload: dict[str, Any] = field(default_factory=dict)
     reason: str = ""
+    deduplicated: bool = field(default=False, compare=False)
 
     @property
     def name(self) -> str:
@@ -110,16 +111,7 @@ class ScheduledTaskRecord:
 
     @property
     def target(self) -> dict[str, Any]:
-        delivery = self.delivery
-        target = delivery.get("target")
-        result = dict(target) if isinstance(target, dict) else {}
-        channel = str(delivery.get("channel") or "")
-        user_id = str(delivery.get("user_id") or "")
-        if channel:
-            result.setdefault("channel", channel)
-        if user_id:
-            result.setdefault("user_id", user_id)
-        return result
+        return delivery_target(self.delivery)
 
     @property
     def delivery_user_id(self) -> str:
@@ -301,6 +293,7 @@ def enqueue_scheduled_task(
     source: Optional[dict[str, Any]] = None,
     execution: Optional[dict[str, Any]] = None,
     timezone_name: str | None = None,
+    deduplicate: bool = False,
 ) -> ScheduledTaskRecord:
     """Persist a scheduled task before acknowledging its creation."""
     normalized_type = str(task_type or "").strip().lower()
@@ -345,8 +338,8 @@ def enqueue_scheduled_task(
     if normalized_recurrence:
         payload["recurrence"] = normalized_recurrence
     _validate_execution(payload["execution"])
-    TaskStore(root).insert_task(payload)
-    return get_scheduled_task(root, task_id)
+    stored = TaskStore(root).insert_task(payload, deduplicate=deduplicate)
+    return _record(root, stored, deduplicated=stored["id"] != task_id)
 
 
 def _validate_execution(execution: dict) -> None:
@@ -360,13 +353,14 @@ def _validate_execution(execution: dict) -> None:
         raise ValueError("block_on_uncertain must be a boolean")
 
 
-def _record(tasks_dir, payload):
+def _record(tasks_dir, payload, *, deduplicated=False):
     tz = payload.get("timezone") or system_timezone()
     when = aware(payload.get("next_due") or payload["run_at"], tz).astimezone(ZoneInfo(tz)).replace(tzinfo=None)
     status = payload.get("status", "active")
     state = "running" if payload.get("running") else "completed" if status == "completed" else "failed" if status in {"failed", "needs_review"} else "pending"
     path = Path(tasks_dir) / "tasks.sqlite3"
-    return ScheduledTaskRecord(path=path, run_at=when, kind="task", state=state, payload=payload)
+    return ScheduledTaskRecord(path=path, run_at=when, kind="task", state=state, payload=payload,
+                               deduplicated=deduplicated)
 
 
 def list_active_task_records(tasks_dir):
@@ -392,52 +386,33 @@ def count_archived_task_records(tasks_dir):
         return connection.execute("SELECT COUNT(*) FROM tasks WHERE status='completed'").fetchone()[0]
 
 
-def scheduled_task_signature(payload: dict) -> tuple:
-    """Identity of a task that would deliver the same text at the same moments."""
-    body = payload.get("task") if isinstance(payload.get("task"), dict) else {}
-    delivery = payload.get("delivery") if isinstance(payload.get("delivery"), dict) else {}
-    rules = normalize_recurrence_rules(payload.get("recurrence"))
-    if rules:
-        schedule = ("recurring", encode(rules))
-    else:
-        tz = payload.get("timezone") or system_timezone()
-        schedule = ("once", aware(payload.get("run_at"), tz).isoformat())
-    return (
-        str(body.get("type") or "").strip().lower(),
-        " ".join(str(body.get("content") or "").split()),
-        str(delivery.get("channel") or "").strip(),
-        str(delivery.get("user_id") or "").strip(),
-        schedule,
-    )
-
-
 def find_duplicate_scheduled_task(
     tasks_dir: Path | str,
     *,
     task_type: str,
     content: str,
-    run_at: datetime,
+    run_at: datetime | str,
     recurrence: Any = None,
     channel: str = "",
     user_id: str = "",
+    target: dict | None = None,
+    execution: dict | None = None,
     timezone_name: str | None = None,
 ) -> Optional[ScheduledTaskRecord]:
     """Return a still-scheduled task that would fire identically, if one exists."""
+    _validate_execution(execution or {})
     candidate = {
         "timezone": validate_timezone(timezone_name or system_timezone()),
         "task": {"type": str(task_type or "").strip().lower(), "content": str(content or "")},
-        "delivery": {"channel": str(channel or "").strip(), "user_id": str(user_id or "").strip()},
-        "recurrence": normalize_recurrence_rules(recurrence) if recurrence else None,
+        "delivery": {"channel": str(channel or "").strip(), "user_id": user_id, "target": target},
+        "execution": execution,
+        "recurrence": recurrence,
         "run_at": run_at,
     }
-    signature = scheduled_task_signature(candidate)
-    for record in list_active_task_records(tasks_dir):
-        try:
-            if scheduled_task_signature(record.payload) == signature:
-                return record
-        except ValueError:
-            continue
-    return None
+    store = TaskStore(tasks_dir)
+    with store.connect() as connection:
+        existing = store.find_duplicate(connection, candidate)
+    return _record(tasks_dir, existing) if existing is not None else None
 
 
 def get_scheduled_task(tasks_dir, task_id):
