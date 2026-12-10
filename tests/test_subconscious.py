@@ -32,15 +32,15 @@ from xagent.schemas import Message, MessageType, RoleType
 
 
 def _quiet_decision() -> dict:
-    return {"action": "quiet", "recipient": None, "text": None, "source_id": None}
+    return {"action": "quiet", "recipient": None, "text": None, "source_id": None, "hold_id": None}
 
 
-def _speak_decision(recipient: str, text: str, source_id: int | None = None) -> dict:
-    return {"action": "speak", "recipient": recipient, "text": text, "source_id": source_id}
+def _speak_decision(recipient: str, text: str, source_id: int | None = None, *, hold_id: int | None = None) -> dict:
+    return {"action": "speak", "recipient": recipient, "text": text, "source_id": source_id, "hold_id": hold_id}
 
 
 def _hold_decision(text: str, recipient: str | None = None, source_id: int | None = None) -> dict:
-    return {"action": "hold", "recipient": recipient, "text": text, "source_id": source_id}
+    return {"action": "hold", "recipient": recipient, "text": text, "source_id": source_id, "hold_id": None}
 
 
 class ContactManagementTests(unittest.TestCase):
@@ -604,6 +604,8 @@ class FixedIntervalAndLedgerTests(unittest.IsolatedAsyncioTestCase):
             '{"action": "quiet", "recipient": null, "text": null, "source_id": 3}',
             '{"action": "speak", "recipient": "api:Alice", "text": "Hi", "source_id": 0}',
             '{"action": "quiet", "extra": 1}',
+            '{"action": "quiet", "hold_id": 1}',
+            '{"action": "speak", "recipient": "api:Alice", "text": "Hi", "hold_id": true}',
         )
         for text in invalid_payloads:
             with self.subTest(text=text), self.assertRaises(ValueError):
@@ -633,7 +635,7 @@ class FixedIntervalAndLedgerTests(unittest.IsolatedAsyncioTestCase):
         source_id = stored[0].metadata[AgentConfig.MESSAGE_STORAGE_CURSOR_KEY]
         reason = "Wait until Alice's meeting ends to send the scan result."
         speak = _speak_decision("api:Alice", "Your scan is complete.", source_id)
-        decisions = iter([_hold_decision(reason, "api:Alice", source_id), speak, speak])
+        decisions = iter([_hold_decision(reason, "api:Alice", source_id), speak, speak.copy()])
 
         class Client:
             async def model_turn_events(self, **kwargs):
@@ -649,6 +651,7 @@ class FixedIntervalAndLedgerTests(unittest.IsolatedAsyncioTestCase):
         held, = json.loads(self.loop.ledger_file.read_text(encoding="utf-8"))["held"]
         self.assertEqual((held["recipient"], held["reason"], held["status"]), ("api:Alice", reason, "open"))
         self.assertIsNone(held["source_id"])
+        speak["hold_id"] = held["hold_id"]
         with sqlite3.connect(agent.message_storage.path) as conn:
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM proactive_receipts").fetchone()[0], 0)
 
@@ -660,12 +663,89 @@ class FixedIntervalAndLedgerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ledger["held"][0]["status"], "followed_up")
         self.assertEqual([item["source_id"] for item in ledger["spoken"]], [source_id])
 
+    async def test_two_holds_for_one_recipient_close_independently_across_restart(self):
+        workspace = Path(self.tmp.name)
+        agent = Agent(client=object(), workspace=workspace)
+        decisions = [
+            _hold_decision("Ask about Friday's trip.", "api:Alice"),
+            _hold_decision("Send the scan after the meeting.", "api:Alice"),
+            _speak_decision("api:Alice", "Here's the book you asked about."),
+        ]
+        prompts = []
+
+        class Client:
+            async def model_turn_events(self, **kwargs):
+                prompts.append(kwargs)
+                yield ModelStreamEvent(type="text", delta=json.dumps(decisions.pop(0)))
+
+        agent.model_client = Client()
+
+        async def sink(delivery):
+            await persist_subconscious_delivery(agent, delivery, channel="api", recipient_id=delivery.recipient.user_id)
+            await self.sink(delivery)
+
+        def restart():
+            self.loop = SubconsciousLoop(agent, workspace=workspace, interval_seconds=60,
+                                         delivery_sink=sink, deliverable_channels={"api"})
+
+        restart()
+        self.loop.record_interaction("api", "Bob", {"user_id": "Bob"})
+        for _ in range(3):
+            await self.due()
+        held = load_ledger(self.loop.ledger_file)["held"]
+        self.assertEqual([item["status"] for item in held], ["open", "open"])
+        trip, scan = [item["hold_id"] for item in held]
+        self.assertNotEqual(trip, scan)
+        await agent.message_storage.add_messages(Message(role=RoleType.USER, sender_id="Alice",
+                                                        channel="api", content="Thanks for the book."))
+        decisions.extend([
+            _speak_decision("api:Bob", "Wrong recipient.", hold_id=scan),
+            _speak_decision("api:Alice", "Your scan is ready.", hold_id=scan),
+            _quiet_decision(),
+            _speak_decision("api:Alice", "How was the trip?", hold_id=trip),
+        ])
+        await self.due()
+        self.sink.assert_awaited_once()
+        before_delivery = self.loop.ledger_file.read_bytes()
+        await self.due()
+        self.assertEqual(self.sink.await_count, 2)
+        ledger = load_ledger(self.loop.ledger_file)
+        self.assertEqual([item["status"] for item in ledger["held"]], ["open", "followed_up"])
+        self.assertEqual(ledger["spoken"][-1]["hold_id"], scan)
+
+        # Crash after the channel persisted the delivery but before the ledger commit.
+        self.loop.ledger_file.write_bytes(before_delivery)
+        restart()
+        await self.due()
+        ledger = load_ledger(self.loop.ledger_file)
+        self.assertEqual([item["status"] for item in ledger["held"]], ["open", "followed_up"])
+        prompt = next(m["content"] for m in prompts[-1]["messages"] if m.get("name") == "subconscious_ledger")
+        self.assertIn(f"hold_id={trip}", prompt)
+        allowed = prompts[-1]["response_format"]["json_schema"]["schema"]["properties"]["hold_id"]["enum"]
+        self.assertEqual(allowed, [None, trip])
+        await self.due()
+        self.assertEqual(self.sink.await_count, 3)
+        self.assertEqual([item["status"] for item in load_ledger(self.loop.ledger_file)["held"]],
+                         ["followed_up", "followed_up"])
+
+    async def test_failed_followup_leaves_the_hold_open(self):
+        generate = self.loop._generate_subconscious_thought
+        generate.return_value = _hold_decision("Send the scan after the meeting.", "api:Alice")
+        await self.due()
+        held, = load_ledger(self.loop.ledger_file)["held"]
+        generate.return_value = _speak_decision("api:Alice", "The scan is ready.", hold_id=held["hold_id"])
+        self.sink.side_effect = ValueError("channel rejected delivery")
+        await self.due()
+        ledger = load_ledger(self.loop.ledger_file)
+        self.assertEqual(ledger["spoken"][-1]["delivery"], "failed")
+        self.assertEqual(ledger["held"], [held])
+
     def test_legacy_held_source_id_is_cleared_on_load(self):
         held = {"recipient": "api:Alice", "reason": "In a meeting", "status": "open", "source_id": 5}
         spoken = {"recipient": "api:Bob", "source_id": 5}
         self.loop.ledger_file.write_text(json.dumps({"held": [held], "spoken": [spoken]}), encoding="utf-8")
         ledger = load_ledger(self.loop.ledger_file)
-        self.assertEqual(ledger["held"], [{**held, "source_id": None}])
+        self.assertEqual(ledger["held"], [{**held, "source_id": None, "hold_id": 1}])
         self.assertEqual(ledger["spoken"], [spoken])
 
     async def test_result_receipt_survives_restart_and_spontaneous_speak_keeps_receipts_clean(self):
@@ -890,6 +970,7 @@ class FixedIntervalAndLedgerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ledger_before_speak["consecutive_silent_cycles"], 207)
 
         # The open hold is still available after a long quiet period.
+        plan[0]["hold_id"] = ledger_before_speak["held"][0]["hold_id"]
         loop._next_think_at = 0
         await loop.maybe_think()
         pre_speak_ledger_prompt = next(
@@ -897,7 +978,7 @@ class FixedIntervalAndLedgerTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertNotIn("consecutive silent cycles", pre_speak_ledger_prompt)
         self.assertNotIn("Cycle ledger", pre_speak_ledger_prompt)
-        self.assertIn("still_silent (", pre_speak_ledger_prompt)
+        self.assertIn("awaiting follow-up (", pre_speak_ledger_prompt)
 
         ledger_after_speak = load_ledger(loop.ledger_file)
         self.assertEqual(ledger_after_speak["consecutive_silent_cycles"], 0)

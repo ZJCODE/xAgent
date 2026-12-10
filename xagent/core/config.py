@@ -332,11 +332,12 @@ class AgentConfig:
         'Use `speak` when you have something for a specific, reachable person: a result they are waiting for, '
         'a held message now due, or something personal you want to share. Use their listed identifier and language. '
         'Send a result only if the recipient is absent from its `notified` list, with its integer `source_id`. '
-        'Other messages use null.\n'
+        'Other messages use null. When following up a held message, copy its open `hold_id` from the ledger. '
+        'All other decisions use a null `hold_id`.\n'
         'Use `hold` for a new message you actually want to send but have reason to defer. '
         'Record what and why once, with the listed recipient or null and a null `source_id`. '
         'Honor contact preferences and their time limits.\n'
-        'Return JSON only: `{{"action": "speak" | "hold" | "quiet", "recipient": "<exact identifier>" | null, "text": "..." | null, "source_id": <int|null>}}`.\n'
+        'Return JSON only: `{{"action": "speak" | "hold" | "quiet", "recipient": "<exact identifier>" | null, "text": "..." | null, "source_id": <int|null>, "hold_id": <int|null>}}`.\n'
         '</current_task>'
     )
 

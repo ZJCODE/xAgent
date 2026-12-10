@@ -21,13 +21,16 @@
   "action": "speak",
   "recipient": "api:Alice",
   "text": "一条站得住的主动消息",
-  "source_id": null
+  "source_id": null,
+  "hold_id": null
 }
 ```
 
+每条暂缓事项有一个跨重启稳定的 `hold_id`。补发时在 `speak` 中填入账本列出的对应编号，其他动作和普通主动消息均填 `null`。旧账本中的事项在读取时获得编号。
+
 三种动作语义严格互斥：
 
-- `speak`：交付对方正在等待的结果（提供整数 `source_id`，且未出现在 `notified` 中），兑现账本里等待原因已解除的 `hold`，或因时间推移、记忆浮现与真实关心自然开口（`source_id` 为 `null`）。`recipient` 必须在可达列表中。
+- `speak`：交付对方正在等待的结果（提供整数 `source_id`，且未出现在 `notified` 中），兑现账本里等待原因已解除的 `hold`，或因时间推移、记忆浮现与真实关心自然开口（`source_id` 为 `null`）。`recipient` 必须在可达列表中；补发有指定收件人的事项还须匹配该收件人。补发结果时同时填写结果编号与事项编号。
 - `hold`：仅当确实形成了面向具体对象的表达念头，但因明确免打扰时段、时间不合宜或对方暂时离线而主动按住时使用。`text` 用一句话记下本来想说什么及按住原因，只写入潜意识账本，不写入消息库或日记。`source_id` 固定为 `null`；模型误填的结果编号会被清空，后续补发结果时可在 `speak` 中使用该编号。已处于 `open` 状态的同一念头不重复追加。
 - `quiet`：默认动作。当前没有需要主动开口的内容，也没有新的待按住念头；`recipient`、`text`、`source_id` 均为 `null`，不编造沉默解释。当本轮无任何可达联系人时，Schema 将 `action` 收敛为 `["hold", "quiet"]`。
 
@@ -40,7 +43,7 @@
 1. **跨重启连续状态**：保存 `last_seen_cursor`、`last_reflection_at`、`drift_offset` 与 `consecutive_silent_cycles`（距上次成功主动开口已连续静默多少轮），同时结合最新外部互动时间展示真实静默跨度，消除「每轮只记得 30 分钟前」的单轮失忆。
 2. **周期运行汇总**：保留最近 200 轮结果摘要，用于运行诊断。唤醒次数、开口次数和连续静默轮数不进入模型上下文。
 3. **开口回响对账（`spoken`）**：保留最近 10 次主动开口记录。每次唤醒前利用 `MessageStorage.get_messages_in_cursor_range` 扫描后续真实用户消息（排除定时任务自动化输入）：若对方已回复，回填 `replied`、回复延迟与首条回复摘要；若未回复，显示已等待时长 `no_reply_yet`；若通道不可达或发送失败，记录 `not_delivered` 且当轮不推进 `last_seen_cursor`。
-4. **按住事后复盘（`held`）**：保留最近 10 条按住记录。每次唤醒前对照后续消息进展更新 `aftermath`：对方先开口记为 `person_spoke_first`（附延迟与内容摘要），后续自己已补发记为 `followed_up`，双方仍无交流则显示 `still_silent` 及已静默时长，供模型事后判断当时按住是对是错、此刻是否应当补发。
+4. **按住事后复盘（`held`）**：保留最近 10 条按住记录。每次唤醒前对照后续消息进展更新 `aftermath`：对方先开口记为 `person_spoke_first`（附延迟与内容摘要），事项继续保持 `open`。成功补发时仅将匹配编号的事项标为 `followed_up`。若投递已持久化而账本尚未写入，重启后可通过消息里的事项编号和收件人恢复完成状态。缺少编号的历史消息不会关闭事项。
 
 `proactive_receipts` 表仅在 `source_id` 非空时记录结果通知幂等回执；自由主动交流（`source_id` 为 `null`）不写入无引用的回执记录。
 

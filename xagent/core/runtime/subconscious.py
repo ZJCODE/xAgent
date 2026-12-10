@@ -37,7 +37,7 @@ LEDGER_MAX_SPOKEN = 10
 LEDGER_MAX_HELD = 10
 LEDGER_PROMPT_ITEMS = 6
 _VALID_ACTIONS = frozenset({"speak", "hold", "quiet"})
-_VALID_DECISION_KEYS = frozenset({"action", "recipient", "text", "source_id"})
+_VALID_DECISION_KEYS = frozenset({"action", "recipient", "text", "source_id", "hold_id"})
 
 
 @dataclass(frozen=True)
@@ -58,6 +58,7 @@ class SubconsciousDelivery:
     content: str
     recipient: ContactEntry
     created_at: datetime
+    hold_id: int | None = None
 
 
 def load_contacts(contacts_file: Path) -> List[ContactEntry]:
@@ -220,6 +221,22 @@ def _compact_excerpt(text: Any, limit: int = 80) -> str:
     return collapsed[: max(1, limit - 1)].rstrip() + "…"
 
 
+def _next_hold_id(held: list[dict]) -> int:
+    ids = (item.get("hold_id") for item in held)
+    return 1 + max((value for value in ids if type(value) is int and value > 0), default=0)
+
+
+def _visible_open_holds(held: list[dict]) -> list[dict]:
+    return [item for item in held if item.get("status") == "open"][-LEDGER_PROMPT_ITEMS:]
+
+
+def _open_hold(held: list[dict], hold_id: int, recipient: str) -> dict | None:
+    for item in held:
+        if item["hold_id"] == hold_id and item.get("status") == "open" and item.get("recipient") in (None, recipient):
+            return item
+    return None
+
+
 def load_ledger(ledger_file: Path) -> Dict[str, Any]:
     """Load the bounded subconscious ledger from disk, falling back cleanly."""
     base = _default_ledger()
@@ -243,7 +260,15 @@ def load_ledger(ledger_file: Path) -> Dict[str, Any]:
         base["spoken"] = [item for item in raw["spoken"] if isinstance(item, dict)][-LEDGER_MAX_SPOKEN:]
     if isinstance(raw.get("held"), list):
         base["held"] = [item for item in raw["held"] if isinstance(item, dict)][-LEDGER_MAX_HELD:]
+        next_id = _next_hold_id(base["held"])
+        seen_ids = set()
         for item in base["held"]:
+            # Assign stable local IDs to legacy entries in ledger order.
+            hold_id = item.get("hold_id")
+            if type(hold_id) is not int or hold_id <= 0 or hold_id in seen_ids:
+                item["hold_id"] = next_id
+                next_id += 1
+            seen_ids.add(item["hold_id"])
             item["source_id"] = None  # Older ledgers could retain a model-supplied result ID.
     return base
 
@@ -282,6 +307,7 @@ async def persist_subconscious_delivery(
         metadata={
             "subconscious": {
                 "source": "subconscious",
+                "hold_id": delivery.hold_id,
                 "created_at": delivery.created_at.isoformat(sep=" "),
                 "recipient": {
                     "channel": delivery.recipient.channel,
@@ -418,6 +444,11 @@ class SubconsciousLoop:
 
             if action == "speak":
                 target_key = decision["recipient"]
+                hold_id = decision.get("hold_id")
+                if hold_id is not None:
+                    visible = _visible_open_holds(self._ledger["held"])
+                    if _open_hold(visible, hold_id, target_key) is None:
+                        raise SubconsciousOutputError("Follow-up must reference an open hold for the intended recipient")
                 recipient = next(
                     (c for c in contacts if self._contact_key(c.channel, c.user_id) == target_key),
                     None,
@@ -437,6 +468,7 @@ class SubconsciousLoop:
                                 content=decision["text"],
                                 recipient=recipient,
                                 created_at=cycle_now,
+                                hold_id=hold_id,
                             ),
                             version,
                             decision.get("source_id"),
@@ -523,7 +555,8 @@ class SubconsciousLoop:
         from ..outbound import accepts_kwarg
 
         if accepts_kwarg(model_client.model_turn_events, "response_format"):
-            turn_kwargs["response_format"] = self._build_response_format(contacts)
+            hold_ids = [item["hold_id"] for item in _visible_open_holds(self._ledger["held"])]
+            turn_kwargs["response_format"] = self._build_response_format(contacts, hold_ids)
         if accepts_kwarg(model_client.model_turn_events, "allow_format_fallback"):
             turn_kwargs["allow_format_fallback"] = True
         async for model_event in model_client.model_turn_events(**turn_kwargs):
@@ -784,15 +817,15 @@ class SubconsciousLoop:
                             else self._pending_cycle_cursor
                         )
                         echo = "pending"
-                        for item in held:
-                            if item.get("status") == "open" and item.get("recipient") == target_key:
-                                item["status"] = "followed_up"
-                                held_dt = _parse_iso_dt(item.get("ts"))
-                                item["aftermath_delay_seconds"] = (
-                                    max(0, int(round((now - held_dt).total_seconds())))
-                                    if held_dt is not None else 0
-                                )
-                                item["aftermath_detail"] = excerpt
+                        hold_id = decision.get("hold_id")
+                        item = _open_hold(held, hold_id, target_key) if hold_id is not None else None
+                        if item is not None:
+                            item["status"] = "followed_up"
+                            held_dt = _parse_iso_dt(item.get("ts"))
+                            item["aftermath_delay_seconds"] = (
+                                max(0, int(round((now - held_dt).total_seconds()))) if held_dt else 0
+                            )
+                            item["aftermath_detail"] = excerpt
                         outcome = "spoken"
                         if type(resolved_cursor) is int and resolved_cursor > seen_cursor:
                             seen_cursor = resolved_cursor
@@ -803,7 +836,8 @@ class SubconsciousLoop:
                     if delivery_status != "already_attempted":
                         spoken.append({
                             "ts": now_iso, "recipient": target_key, "excerpt": excerpt,
-                            "source_id": decision.get("source_id"), "cursor": resolved_cursor,
+                            "source_id": decision.get("source_id"), "hold_id": decision.get("hold_id"),
+                            "cursor": resolved_cursor,
                             "delivery": delivery_status, "echo": echo,
                         })
                 elif action == "hold":
@@ -818,6 +852,7 @@ class SubconsciousLoop:
                     )
                     if not duplicate_open and reason:
                         held.append({
+                            "hold_id": _next_hold_id(held),
                             "ts": now_iso,
                             "at_cursor": max(seen_cursor, self._pending_cycle_cursor),
                             "recipient": target_key,
@@ -946,37 +981,18 @@ class SubconsciousLoop:
                     if isinstance(msg_ts, (int, float)) and held_dt is not None
                     else 0
                 )
-                user_key = self._user_message_contact_key(msg)
-                if target_key and user_key == target_key:
-                    status = "person_spoke_first"
-                elif target_key and self._assistant_message_contact_key(msg) == target_key:
-                    status = "followed_up"
-                elif not target_key and user_key:
-                    status = "external_activity_resumed"
+                if self._is_hold_delivery(msg, item):
+                    item["status"] = "followed_up"
                 else:
-                    continue
-                item["status"] = status
+                    user_key = self._user_message_contact_key(msg)
+                    if item.get("contact_activity") or not user_key or (target_key and user_key != target_key):
+                        continue
+                    item["contact_activity"] = "person_spoke_first" if target_key else "external_activity_resumed"
                 item["aftermath_delay_seconds"] = delay
                 item["aftermath_detail"] = _compact_excerpt(getattr(msg, "content", ""), 80)
                 changed = True
-                break
-
-            if item.get("status") == "open" and target_key and held_dt is not None:
-                later_spoken = next(
-                    (
-                        s for s in spoken
-                        if s.get("delivery") == "sent"
-                        and s.get("recipient") == target_key
-                        and (_parse_iso_dt(s.get("ts")) or held_dt) > held_dt
-                    ),
-                    None,
-                )
-                if later_spoken is not None:
-                    spoken_dt = _parse_iso_dt(later_spoken.get("ts")) or now
-                    item["status"] = "followed_up"
-                    item["aftermath_delay_seconds"] = max(0, int(round((spoken_dt - held_dt).total_seconds())))
-                    item["aftermath_detail"] = _compact_excerpt(later_spoken.get("excerpt", ""), 80)
-                    changed = True
+                if item["status"] == "followed_up":
+                    break
 
         if changed:
             def _save_reconciled() -> None:
@@ -986,6 +1002,22 @@ class SubconsciousLoop:
             await asyncio.to_thread(_save_reconciled)
 
         return ledger
+
+    @classmethod
+    def _is_hold_delivery(cls, msg: Any, item: dict) -> bool:
+        role = getattr(msg, "role", None)
+        if getattr(role, "value", role) != "assistant":
+            return False
+        delivery = (getattr(msg, "metadata", None) or {}).get("subconscious")
+        if not isinstance(delivery, dict) or delivery.get("source") != "subconscious":
+            return False
+        if type(delivery.get("hold_id")) is not int or delivery["hold_id"] != item["hold_id"]:
+            return False
+        recipient = delivery.get("recipient")
+        if not isinstance(recipient, dict) or not recipient.get("channel") or not recipient.get("user_id"):
+            return False
+        target = cls._contact_key(recipient["channel"], recipient["user_id"])
+        return item.get("recipient") in (None, target)
 
     @staticmethod
     def _is_after_point(msg: Any, *, cursor: Optional[int], dt: Optional[datetime]) -> bool:
@@ -1023,23 +1055,6 @@ class SubconsciousLoop:
             return ""
         return cls._contact_key(channel, sender)
 
-    @classmethod
-    def _assistant_message_contact_key(cls, msg: Any) -> str:
-        role_value = getattr(getattr(msg, "role", None), "value", getattr(msg, "role", None))
-        if role_value != "assistant":
-            return ""
-        metadata = getattr(msg, "metadata", None) or {}
-        sub = metadata.get("subconscious")
-        if isinstance(sub, dict):
-            rec = sub.get("recipient")
-            if isinstance(rec, dict) and rec.get("channel") and rec.get("user_id"):
-                return cls._contact_key(str(rec["channel"]), str(rec["user_id"]))
-        channel = str(getattr(msg, "channel", None) or "").strip().lower()
-        recipient_id = str(getattr(msg, "recipient_id", None) or "").strip()
-        if not channel or not recipient_id:
-            return ""
-        return cls._contact_key(channel, recipient_id)
-
     def _format_ledger_context(self, ledger: Dict[str, Any], *, now: datetime) -> str:
         spoken = ledger.get("spoken") or []
         held = ledger.get("held") or []
@@ -1052,7 +1067,7 @@ class SubconsciousLoop:
                 lines.append(self._format_spoken_ledger_line(item, now=now))
         if held:
             lines.append("Held messages:")
-            open_items = [item for item in held if item.get("status") == "open"][-LEDGER_PROMPT_ITEMS:]
+            open_items = _visible_open_holds(held)
             closed_items = [item for item in held if item.get("status") != "open"]
             remaining = LEDGER_PROMPT_ITEMS - len(open_items)
             selected_held = open_items + (closed_items[-remaining:] if remaining else [])
@@ -1090,9 +1105,12 @@ class SubconsciousLoop:
         recipient = item.get("recipient") or "general"
         reason = item.get("reason") or ""
         status = item.get("status") or "open"
+        label = f"hold_id={item['hold_id']} · " if status == "open" else ""
+        if status == "open":
+            status = item.get("contact_activity") or status
         if status == "open":
             wait_str = cls._format_elapsed((now - held_dt).total_seconds()) if held_dt else "unknown"
-            aftermath = f"still_silent ({wait_str} elapsed, 0 exchanges since)"
+            aftermath = f"awaiting follow-up ({wait_str} elapsed)"
         elif status == "person_spoke_first":
             delay_str = cls._format_elapsed(float(item.get("aftermath_delay_seconds") or 0))
             detail = item.get("aftermath_detail") or ""
@@ -1110,7 +1128,7 @@ class SubconsciousLoop:
                 f'{status} after {delay_str} ("{detail}")'
                 if detail else f"{status} after {delay_str}"
             )
-        return f'- [{ts_label} -> {recipient}] "{reason}" -> aftermath: {aftermath}'
+        return f'- [{label}{ts_label} -> {recipient}] "{reason}" -> aftermath: {aftermath}'
 
     def _format_recipient_entry(
         self,
@@ -1289,7 +1307,7 @@ class SubconsciousLoop:
         return raw_memory
 
     @classmethod
-    def _build_response_format(cls, contacts: List[ContactEntry]) -> Dict[str, Any]:
+    def _build_response_format(cls, contacts: List[ContactEntry], hold_ids: Iterable[int] = ()) -> Dict[str, Any]:
         valid_recipients = [cls._contact_key(c.channel, c.user_id) for c in contacts]
         action_enum = ["speak", "hold", "quiet"] if valid_recipients else ["hold", "quiet"]
         recipient_schema: Dict[str, Any] = (
@@ -1314,8 +1332,9 @@ class SubconsciousLoop:
                         "recipient": recipient_schema,
                         "text": {"type": ["string", "null"]},
                         "source_id": {"type": ["integer", "null"]},
+                        "hold_id": {"type": ["integer", "null"], "enum": [None, *hold_ids]},
                     },
-                    "required": ["action", "recipient", "text", "source_id"],
+                    "required": ["action", "recipient", "text", "source_id", "hold_id"],
                     "additionalProperties": False,
                 },
             },
@@ -1370,7 +1389,10 @@ class SubconsciousLoop:
             source_id = None
         if action == "quiet" and (recipient or body or source_id is not None):
             raise SubconsciousOutputError("quiet must leave recipient, text, and source_id null")
-        return {"action": action, "recipient": recipient, "text": body, "source_id": source_id}
+        hold_id = parsed.get("hold_id")
+        if hold_id is not None and (action != "speak" or type(hold_id) is not int or hold_id <= 0):
+            raise SubconsciousOutputError("Only speak may reference a positive hold_id")
+        return {"action": action, "recipient": recipient, "text": body, "source_id": source_id, "hold_id": hold_id}
 
     async def _collect_memory_context(self) -> str:
         """Collect recent memory for subconscious context."""

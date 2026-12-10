@@ -135,7 +135,7 @@ class ModelLimitsTests(unittest.IsolatedAsyncioTestCase):
                             self.assertEqual(client.max_retries, 2)
 
     async def test_agent_roles_use_independent_budgets_on_all_apis(self):
-        thought = json.dumps({"action": "hold", "recipient": None, "text": "Wait until daytime.", "source_id": None})
+        thought = json.dumps({"action": "hold", "recipient": None, "text": "Wait until daytime.", "source_id": None, "hold_id": None})
         for api in APIS:
             for configured, expected in ((None, (8192, 4096, 2048)), (16000, (16000, 4096, 2048)), (1024, (1024, 1024, 1024))):
                 with self.subTest(api=api, configured=configured), tempfile.TemporaryDirectory() as root:
@@ -187,7 +187,7 @@ class ModelLimitsTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_deepseek_background_explicitly_disables_default_thinking(self):
         requests = []
-        thought = json.dumps({"action": "quiet", "recipient": None, "text": None, "source_id": None})
+        thought = json.dumps({"action": "quiet", "recipient": None, "text": None, "source_id": None, "hold_id": None})
 
         def handle(request):
             requests.append(json.loads(request.content))
