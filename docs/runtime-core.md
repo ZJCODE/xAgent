@@ -33,7 +33,7 @@ The channel list uses a fixed order: Chat, API, Weixin, Voice. A status badge be
 
 The launcher overview shows Runtime and Web first, followed by API, Weixin and Voice, then Model, Search, Image and Tasks. Unconfigured entries remain summarized at the bottom.
 
-Menu goal check: control one shared Agent identity, retaining user distinction and private/group coverage. The menu reuses runtime operations, preserving first-person journal perspective, unified memory and diary authority, Agent-governed sharing, source attribution and cross-channel continuity. Presentation changes only ordering and status emphasis. It creates no separate Agent or memory store.
+Menu goal check: control one shared Agent identity, retaining user distinction and private/group coverage. The menu reuses runtime operations, preserving first-person journal perspective, unified memory and diary continuity, Agent-governed sharing, source attribution and cross-channel continuity. Presentation changes only ordering and status emphasis. It creates no separate Agent or memory store.
 
 Connection operations run inside the owner. Each channel has an operation lock and connection generation; stale callbacks cannot replace current status. Disconnect stops new input/background dispatch, allows up to 10 seconds for accepted work, then allows 5 seconds for cancellation and cleanup. The shared Agent inbox, attention consumer, diary maintenance and other channels remain available. Public API disconnect closes only the public listener and its requests/subscriptions; the internal API delivery sink and local clients remain available. Cleanup failure retains resources and blocks another instance until Disconnect succeeds.
 
@@ -65,7 +65,7 @@ HTTP/WebSocket and scheduled API turns follow the active core's queue/run deadli
 
 Voice speculative generation is disabled by default. An unconfirmed STT partial must not start a durable, tool-capable Agent turn; the final attributed utterance starts the normal turn. Re-enabling speculation requires a candidate-only path with tools and durable writes deferred until transcript, speaker and participation are confirmed.
 
-Budget goal check: the independent Agent identity, multi-user distinctions, private/group attribution and Agent-governed sharing are retained. Memory remains one first-person, diary-authoritative stream; notes remain regenerable projections with provenance. Unconfirmed speech does not become formal experience, and timeout receipts preserve attribution and continuity without creating another memory store.
+Budget goal check: the independent Agent identity, multi-user distinctions, private/group attribution and Agent-governed sharing are retained. The diary keeps one first-person narrative. Relationship and notebook judgments cite their original experience records. Unconfirmed speech does not become formal experience, and timeout receipts preserve attribution and continuity without creating another memory store.
 
 Existing HTTP and WebSocket paths remain. Successful HTTP `/chat` responses and content events include `turn_id`, `event_id` and `request_id`. Cancel only your accepted turn:
 
@@ -103,7 +103,7 @@ Participation decisions contain only a strict JSON boolean `should_reply` and an
 
 First-person Markdown remains the durable long-term memory. Each maintenance window generates all fragments before preparing its commit receipt, including source cursors, dates, original checksums and replacement bytes. It atomically replaces and syncs diary files before advancing the existing cursor.
 
-Recovery completes a prepared write once, or advances the cursor if the file already contains that write. A checksum conflict stops that window for review without overwriting manual edits. Relationship cards and notes are derived views; their failure does not cause the committed diary to be appended again. Lock waits and file commits retain their locks until cancelled workers have actually stopped.
+Recovery completes a prepared write once, or advances the cursor if the file already contains that write. A checksum conflict stops that window for review without overwriting manual edits. Relationship cards and notes draw directly on the original message window, including when it produces no diary entry; their failure does not cause the committed diary to be appended again. Lock waits and file commits retain their locks until cancelled workers have actually stopped.
 
 ## Shutdown and service management
 
@@ -123,7 +123,7 @@ Idle runtime notification streams wake immediately on the stop event. Web notifi
 
 Runtime status and logs include `lifecycle_timings.startup_seconds` (core initialization after ownership acquisition, excluding Python imports) and `shutdown_seconds`. These describe the runtime lifecycle, not a guarantee for an entire command with active conversations, external devices or slow disk writes.
 
-Goal check: stable Agent identity, user distinction and private/group attribution are preserved. Journal generation remains first-person, unified and diary-authoritative; raw pending sources and recovery receipts are durable operational evidence, not separate memory silos. Sharing stays Agent-governed. Restart changes scheduling and transport cleanup, not source attribution or cross-channel continuity.
+Goal check: stable Agent identity, user distinction and private/group attribution are preserved. Journal generation remains first-person and unified. Original experience records support claim-level citations across restarts. Sharing stays Agent-governed. Restart changes scheduling and transport cleanup, not source attribution or cross-channel continuity.
 
 Settings and identity edits apply on restart. Web displays that pending state. Live mutations are routed through the owner; offline mutations acquire the same exclusive lock. Runtime status exposes connections, active turn, queue, task review count, diary backlog and recent maintenance. Logs include request, turn, task, run and attempt identifiers.
 
@@ -141,4 +141,4 @@ This is accelerated scenario validation; it does not measure actual 24-hour upti
 
 ## Goal check: on-demand channels
 
-One Agent identity and unified first-person diary remain shared across connections. User identity and private/group attribution follow the existing message paths. Connection state is operational state, not a new memory carrier; diary-backed memory stays authoritative. Sharing remains governed by the Agent, with unavailable recipients excluded from new deliveries. Source messages, tool effects and interruption receipts preserve attribution and continuity across disconnect/reconnect.
+One Agent identity and unified first-person diary remain shared across connections. User identity and private/group attribution follow the existing message paths. Connection state is operational state. Memory continues to draw on attributed experiences. Sharing remains governed by the Agent, with unavailable recipients excluded from new deliveries. Source messages, tool effects and interruption receipts preserve attribution and continuity across disconnect/reconnect.

@@ -167,7 +167,7 @@ class AgentConfig:
     MEMORY_WINDOW_OVERLAP_RATIO = 0.2
 
     # ------------------------------------------------------------------
-    # Relationship memory (per-person cards derived from the diary)
+    # Relationship memory (per-person judgments grounded in original experiences)
     # ------------------------------------------------------------------
     # Max relationship cards injected into a single turn (speaker + others).
     RELATIONSHIP_MAX_CARDS_PER_TURN = 4
@@ -175,7 +175,7 @@ class AgentConfig:
     RELATIONSHIP_SUBCONSCIOUS_MAX_CARDS = 6
 
     # ------------------------------------------------------------------
-    # Notebook memory (topic-addressed notes derived from the diary)
+    # Notebook memory (topic-addressed conclusions grounded in original experiences)
     # ------------------------------------------------------------------
     # Internal prompt budgets, not user configuration.
     # The notebook injects an index, not note contents: key-recalled notes
@@ -375,7 +375,7 @@ class AgentConfig:
     )
 
     BASE_AGENT_SELF_RULES = (
-        "Your first-person diary is the source for relationship cards and notebook conclusions. "
+        "Your diary records your first-person recollections. Relationship cards and notebook conclusions draw directly on original experiences. "
         "Speak for yourself. First-person words in someone else's entry belong to them.\n"
     )
 

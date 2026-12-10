@@ -50,11 +50,10 @@ xAgent can serve as a personal assistant in some scenarios, but that is a subset
 - The agent decides what can be shared, with whom, and in which context.
 - Sharing decisions must be based on relationship context, trust, and situation.
 
-8. Diary-Anchored Memory Carrier Principle
-- The diary/journal is the authoritative memory carrier and must stay sufficient on its own.
-- Derived views over the diary, such as relationship cards and notes, are allowed. They are regenerable projections, not parallel sources of truth, and the system must keep working when they are empty or discarded.
-- Every derived record must carry its own provenance, so whatever it claims can be traced back to where it came from.
-- Do not require structured long-term memory schemas as a core requirement.
+8. Experience-Grounded Memory Principle
+- The diary carries the Agent's first-person narrative. Relationship cards and notes draw directly from attributed experience records, including interactions the Agent chose to leave out of its diary.
+- Each new or revised judgment cites the records that support it. Corrections preserve unrelated judgments and their evidence.
+- The Agent can continue to operate with an empty notebook or without relationship cards.
 
 ## Product Scope Implications
 
@@ -65,7 +64,7 @@ When adding new requirements, always check the following:
 - Does it work in both 1:1 and group/multi-user scenarios?
 - Does it preserve first-person memory/journal integrity?
 - Does it keep one unified memory stream instead of per-user memory isolation?
-- Does it keep the diary authoritative and sufficient, with any structured memory kept as a regenerable projection that carries its own provenance?
+- Can each new relationship or notebook judgment be traced to original experiences while the diary remains a coherent first-person narrative?
 - Does it preserve agent-controlled sharing decisions?
 - Does it keep event attribution clear (who said what, where, and in which context)?
 - Does it support long-term continuity rather than single-session behavior only?
@@ -74,12 +73,10 @@ If a proposal conflicts with these checks, revise it before implementation.
 
 ## Data and Memory Expectations
 
-The memory model should be diary-first and unified:
+The Agent remembers from one shared stream of experience.
 
-- Keep one continuous agent memory narrative, not per-user isolated stores.
-- Use diary/journal as the primary and sufficient memory carrier.
-- Keep raw conversation and observation traces for attribution, but memory expression stays diary-based.
-- Derived projections over the diary, such as relationship cards and notes, may exist for fast recall. Each one must stay regenerable and must record where its content came from.
+- Keep one continuous first-person diary across conversations and observations.
+- Use attributed original records to update relationship cards by person and notebook entries by topic. Each judgment keeps its supporting record IDs, even when the concurrent diary window has no entry.
 - The agent decides what can be disclosed from memory in each interaction context.
 
 At minimum, stored records should be able to answer:
@@ -119,7 +116,7 @@ For every new feature request, include a short goal-check section in design/revi
 - Memory/journal perspective impact
 - Unified-memory (non-user-isolated) impact
 - Agent-governed sharing impact
-- Diary-anchored memory-carrier impact
+- Original-experience sourcing and per-judgment evidence
 - Attribution and continuity impact
 
 No requirement should be considered complete if this check is missing.

@@ -450,7 +450,7 @@ class MemoryHandler:
         return True
 
     # ------------------------------------------------------------------
-    # Relationship cards (derived projection over the diary)
+    # Relationship cards grounded in original experience records
     # ------------------------------------------------------------------
 
     async def get_relationship_context(

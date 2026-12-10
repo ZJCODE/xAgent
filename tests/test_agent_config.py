@@ -60,7 +60,7 @@ class AgentConfigPromptTests(unittest.TestCase):
         self.assertEqual(prompt.count(AgentConfig.EXPERIENCE_PERSPECTIVE_RULES), 1)
         self.assertIn("Your identity, memory, and judgment are your own", prompt)
         self.assertIn("present audience according to relationship, trust, and consent", prompt)
-        self.assertIn("Your first-person diary is the source for relationship cards and notebook conclusions", prompt)
+        self.assertIn("Your diary records your first-person recollections. Relationship cards and notebook conclusions draw directly on original experiences", prompt)
         self.assertNotIn("write_note", prompt)
 
     def test_decision_prompt_preserves_agent_owned_participation(self):

@@ -67,7 +67,7 @@ def create_read_note_tool(store: NoteStore):
         description=(
             "Open a notebook card by id or exact title. On success, note.body is the complete text. "
             "Answer from it when it supplies the requested facts. Search further when information "
-            "is missing or the task calls for other evidence. The result includes diary sources and "
+            "is missing or the task calls for other evidence. The result includes source records for cited judgments and "
             "up to three linked card summaries with their directions. Read a linked id for its full text."
         ),
         param_descriptions={

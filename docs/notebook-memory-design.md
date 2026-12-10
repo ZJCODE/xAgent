@@ -1,11 +1,7 @@
-# Diary-derived memory: people and topics
+# Experience-grounded memory
 
-The diary is the Agent's authoritative first-person experience stream across
-direct conversations, group exchanges, observations and private reflection.
-These share one perspective and one diary. Entries identify relevant people and
-settings well enough to remain understandable outside the current chat, while
-keeping statements, observations, interpretations and intentions distinct.
-Two small, regenerable views make future recollection easier:
+Daily diary entries, relationship cards and notebook conclusions draw on the same
+attributed experience records. Each serves a different purpose.
 
 | View | Question | Content |
 | --- | --- | --- |
@@ -18,66 +14,63 @@ greetings, tests and ordinary explanations normally stay in the diary. Executabl
 commitments use the existing task system. Storing a recollection never grants
 permission to disclose it to another person.
 
-## Write once, after the diary
+## Updating memory from original experiences
 
-Notebook storage and its reading tools are always available. Conversations have
-no direct note-writing tools. After a diary commit, one maintenance model call
-proposes relationship and notebook changes together. The same heartbeat catches
-up when a prior projection failed, even without new messages.
+After the diary worker checkpoints a message window, the projector reads memory-worthy
+records directly from message storage through that cursor. An empty diary slice still
+advances the window. The model sees numbered records with speaker, setting and time,
+the relevant cards, editable notes and bounded one-hop note summaries. Existing memory
+context has a 6000-character budget. Only notes supplied in full are editable.
 
-The model sees the new committed daily slice, matching identity metadata,
-relevant relationship cards, relevant notes and bounded one-hop summaries.
-Existing memory context is capped at 6000 characters; note recall and snippets
-use the ordinary notebook budgets. Whole diary entries stay intact when batching.
-Only full input notes may be revised or removed; one-hop summaries supply link
-targets without granting permission to overwrite their unseen contents.
-Raw speaker metadata resolves identity; it never independently establishes a fact.
-The diary writer retains the substance of important preferences, constraints,
-decisions and reasons, so projections do not become the only record of them.
+A relationship card records how the Agent knows one person. Each proposed judgment
+must cite a current record from that person; surrounding messages can supply context.
+The notebook holds reusable conclusions, conditions and reasons. A recorded private
+reflection can support the Agent's own reasoning. The writer distinguishes a person's
+statements from observations and inferences, and retains temporary scope and audience.
+Citation validation checks record IDs and attribution; the model evaluates their meaning.
 
-The single policy in `JournalLLMService.build_projection_system_prompt` asks for
-information with a concrete future use and diary support. It excludes replay,
-to-dos, temporary status and guesses about personality or closeness from isolated
-behavior. Facts retain their subject and scope; "I" always means the Agent.
-There is no minimum length, required section layout, or obligation to write.
+Each new judgment occupies one prose paragraph. The writer supplies only changed
+paragraphs. A correction names the exact previous paragraph and cites at least one
+current record. It can also keep relevant evidence from that same paragraph. For example,
 
-The result contains only changes:
+```json
+{
+  "relationships": {
+    "api:alice": {
+      "claims": [{
+        "previous": "Alice prefers short answers.",
+        "body": "Alice prefers short instructions when operating the scanner.",
+        "messages": [42]
+      }]
+    }
+  },
+  "notes": []
+}
+```
 
-- `relationships`: supplied person key to complete revised prose, or `null` to remove.
-- `notes`: complete replacement `title`, `body`, `keys`, `links`, with an existing
-  `id` for revision or no id for creation. An existing id with `body: null` removes.
-- Omitted records stay unchanged. `{}` means no changes.
-
-The program validates ids, ownership, content lengths and references, assigns new
-ids, and records actual diary dates. An unchanged conclusion is not rewritten:
-its file bytes, modification time and source dates stay stable. A shared topic
-word is not sufficient to reject a genuinely different conclusion as a duplicate.
+Omit `previous` to append a judgment. A cited edit with a previous paragraph and a
+null body removes that paragraph. The runtime preserves every omitted judgment with
+its evidence. Note changes carry a title, optional existing note ID, keys, links and
+the same claim edits. To retire a whole note, return its ID, a null body and the
+current evidence. An empty changes object leaves the files alone.
 
 ## Files
 
-Both views use YAML frontmatter and natural-language Markdown bodies:
+Cards live under `memory/relationships/<channel>/`, notes under `memory/notes/`.
+Markdown bodies remain readable as prose. In YAML frontmatter, `source.claims`
+maps each supported paragraph's exact text to the original message IDs. The
+`source.messages` list provides a document-level index. Paragraph text lets a reader
+recognize when a manual edit invalidates a citation. Omitted paragraphs retain their
+evidence on model updates; a replacement gets the citations named for that revision.
 
-```text
-memory/
-  daily/ weekly/ monthly/ yearly/
-  relationships/<channel>/<user_id>.md
-  notes/<id>-<slug>.md
-```
+Older files remain readable. Whole-document IDs and old diary dates stay at document
+scope. When a partially updated document still has legacy paragraphs, `legacy_messages`
+in its source holds the old document-level IDs. The projector assigns paragraph-level
+citations only when it has evidence for that specific paragraph.
 
-Relationship frontmatter contains `key`, an available human `name`, `updated`,
-and `source: {diary: [YYYY-MM-DD, ...]}`. The body is a sparse person card without
-fixed headings, numeric closeness or personality labels. Identity keys remain
-channel-specific; a display name never merges two people.
-
-Note frontmatter contains `id`, `title`, `keys`, `links`, `updated`, and
-`source: {diary: [YYYY-MM-DD, ...]}`. One note is one conclusion, with necessary
-conditions and reasons expressed in prose. The immutable 12-digit id survives
-title changes; the existing filename also stays stable.
-
-Notes retain the existing caps: title 80 characters, body 2000, at most five
-trigger keys of at least two characters. These are internal limits, not user
-settings. Files remain hand-editable, and reads do not rewrite them. There is no
-migration, historical rebuild command, or legacy-field translation.
+Relationship cards use stable channel and user identities. Notebook entries keep
+their 12-digit IDs and filenames across title edits. Each note supports an 80-character
+title, a 2000-character body and up to five trigger keys of at least two characters.
 
 ## Meaningful links, derived backlinks
 
@@ -110,22 +103,12 @@ Neither an internal thought nor an existing note proves that a message was sent.
 
 ## Failure recovery
 
-`memory/.memory_projection.json` contains only operational state: the verified
-diary byte cursor, known identity metadata (including prior display names), and
-at most one generated result waiting to be applied. It is outside searchable
-Markdown scopes and is not another source of claims.
-
-Identity metadata is captured before diary writing. The projector reads diary
-bytes only after the journal receipt is completed. It saves its exact operations,
-including assigned note ids, before changing any projection files. After all
-writes finish, it advances the cursor and clears the pending result.
-
-Model/validation failure keeps the cursor for retry. Partial file writes replay
-the saved result after restart without another model call or fresh ids. Disk
-workers finish before cancellation releases the maintenance/process lock. Diary
-commits proceed independently of projection failure; their text is never appended
-again just because projection failed. A processed diary prefix changed by hand
-is reported rather than silently overwriting or trusting stale evidence.
+`memory/.memory_projection.json` holds a message cursor and an optional pending
+write batch containing the chosen IDs, exact bodies and citations. The projector
+persists the batch before writing files. After a restart it can replay those writes
+and advance the cursor without generating new claims or IDs. Generation failures
+are retried by maintenance. Invalid items receive one correction attempt; valid
+items from the final response can be committed while errors are recorded.
 
 ## Verification and goal check
 
@@ -144,5 +127,5 @@ raw journal outputs for human review.
 - **Memory/journal perspective:** the diary preserves first-person experiences and evidence.
 - **Unified memory:** one diary and one topic notebook, not per-user memory silos.
 - **Agent-governed sharing:** retrieval is not consent; disclosure remains contextual.
-- **Diary-anchored carrier:** both views are disposable and derivable, with real diary sources.
+- **Evidence:** each new relationship and notebook judgment cites original experience records.
 - **Attribution and continuity:** stable note ids, explicit subjects, scoped preferences and corrections.

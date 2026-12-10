@@ -1,4 +1,4 @@
-"""Committed diary evidence, projection boundaries, and restart-safe writes."""
+"""Original experience evidence, projection boundaries, and restart-safe writes."""
 
 import asyncio
 import json
@@ -40,17 +40,20 @@ class ProjectionTests(unittest.IsolatedAsyncioTestCase):
         ))
 
     @staticmethod
-    def note(title="Offline storage", body="Use SQLite for this offline project because no server is available.", **kwargs):
-        return {"title": title, "body": body, "keys": ["offline", "SQLite"], "links": [], "messages": [1], **kwargs}
+    def note(title="Offline storage", body="Use SQLite for this offline project because no server is available.", messages=None, previous=None, **kwargs):
+        claim = {"body": body, "messages": [1] if messages is None else messages}
+        if previous is not None:
+            claim["previous"] = previous
+        return {"title": title, "claims": [claim], "keys": ["offline", "SQLite"], "links": [], **kwargs}
 
     async def test_one_call_after_commit_separates_person_from_topic_and_assigns_sources(self):
-        await self.message()
+        await self.message("Lead with conclusions. We chose SQLite for offline use.")
 
         async def project(**kwargs):
             self.assertEqual(kwargs["messages"][0]["person"], "api:alice")
             self.assertEqual(self.handler._read_state_sync(), 1)
             self.assertEqual(kwargs["participants"][0]["key"], "api:alice")
-            return {"relationships": {"api:alice": {"body": "Alice prefers that I lead with conclusions.", "messages": [1]}},
+            return {"relationships": {"api:alice": {"claims": [{"body": "Alice prefers that I lead with conclusions.", "messages": [1]}]}},
                     "notes": [self.note()]}
 
         self.llm.update_memory_projections.side_effect = project
@@ -58,7 +61,7 @@ class ProjectionTests(unittest.IsolatedAsyncioTestCase):
         self.llm.update_memory_projections.assert_awaited_once()
         card = await self.handler.relationship_store.read_card("api:alice")
         notes = await self.handler.note_store.list_notes()
-        self.assertEqual(card.source, {"messages": [1]})
+        self.assertEqual(card.source, {"messages": [1], "claims": {card.body: [1]}})
         self.assertEqual(notes[0].source["messages"], card.source["messages"])
         self.assertNotIn("Alice", notes[0].body)
         self.assertNotIn("created", notes[0].to_dict())
@@ -72,7 +75,7 @@ class ProjectionTests(unittest.IsolatedAsyncioTestCase):
         self.handler.relationship_store = self.handler.projector.relationships = store
         self.llm.format_diary_entry.return_value = ""
         self.llm.update_memory_projections.return_value = {"relationships": {
-            "weixin:jun": {"body": "Jun is from Zhejiang.", "messages": [1]}}}
+            "weixin:jun": {"claims": [{"body": "Jun is from Zhejiang.", "messages": [1]}]}}}
         await self.message("I am from Zhejiang.", sender="jun-web", name="Jun")
         await self.handler.run_maintenance(force=True)
         self.assertFalse(self.memory.daily_path(date.today()).exists())
@@ -80,6 +83,117 @@ class ProjectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await store.read_card("weixin:jun")).source["messages"], [1])
         self.assertIsNone(await store.read_card("api:unbound"))
         self.assertEqual(len(await store.read_cards(["api:jun-web", "weixin:jun"])), 1)
+
+    async def test_local_corrections_preserve_other_claims_and_their_sources_after_restart(self):
+        self.llm.format_diary_entry.return_value = ""
+        short, boat, revised = "Alice likes short instructions.", "Alice fears boats.", "Alice enjoys boats."
+        resolution, format_hint = "Scan photos at 300 dpi.", "Use PNG for scans."
+        await self.message("Keep instructions short. For photo scans use 300 dpi.")
+        await self.message("Boats scare me. Save the scans as PNG.")
+        self.llm.update_memory_projections.return_value = {
+            "relationships": {"api:alice": {"claims": [
+                {"body": short, "messages": [1]}, {"body": boat, "messages": [2]},
+            ]}},
+            "notes": [{"title": "Photo scans", "keys": ["scan"], "claims": [
+                {"body": resolution, "messages": [1]}, {"body": format_hint, "messages": [2]},
+            ]}],
+        }
+        await self.handler.run_maintenance(force=True)
+        original, = await self.handler.note_store.list_notes()
+        self.handler = self.make_handler()
+        await self.message("I meant my friend fears boats. I enjoy them. Use TIFF for scans now.")
+        self.llm.update_memory_projections.return_value = {
+            "relationships": {"api:alice": {"claims": [{"previous": boat, "body": revised, "messages": [3]}]}},
+            "notes": [{"id": original.id, "title": original.title, "claims": [
+                {"previous": format_hint, "body": "Use TIFF for scans.", "messages": [3]},
+            ]}],
+        }
+        await self.handler.run_maintenance(force=True)
+        self.assertFalse(self.memory.daily_path(date.today()).exists())
+        card = await self.handler.relationship_store.read_card("api:alice")
+        note = await self.handler.note_store.read(original.id)
+        self.assertEqual(card.body, short + "\n\n" + revised)
+        self.assertEqual(card.source, {"messages": [1, 3], "claims": {short: [1], revised: [3]}})
+        self.assertEqual(note.source, {"messages": [1, 3], "claims": {resolution: [1], "Use TIFF for scans.": [3]}})
+        self.assertEqual(note.keys, ("scan",))
+
+        await self.message("Forget my instruction length preference.")
+        self.llm.update_memory_projections.return_value = {
+            "relationships": {"api:alice": {"claims": [{"previous": short, "body": None, "messages": [4]}]}},
+        }
+        await self.handler.run_maintenance(force=True)
+        card = await self.handler.relationship_store.read_card("api:alice")
+        self.assertEqual(card.body, revised)
+        self.assertEqual(card.source, {"messages": [3], "claims": {revised: [3]}})
+
+    async def test_one_valid_claim_cannot_lend_its_evidence_to_another(self):
+        await self.message("I work nights.")
+        await self.message("I love boats.", sender="bob", name="Bob")
+        self.llm.update_memory_projections.return_value = {
+            "relationships": {"api:alice": {"claims": [
+                {"body": "Alice works nights.", "messages": [1]},
+                {"body": "Alice loves boats.", "messages": [2]},
+            ]}},
+            "notes": [{"title": "Boat notes", "claims": [
+                {"body": "A supported claim.", "messages": [2]},
+                {"body": "An unsupported claim.", "messages": [999]},
+            ]}],
+        }
+        await self.handler.run_maintenance(force=True)
+        self.assertEqual(self.llm.update_memory_projections.await_count, 2)
+        self.assertIsNone(await self.handler.relationship_store.read_card("api:alice"))
+        self.assertEqual(await self.handler.note_store.count(), 0)
+
+    async def test_revision_cannot_reuse_history_from_a_sibling_claim(self):
+        await self.message("Use SQLite in offline mode.")
+        await self.message("Take daily backups.")
+        self.llm.update_memory_projections.return_value = {"notes": [{
+            "title": "SQLite", "claims": [
+                {"body": "Use SQLite offline.", "messages": [1]},
+                {"body": "Take daily backups.", "messages": [2]},
+            ],
+        }]}
+        await self.handler.run_maintenance(force=True)
+        note, = await self.handler.note_store.list_notes()
+        await self.message("Change SQLite backups to hourly.")
+        self.llm.update_memory_projections.return_value = {"notes": [{
+            "id": note.id, "title": note.title, "claims": [
+                {"previous": "Take daily backups.", "body": "Take hourly backups.", "messages": [1, 3]},
+            ],
+        }]}
+        await self.handler.run_maintenance(force=True)
+        self.assertIn("same judgment", self.handler._last_maintenance["projection_error"])
+        self.assertEqual(await self.handler.note_store.read(note.id), note)
+        supplied, = self.llm.update_memory_projections.call_args.kwargs["existing_notes"]
+        self.assertEqual(supplied["claims"], [
+            {"body": "Use SQLite offline.", "messages": [1]}, {"body": "Take daily backups.", "messages": [2]},
+        ])
+
+    async def test_legacy_document_citations_remain_unassigned_during_incremental_edits(self):
+        from xagent.components.memory import RelationshipCard
+
+        legacy = "Likes photos.\n\nPrefers postcards."
+        await self.handler.relationship_store.write_card(RelationshipCard(
+            key="api:alice", body=legacy, source={"messages": [18, 19]},
+        ))
+        old_note = await self.handler.note_store.create(Note(
+            id="", title="Scan settings", body=legacy, keys=("scan",), source={"diary": ["2025-11-01"]},
+        ))
+        await self.message("I prefer prints now. For the scan use TIFF.")
+        edit = {"previous": "Prefers postcards.", "body": "Prefers prints.", "messages": [1]}
+        self.llm.update_memory_projections.return_value = {
+            "relationships": {"api:alice": {"claims": [edit]}},
+            "notes": [{"id": old_note.id, "title": old_note.title, "claims": [
+                {"body": "Use TIFF.", "messages": [1]},
+            ]}],
+        }
+        await self.handler.run_maintenance(force=True)
+        card = await self.handler.relationship_store.read_card("api:alice")
+        self.assertEqual(card.source["legacy_messages"], [18, 19])
+        self.assertEqual(card.source["claims"], {"Prefers prints.": [1]})
+        note = await self.handler.note_store.read(old_note.id)
+        self.assertEqual(note.source["diary"], ["2025-11-01"])
+        self.assertEqual(note.source["claims"], {"Use TIFF.": [1]})
 
     async def test_no_change_experiences_create_no_long_term_records(self):
         for diary in ("Alice sent a greeting.", "Alice tested with 123.",
@@ -94,7 +208,7 @@ class ProjectionTests(unittest.IsolatedAsyncioTestCase):
     async def test_identical_confirmation_preserves_ids_dates_and_bytes(self):
         await self.message()
         self.llm.update_memory_projections.return_value = {
-            "relationships": {"api:alice": {"body": "Alice prefers conclusions first.", "messages": [1]}}, "notes": [self.note()],
+            "relationships": {"api:alice": {"claims": [{"body": "Alice prefers conclusions first.", "messages": [1]}]}}, "notes": [self.note()],
         }
         await self.handler.run_maintenance(force=True)
         note = (await self.handler.note_store.list_notes())[0]
@@ -103,8 +217,8 @@ class ProjectionTests(unittest.IsolatedAsyncioTestCase):
         before = [(p.read_bytes(), p.stat().st_mtime_ns) for p in (note_path, card_path)]
         self.llm.update_memory_projections.return_value["notes"][0]["id"] = note.id
         self.llm.update_memory_projections.return_value["notes"][0]["keys"] = ["SQLite", "OFFLINE"]
-        self.llm.update_memory_projections.return_value["relationships"]["api:alice"]["messages"] = [2]
-        self.llm.update_memory_projections.return_value["notes"][0]["messages"] = [2]
+        self.llm.update_memory_projections.return_value["relationships"]["api:alice"]["claims"][0]["messages"] = [2]
+        self.llm.update_memory_projections.return_value["notes"][0]["claims"][0]["messages"] = [2]
         await self.message("I confirm the same decision.")
         await self.handler.run_maintenance(force=True)
         self.assertEqual([(p.read_bytes(), p.stat().st_mtime_ns) for p in (note_path, card_path)], before)
@@ -126,7 +240,7 @@ class ProjectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(inputs["related_notes"][0]["id"], application.id)
         self.assertEqual(len(await self.handler.note_store.backlinks(original.id)), 2)
 
-    async def test_source_day_is_diary_day_and_corrections_keep_id_and_history(self):
+    async def test_correction_keeps_note_id_and_explicitly_retained_evidence(self):
         await self.message()
         self.llm.update_memory_projections.return_value = {"notes": [self.note()]}
         with patch("xagent.core.handlers.memory.date") as clock:
@@ -134,7 +248,7 @@ class ProjectionTests(unittest.IsolatedAsyncioTestCase):
             await self.handler.run_maintenance(force=True)
         original = (await self.handler.note_store.list_notes())[0]
         self.llm.update_memory_projections.return_value = {"notes": [
-            self.note(body="SQLite is still appropriate; use WAL for concurrent readers.", id=original.id, messages=[2])]}
+            self.note(body="SQLite is still appropriate; use WAL for concurrent readers.", id=original.id, previous=original.body, messages=[1, 2])]}
         await self.message("A new SQLite constraint.")
         with patch("xagent.core.handlers.memory.date") as clock:
             clock.today.return_value = date(2026, 10, 2)
@@ -142,7 +256,7 @@ class ProjectionTests(unittest.IsolatedAsyncioTestCase):
         current = await self.handler.note_store.read(original.id)
         self.assertIn("WAL", current.body)
         self.assertEqual(current.updated, date.today().isoformat())
-        self.assertEqual(current.source, {"messages": [1, 2]})
+        self.assertEqual(current.source, {"messages": [1, 2], "claims": {current.body: [1, 2]}})
 
     async def test_one_hop_summary_is_not_permission_to_overwrite_that_note(self):
         base = await self.handler.note_store.create(Note(
@@ -277,15 +391,15 @@ class ProjectionTests(unittest.IsolatedAsyncioTestCase):
         await self.handler.run_maintenance(force=True)
         await self.message(sender="person_id", name="Alicia")
         self.llm.update_memory_projections.side_effect = None
-        self.llm.update_memory_projections.return_value = {"relationships": {"api:person_id": {"body": "Alice prefers conclusions first.", "messages": [2]}}}
+        self.llm.update_memory_projections.return_value = {"relationships": {"api:person_id": {"claims": [{"body": "Alice prefers conclusions first.", "messages": [2]}]}}}
         await self.handler.run_maintenance(force=True)
         card = await self.handler.relationship_store.read_card("api:person_id")
         self.assertEqual(card.display_name, "Alicia")
 
     async def test_invalid_model_data_cannot_write_unknown_people_or_records_and_never_blocks_cursor(self):
         invalid_payloads = (
-            lambda msg_id: {"relationships": {"api:other": {"body": "Invented.", "messages": [msg_id]}}},
-            lambda msg_id: {"relationships": {"api:alice": {"body": "Not valid without messages"}}},
+            lambda msg_id: {"relationships": {"api:other": {"claims": [{"body": "Invented.", "messages": [msg_id]}]}}},
+            lambda msg_id: {"relationships": {"api:alice": {"claims": [{"body": "Not valid without messages"}]}}},
             lambda msg_id: {"notes": [self.note(id="202601010001", messages=[msg_id])]},
             lambda msg_id: {"notes": [self.note(body="x" * 2001, messages=[msg_id])]},
             lambda msg_id: {"notes": [{"body": None, "messages": [msg_id]}]},
@@ -360,10 +474,9 @@ class ProjectionTests(unittest.IsolatedAsyncioTestCase):
                 "notes": [{
                     "id": existing.id,
                     "title": "API 网关反代方案",
-                    "body": "网关反代已切换为 Caddy，由其自动管理 TLS 证书。",
+                    "claims": [{"body": "网关反代已切换为 Caddy，由其自动管理 TLS 证书。", "previous": existing.body, "messages": [1]}],
                     "keys": ["Caddy", "网关反代", "TLS", "k4", "k5", "extra_clamped_key"],
                     "links": [],
-                    "messages": [1],
                 }]
             }
 
@@ -384,7 +497,7 @@ class ProjectionTests(unittest.IsolatedAsyncioTestCase):
         ])
         self.llm.update_memory_projections.return_value = {
             "relationships": {
-                "weixin:wx_alice": {"body": "Alice 平时偏爱冰美式。", "messages": [1, 2]},
+                "weixin:wx_alice": {"claims": [{"body": "Alice 平时偏爱冰美式。", "messages": [1, 2]}]},
             }
         }
         await self.handler.run_maintenance(force=True)
@@ -399,7 +512,7 @@ class ProjectionTests(unittest.IsolatedAsyncioTestCase):
         )
         self.llm.update_memory_projections.return_value = {
             "relationships": {
-                "weixin:wx_alice": {"body": "Alice 偏爱冰美式，最近正在准备跑马拉松。", "messages": [3]},
+                "weixin:wx_alice": {"claims": [{"body": "Alice 最近正在准备跑马拉松。", "messages": [3]}]},
             }
         }
         await self.handler.run_maintenance(force=True)
@@ -441,14 +554,13 @@ class ProjectionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(participant_keys, {"weixin:wx_bob"})
             return {
                 "relationships": {
-                    "weixin:wx_bob": {"body": "Bob 下周在东京出差。", "messages": [5]},
+                    "weixin:wx_bob": {"claims": [{"body": "Bob 下周在东京出差。", "messages": [5]}]},
                 },
                 "notes": [{
                     "title": "SQLite 持久化组合策略",
-                    "body": "WAL 模式配合每日独立快照备份。",
+                    "claims": [{"body": "WAL 模式配合每日独立快照备份。", "messages": [4]}],
                     "keys": ["SQLite", "WAL"],
                     "links": [],
-                    "messages": [4],
                 }],
             }
 
@@ -466,9 +578,9 @@ class ProjectionTests(unittest.IsolatedAsyncioTestCase):
         async def project(**kwargs):
             calls.append(kwargs)
             if len(calls) == 1:
-                return {"relationships": {"api:alice": {"body": "x" * 2005, "messages": [1]}}}
+                return {"relationships": {"api:alice": {"claims": [{"body": "x" * 2005, "messages": [1]}]}}}
             self.assertIn("exceeds 2000 chars", kwargs.get("correction", ""))
-            return {"relationships": {"api:alice": {"body": "Condensed impression of Alice.", "messages": [1]}}}
+            return {"relationships": {"api:alice": {"claims": [{"body": "Condensed impression of Alice.", "messages": [1]}]}}}
 
         self.llm.update_memory_projections.side_effect = project
         await self.handler.run_maintenance(force=True)

@@ -1,11 +1,4 @@
-"""Topic-addressed notebook derived from the unified diary memory.
-
-Notes are the agent's own notebook: short, atomic, first-person conclusions it
-wants to reuse instead of re-deriving from a year of diary every turn. Like
-:class:`RelationshipStore`, the notebook is a *derived view* over the single
-diary stream rather than a second source of truth — every note carries the
-provenance it came from, and the system keeps working when the notebook is
-empty or thrown away.
+"""Topic-addressed conclusions grounded in original experience records.
 
 One idea per note, immutable ids, and meaningful links keep the notebook
 navigable. Personal background and preferences belong on relationship cards.
@@ -29,7 +22,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import yaml
 
-from .markdown_files import delete_markdown, split_frontmatter, write_markdown
+from .markdown_files import delete_markdown, read_source, split_frontmatter, write_markdown
 
 from xagent.utils.search_terms import normalize_terms, score_text
 
@@ -345,7 +338,7 @@ class NoteStore:
             links=tuple(link for link in cls._clean_ids(
                 [*note.links, *_WIKI_LINK_PATTERN.findall(note.body)]
             ) if link != note.id),
-            source=cls._clean_source(note.source),
+            source=read_source(note.source, str(note.body or "").strip()[:MAX_BODY_CHARS]),
             updated=cls._clean_line(note.updated) or today,
         )
 
@@ -383,29 +376,6 @@ class NoteStore:
             if match and text not in cleaned:
                 cleaned.append(text)
         return tuple(cleaned)
-
-    @classmethod
-    def _clean_source(cls, source: Any) -> Dict[str, Any]:
-        """Keep diary dates only. Other provenance fields are not part of the schema."""
-        if not isinstance(source, Mapping):
-            return {}
-        value = source.get("diary")
-        dates = (
-            [cls._clean_line(item) for item in (value or [])]
-            if not isinstance(value, str)
-            else [cls._clean_line(value)]
-        )
-        valid_dates = set()
-        for item in dates:
-            try:
-                valid_dates.add(date.fromisoformat(item).isoformat())
-            except ValueError:
-                continue
-        dates = sorted(valid_dates)
-        result = {"diary": dates} if dates else {}
-        if source.get("messages"):
-            result["messages"] = sorted({i for i in source["messages"] if type(i) is int and i > 0})
-        return result
 
     # ------------------------------------------------------------------
     # Render / parse

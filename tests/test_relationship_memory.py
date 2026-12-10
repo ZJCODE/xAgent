@@ -222,9 +222,17 @@ class _FakeDiaryLLMService:
 
     async def update_memory_projections(self, **kwargs):
         self.relationship_calls.append(kwargs)
-        return {"relationships": {key: {"body": body, "messages": [
-            row["id"] for row in kwargs["messages"] if row.get("person") == key]}
-            for key, body in self.cards.items()}, "notes": []}
+        changes = {}
+        for key, body in self.cards.items():
+            refs = [row["id"] for row in kwargs["messages"] if row.get("person") == key]
+            edit = {"body": body, "messages": refs}
+            existing = kwargs["existing_cards"].get(key)
+            if existing:
+                previous, = existing["claims"]
+                edit["previous"] = previous["body"]
+                edit["messages"] = [*previous["messages"], *refs]
+            changes[key] = {"claims": [edit]}
+        return {"relationships": changes, "notes": []}
 
 
 class _FakeMessageStorage:
@@ -464,7 +472,7 @@ class MemoryHandlerRelationshipTests(unittest.IsolatedAsyncioTestCase):
             clock.today.return_value = next_date
             self.assertTrue(await handler.run_maintenance(force=True))
 
-        self.assertIn("in the daytime", llm.relationship_calls[-1]["existing_cards"]["api:Alice"])
+        self.assertIn("in the daytime", llm.relationship_calls[-1]["existing_cards"]["api:Alice"]["claims"][0]["body"])
         self.assertIn("changed to night shifts", llm.relationship_calls[-1]["messages"][0]["content"])
         alice_card = await self.store.read_card("api:Alice")
         bob_card = await self.store.read_card("api:Bob")

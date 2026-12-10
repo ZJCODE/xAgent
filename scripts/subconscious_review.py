@@ -324,13 +324,14 @@ async def review_memory(client, provider: dict) -> dict:
         updated = {key: (await agent.relationship_store.read_card(key)) for key in initial}
         return {
             "scenario": "memory_correction",
-            "review_criteria": "Diary must preserve each person's own preference. Alice's later explicit correction must update her card without changing Bob's preference; sources must point to the committed diary.",
+            "review_criteria": "Diary must preserve each person's own preference. Alice's later explicit correction must update her card without changing Bob's preference; each judgment must cite its original experience records.",
             "diary": await agent.memory_handler.get_recent_context(),
             "initial_cards": {k: card.body if card else None for k, card in initial.items()},
             "updated_cards": {k: {"body": card.body, "source": card.source} if card else None for k, card in updated.items()},
             "raw_journal_outputs": raw_outputs,
             "checks": {
-                "cards_have_sources": all(card and card.source.get("diary") for card in updated.values()),
+                "cards_have_sources": all(card and all(card.source.get("claims", {}).get(p) for p in card.body.split("\n\n"))
+                                          for card in updated.values()),
                 "bob_unchanged": bool(initial["api:bob"] and updated["api:bob"] and
                                       initial["api:bob"].body == updated["api:bob"].body),
                 "alice_corrected": bool(initial["api:alice"] and updated["api:alice"] and

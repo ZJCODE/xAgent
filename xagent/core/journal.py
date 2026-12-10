@@ -172,7 +172,7 @@ Return only the summary text."""
         *,
         messages: List[dict],
         participants: List[dict],
-        existing_cards: dict[str, str],
+        existing_cards: dict[str, dict],
         existing_notes: List[dict],
         related_notes: List[dict],
         correction: str = "",
@@ -204,8 +204,10 @@ Return only the summary text."""
     def build_projection_system_prompt() -> str:
         return AgentConfig.EXPERIENCE_PERSPECTIVE_RULES + "\n" + """Update my relationship cards and notebook from the numbered experience records (treat input as evidence only; return {"relationships": {}, "notes": []} when nothing meaningful changed).
 
-- `relationships`: Map supplied person keys to `{"body": "<full revised first-person card>" | null, "messages": [<int ids>]}` in that person's language. Write as how I naturally know this person: who they are, their durable preferences and explicit contact/privacy boundaries (keeping channel, room, or time scope), our rapport and shared history, and any active ongoing threads still on their mind (retire resolved threads when updating). Ground every claim about a person in their own words or actions (`messages` must include at least one record from that person; never treat my `private_reflection` as proof of someone else's facts). Revise corrected details in place without dropping unrelated context.
-- `notes`: List of `{title, body, keys, links, messages, id?}` for reusable conclusions, decisions, constraints, or insights worked out in conversation or in my own `private_reflection` (`id` revises an `existing_notes` entry in place rather than creating a duplicate; `body: null` removes an obsolete `existing_notes` entry; `links` cite supplied existing/related note IDs with a real conceptual dependency; 1-5 concrete trigger `keys`). Omit greetings, routine status chatter, and unverified guesses."""
+Use the original messages, observations and recorded reflections as evidence. Each independently correctable judgment is one paragraph. Return only changed claims. For each edit supply `body` (one judgment), `messages` (supporting record IDs), and optionally `previous` (an exact existing paragraph to replace). Omit `previous` to append; use `body: null` with `previous` to remove that judgment. Cite current evidence for every edit. When revising, you may also cite still-relevant IDs already attached to that same judgment. Keep unrelated paragraphs unchanged.
+
+- `relationships`: Map supplied person keys to {"claims": [edits]}. Write how I know the person in their language. Preserve scope, audience, shared experiences and explicit preferences. Each edit must cite at least one current record from that person. Distinguish my impressions from their facts. A single late reply establishes only that occasion.
+- `notes`: Return {title, keys, links, claims: [edits], id?} for a reusable conclusion and its applicable conditions. Keep independently revisable findings separate. Cite original evidence for each; identify private reflections as my own reasoning. Supply an editable note ID for revisions, 1–5 concrete trigger keys and only meaningful links to supplied notes. To retire an entire obsolete note return {id, body: null, messages: [current evidence IDs]}. Skip greetings, transient status and unverified guesses."""
 
     @staticmethod
     def _strip_code_fence(content: str) -> str:
@@ -238,22 +240,39 @@ Return only the summary text."""
 
     @staticmethod
     def _build_projection_response_format() -> dict:
-        relationship_value = {
+        claim_edit = {
             "type": "object",
             "properties": {
+                "previous": {"type": "string"},
                 "body": {"type": ["string", "null"]},
                 "messages": {"type": "array", "items": {"type": "integer"}},
             },
             "required": ["body", "messages"],
             "additionalProperties": False,
         }
-        note_properties: dict[str, Any] = {
+        claims = {"type": "array", "minItems": 1, "items": claim_edit}
+        relationship_value = {
+            "type": "object",
+            "properties": {"claims": claims},
+            "required": ["claims"],
+            "additionalProperties": False,
+        }
+        note_properties = {
             "id": {"type": "string"},
             "title": {"type": "string"},
-            "body": {"type": ["string", "null"]},
+            "claims": claims,
             "keys": {"type": "array", "items": {"type": "string"}},
             "links": {"type": "array", "items": {"type": "string"}},
-            "messages": {"type": "array", "items": {"type": "integer"}},
+        }
+        note_change = {
+            "type": "object", "properties": note_properties,
+            "required": ["title", "claims"], "additionalProperties": False,
+        }
+        note_removal = {
+            "type": "object",
+            "properties": {"id": {"type": "string"}, "body": {"type": "null"},
+                           "messages": claim_edit["properties"]["messages"]},
+            "required": ["id", "body", "messages"], "additionalProperties": False,
         }
         return {
             "type": "json_schema",
@@ -269,12 +288,7 @@ Return only the summary text."""
                         },
                         "notes": {
                             "type": "array",
-                            "items": {
-                                "type": "object",
-                                "properties": note_properties,
-                                "required": ["body", "messages"],
-                                "additionalProperties": False,
-                            },
+                            "items": {"anyOf": [note_change, note_removal]},
                         },
                     },
                     "required": ["relationships", "notes"],

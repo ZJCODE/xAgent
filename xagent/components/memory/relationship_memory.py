@@ -1,11 +1,4 @@
-"""Per-person relationship cards derived from the unified diary memory.
-
-Relationship cards are a *derived view* over the agent's single diary stream,
-not a second source of truth. The diary remains the authoritative memory
-carrier; each card is a regenerable projection that keeps durable relational
-information about one person (background, preferences, shared history,
-interaction and disclosure boundaries) readily available for dialogue and
-subconscious routing.
+"""Per-person relationship cards grounded in original experience records.
 
 This class owns file layout and I/O only. Deciding *what* a relationship
 contains and *when* to update it lives in higher layers (journal service and
@@ -26,7 +19,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import yaml
 
-from .markdown_files import delete_markdown, split_frontmatter, write_markdown
+from .markdown_files import delete_markdown, read_source, split_frontmatter, write_markdown
 
 logger = logging.getLogger(__name__)
 
@@ -93,7 +86,7 @@ class RelationshipCard:
 
     ``key`` is the stable identity (``channel:user_id``). ``body`` is the
     first-person card prose produced by the journal LLM service.
-    ``source.diary`` traces the committed diary behind the projection.
+    ``source.claims`` maps individual judgments to their supporting message IDs.
     """
 
     key: str
@@ -235,8 +228,9 @@ class RelationshipStore:
         if name:
             frontmatter["name"] = name
         frontmatter["updated"] = updated
-        if card.source.get("messages"):
-            frontmatter["source"] = {"messages": card.source["messages"]}
+        source = read_source(card.source, card.body)
+        if source:
+            frontmatter["source"] = source
         header = yaml.safe_dump(
             frontmatter,
             sort_keys=False,
@@ -249,9 +243,6 @@ class RelationshipStore:
         meta, body = split_frontmatter(text, "Relationship")
         resolved_key = str(meta.get("key") or key).strip() or key
         channel, user_id = self.split_key(resolved_key)
-        raw_source = meta.get("source") if isinstance(meta.get("source"), dict) else {}
-        messages = raw_source.get("messages")
-        source = {"messages": messages} if isinstance(messages, list) and messages else {}
         return RelationshipCard(
             key=resolved_key,
             body=body.strip(),
@@ -263,7 +254,7 @@ class RelationshipStore:
             channel=channel,
             user_id=user_id,
             updated=str(meta.get("updated") or "").strip(),
-            source=source,
+            source=read_source(meta.get("source"), body),
         )
 
     # ------------------------------------------------------------------
