@@ -16,7 +16,7 @@ import type {
   ChannelLogsResponse,
   ChannelSetupInput,
   ChannelSetupResponse,
-  ChannelSetupSchema,
+  ChannelSetupSchemas,
   ChannelsResponse,
   QrSessionResponse,
   SetupChannelId,
@@ -373,7 +373,7 @@ export async function getRuntimeLogs(lines = 80): Promise<Omit<ChannelLogsRespon
   return requestJson(`/api/runtime/logs?lines=${lines}`);
 }
 
-export async function getChannelSetupSchema(channel: SetupChannelId): Promise<ChannelSetupSchema> {
+export async function getChannelSetupSchema<C extends SetupChannelId>(channel: C): Promise<ChannelSetupSchemas[C]> {
   return requestJson(`/api/channels/${channel}/setup-schema`);
 }
 
@@ -384,19 +384,19 @@ export async function setupChannel(
   return requestJson(`/api/channels/${channel}/setup`, jsonBody("POST", input));
 }
 
-export async function startChannelQr(channel: Extract<ChannelId, "weixin">): Promise<QrSessionResponse> {
+export async function startChannelQr(channel: Extract<ChannelId, "weixin" | "feishu">): Promise<QrSessionResponse> {
   return requestJson(`/api/channels/${channel}/qr/start`, { method: "POST" });
 }
 
 export async function pollChannelQr(
-  channel: Extract<ChannelId, "weixin">,
+  channel: Extract<ChannelId, "weixin" | "feishu">,
   sessionId: string,
 ): Promise<QrSessionResponse> {
   return requestJson(`/api/channels/${channel}/qr/${encodeURIComponent(sessionId)}`);
 }
 
 export async function cancelChannelQr(
-  channel: Extract<ChannelId, "weixin">,
+  channel: Extract<ChannelId, "weixin" | "feishu">,
   sessionId: string,
 ): Promise<{ status: string; session_id: string }> {
   return requestJson(`/api/channels/${channel}/qr/${encodeURIComponent(sessionId)}`, {

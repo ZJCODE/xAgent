@@ -157,7 +157,7 @@ class ChannelMenuTests(unittest.TestCase):
         }}
         with patch("xagent.interfaces.cli.launcher._channel_runtime_snapshot", return_value=runtime):
             options = {row.key: row for row in _launcher_channel_options(Path("/tmp/menu-agent"))}
-        self.assertEqual(list(options), ["chat", "api", "weixin", "back"])
+        self.assertEqual(list(options), ["chat", "api", "weixin", "feishu", "back"])
         self.assertEqual(options["api"].badge, "● Connected")
         self.assertEqual(options["api"].badge_style, "bold green")
         self.assertIn("Needs configuration", options["weixin"].badge)

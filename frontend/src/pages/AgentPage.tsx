@@ -110,10 +110,9 @@ export function AgentPage() {
   const [error, setError] = useState("");
 
   // Connections summary
-  const weixin = runtimeData?.channels.find((channel) => channel.id === "weixin");
-  const weixinSummary = !weixin ? t("点击管理连接", "Manage connections")
-    : ["running", "connected"].includes(weixin.status) ? t("微信已连接", "Weixin connected")
-      : weixin.configured ? t("微信已配置 · 待连接", "Weixin configured") : t("扫码绑定微信账号", "Scan QR to connect Weixin");
+  const connected = runtimeData?.channels.filter(channel => channel.id !== "api" && ["running", "connected"].includes(channel.status));
+  const channelSummary = connected?.length ? connected.map(channel => channel.id === "feishu" ? t("飞书", "Feishu") : t("微信", "Weixin")).join(" · ")
+    : t("扫码绑定微信或飞书", "Bind Weixin or Feishu");
   const [devicesSummary, setDevicesSummary] = useState<string>("");
   const [skillsSummary, setSkillsSummary] = useState<string>("");
 
@@ -478,16 +477,16 @@ export function AgentPage() {
           <section className="settings-card">
             <h3 className="settings-section-title">{t("连接与扩展", "Connections & Extensions")}</h3>
             <p className="settings-section-subtitle">
-              {t("接入微信聊天、配对智能硬件，或启用扩展技能。", "Connect Weixin, pair smart devices, or enable skills.")}
+              {t("接入微信或飞书、配对智能硬件，或启用扩展技能。", "Connect Weixin or Feishu, pair smart devices, or enable skills.")}
             </p>
             <div className="agent-setting-list">
               <button type="button" className="settings-hub-link" onClick={() => navigate("/channels")}>
                 <span className="agent-setting-label">
                   <MessageCircle size={16} className="text-[var(--text-muted)]" />
-                  {t("微信与通道", "Weixin & Channels")}
+                  {t("聊天渠道", "Chat channels")}
                 </span>
                 <span className="agent-setting-copy">
-                  <span className="agent-setting-value">{weixinSummary}</span>
+                  <span className="agent-setting-value">{channelSummary}</span>
                 </span>
                 <ChevronRight size={16} className="agent-setting-chevron" aria-hidden="true" />
               </button>

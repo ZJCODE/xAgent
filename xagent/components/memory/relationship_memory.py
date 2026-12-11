@@ -20,6 +20,8 @@ from uuid import NAMESPACE_URL, uuid5
 
 import yaml
 
+from ...integrations.channels import MESSAGING_ADAPTERS
+
 from .markdown_files import claim_paragraphs, delete_markdown, message_ids, read_source, split_frontmatter, write_markdown
 
 logger = logging.getLogger(__name__)
@@ -31,7 +33,7 @@ _GENERIC_DISPLAY_NAMES = frozenset({
     "unknown",
 })
 _CHANNEL_CONTACT_LABELS = {
-    "weixin": "Weixin contact",
+    **{name: f"{name.capitalize()} contact" for name in MESSAGING_ADAPTERS},
     "wechat": "Weixin contact",
     "api": "API contact",
     "voice": "Voice contact",

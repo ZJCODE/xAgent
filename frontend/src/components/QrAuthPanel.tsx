@@ -4,7 +4,7 @@ import { cancelChannelQr, pollChannelQr, startChannelQr } from "../lib/api";
 import type { ChannelId, QrSessionResponse } from "../types";
 
 interface QrAuthPanelProps {
-  channel: Extract<ChannelId, "weixin">;
+  channel: Extract<ChannelId, "weixin" | "feishu">;
   onConfirmed: (result: Record<string, unknown>) => void;
   onError?: (message: string) => void;
 }
@@ -50,7 +50,7 @@ export function QrAuthPanel({ channel, onConfirmed, onError }: QrAuthPanelProps)
         }
         sessionIdRef.current = started.session_id;
         setSession(started);
-        setStatusText(t("请使用手机微信扫描二维码登录", "Scan the QR code with WeChat"));
+        setStatusText(channel === "feishu" ? t("用飞书扫码绑定", "Scan with Feishu") : t("请使用手机微信扫描二维码登录", "Scan the QR code with WeChat"));
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         onErrorRef.current?.(message);
@@ -84,7 +84,7 @@ export function QrAuthPanel({ channel, onConfirmed, onError }: QrAuthPanelProps)
         setSession(next);
 
         if (next.status === "waiting") {
-          setStatusText(t("请使用手机微信扫描二维码完成授权", "Scan the QR code with WeChat to authorize."));
+          setStatusText(channel === "feishu" ? t("请用飞书扫码，并在手机上确认绑定", "Scan with Feishu and confirm on your phone.") : t("请使用手机微信扫描二维码完成授权", "Scan the QR code with WeChat to authorize."));
         } else if (next.status === "scanned") {
           setStatusText(t("已扫码，请在手机微信上点击确认登录", "QR scanned. Confirm login on your phone."));
         } else if (next.status === "confirmed" && next.result && !confirmedRef.current) {
@@ -127,7 +127,7 @@ export function QrAuthPanel({ channel, onConfirmed, onError }: QrAuthPanelProps)
       {session?.qr_url ? (
         <div className="qr-auth-visual">
           <div className="qr-code-frame">
-            <img src={qrImageUrl(session.qr_url)} alt={`${channel} QR code`} width={220} height={220} />
+            <img src={session.qr_image || (channel === "weixin" ? qrImageUrl(session.qr_url) : undefined)} alt={`${channel} QR code`} width={220} height={220} />
           </div>
           <a href={session.qr_url} target="_blank" rel="noreferrer" className="qr-auth-link">
             {t("在浏览器打开授权链接", "Open authorization link")}

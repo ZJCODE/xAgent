@@ -2053,6 +2053,23 @@ class AgentChatFlowTests(unittest.IsolatedAsyncioTestCase):
 
 
 
+    async def test_room_scoped_turn_uses_only_the_supplied_room_context(self):
+        storage = InMemoryMessageStorage([Message.create("private exchange", role=RoleType.USER, sender_id="alice")])
+        model_client = CapturingModelClient([(ReplyType.SIMPLE_REPLY, "group answer")])
+        agent = self._build_agent(storage=storage, model_client=model_client)
+        agent.memory_handler.get_recent_context = AsyncMock(return_value="private diary")
+        events = [event async for event in agent.chat_events(
+            user_message="group question", user_id="alice", room_name="room-1", channel="test-channel",
+            channel_instructions="this group transcript",
+            extra_message_metadata={"room_scoped": True},
+        )]
+        self.assertIn("message_done", [event["type"] for event in events])
+        prompt = repr(model_client.calls[0])
+        self.assertIn("group question", prompt)
+        self.assertIn("this group transcript", prompt)
+        self.assertNotIn("private exchange", prompt)
+        agent.memory_handler.get_recent_context.assert_not_called()
+
     async def test_chat_caps_history_before_loading_messages(self):
         storage = InMemoryMessageStorage([
             Message.create(f"old-{index:02d}", role=RoleType.USER, sender_id="alice")

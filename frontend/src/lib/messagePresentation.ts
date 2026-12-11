@@ -8,7 +8,7 @@ export const SCHEDULED_PROMPT_PREFIX =
   "This scheduled task is now due. Execute it and return the message to deliver.\n\nTask: ";
 
 const GENERIC_DISPLAY_NAMES = new Set(["weixin user", "wechat user", "unknown"]);
-const IDENTITY_CHANNELS = new Set(["weixin", "wechat", "api", "voice"]);
+const IDENTITY_CHANNELS = new Set(["weixin", "wechat", "api", "voice", "feishu"]);
 
 export interface PersonDirectory {
   byScopedKey: Map<string, string>;
@@ -91,6 +91,7 @@ export function formatReadableIdentifier(rawId: string, channel?: string, locale
   if (!trimmed) {
     const ch = String(channel || "").trim().toLowerCase();
     if (ch === "weixin" || ch === "wechat") return locale === "zh" ? "微信联系人" : "Weixin contact";
+    if (ch === "feishu") return locale === "zh" ? "飞书联系人" : "Feishu contact";
     if (ch === "voice") return locale === "zh" ? "语音访客" : "Voice user";
     return locale === "zh" ? "访客" : "Visitor";
   }

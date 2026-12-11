@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import io
 import secrets
 import threading
 import time
@@ -22,6 +24,10 @@ class ChannelQrSession:
     result: Optional[dict[str, Any]] = None
     error: Optional[str] = None
     created_at: float = field(default_factory=time.monotonic)
+    root: str | None = None
+    qr_image: str | None = None
+    credentials: dict | None = field(default=None, repr=False)
+    task: asyncio.Task | None = field(default=None, repr=False)
     _cancel_event: Optional[threading.Event] = field(default=None, repr=False)
 
     def to_dict(self) -> dict[str, Any]:
@@ -30,6 +36,7 @@ class ChannelQrSession:
             "channel": self.channel,
             "status": self.status,
             "qr_url": self.qr_url,
+            "qr_image": self.qr_image,
             "expire_in": self.expire_in,
             "result": self.result,
             "error": self.error,
@@ -46,14 +53,16 @@ class ChannelQrSessionManager:
         self._lock = threading.Lock()
 
     def _cleanup_expired(self) -> None:
-        cutoff = time.monotonic() - self.SESSION_TTL_SECONDS
+        now = time.monotonic()
         expired = [
             session_id
             for session_id, session in self._sessions.items()
-            if session.created_at < cutoff
+            if now - session.created_at > (session.expire_in or self.SESSION_TTL_SECONDS)
         ]
         for session_id in expired:
             session = self._sessions.pop(session_id, None)
+            if session and session.task and not session.task.done():
+                session.task.cancel()
             if session and session._cancel_event is not None:
                 session._cancel_event.set()
 
@@ -69,8 +78,44 @@ class ChannelQrSessionManager:
                 return False
             if session._cancel_event is not None:
                 session._cancel_event.set()
+            if session.task and not session.task.done():
+                session.task.cancel()
+            session.credentials = None
             session.status = "cancelled"
             return True
+
+    def start_feishu(self, root, name) -> ChannelQrSession:
+        from ...integrations.feishu.binding import register
+        import qrcode
+
+        session = ChannelQrSession(id=secrets.token_urlsafe(24), channel="feishu", root=str(root))
+        with self._lock:
+            self._cleanup_expired()
+            self._sessions[session.id] = session
+
+        def display(info):
+            url = info["url"]
+            png = io.BytesIO()
+            qrcode.make(url).save(png, format="PNG")
+            session.qr_image = "data:image/png;base64," + base64.b64encode(png.getvalue()).decode()
+            session.qr_url = url
+            session.expire_in = info["expire_in"]
+            session.status = "waiting"
+
+        async def run():
+            try:
+                session.credentials = await register(name, display)
+                session.result = {"session_id": session.id}
+                session.status = "confirmed"
+            except asyncio.CancelledError:
+                session.status = "cancelled"
+                raise
+            except Exception:
+                session.error = "Feishu authorization failed or expired. Generate a new QR code."
+                session.status = "error"
+
+        session.task = asyncio.create_task(run())
+        return session
 
     def start_weixin(self) -> ChannelQrSession:
         cancel_event = threading.Event()

@@ -284,7 +284,7 @@ def build_setup_schema() -> dict[str, Any]:
     }
 
 
-SETUP_CHANNELS = frozenset({"voice", "weixin"})
+SETUP_CHANNELS = frozenset({"voice", "weixin", "feishu"})
 
 
 class ChannelSetupError(ValueError):
@@ -368,6 +368,8 @@ def build_channel_setup_schema(channel: str, config: dict[str, Any]) -> dict[str
     normalized = str(channel or "").strip().lower()
     if normalized == "voice":
         return build_voice_setup_schema(config)
+    if normalized == "feishu":
+        return {"configured": bool(config.get("channels", {}).get("feishu")), "can_force": True}
     if normalized == "weixin":
         return build_weixin_setup_schema(config)
     raise ChannelSetupError(f"Unknown channel: {channel}")
@@ -442,9 +444,19 @@ def apply_channel_setup(
         import httpx
         transport = httpx.HTTPTransport(uds=str(runtime_paths(root).socket_path))
         with httpx.Client(transport=transport, base_url="http://runtime", timeout=15, trust_env=False) as client:
-            response = client.post(f"/api/channels/{channel}/setup", json={"selection": dict(selection_data), "force": force})
-            response.raise_for_status()
-            return response.json()
+            try:
+                response = client.post(f"/api/channels/{channel}/setup", json={"selection": dict(selection_data), "force": force})
+            except httpx.RequestError as exc:
+                raise ChannelSetupError("Agent runtime is unavailable. Retry saving the binding.") from exc
+            if response.is_error:
+                try:
+                    detail = response.json().get("detail")
+                except (ValueError, AttributeError):
+                    detail = None
+                if detail == f"Unknown channel: {channel}":
+                    raise ChannelSetupError(f"Restart the Agent to load the {channel} channel, then retry saving the binding.")
+                raise ChannelSetupError(detail if isinstance(detail, str) else "Agent could not save channel settings.")
+            return response.json()["setup"]
     with RuntimeOwnership(root):
         return _apply_channel_setup(channel=channel, config_dir=root, selection_data=selection_data, force=force)
 
@@ -479,6 +491,12 @@ def _apply_channel_setup(
             selection,
             existing=existing_voice if isinstance(existing_voice, dict) else None,
         )
+    elif normalized == "feishu":
+        from ...integrations.feishu.binding import save_binding
+        try:
+            channels_cfg["feishu"] = save_binding(config_dir, selection_data)
+        except ValueError as exc:
+            raise ChannelSetupError(str(exc)) from exc
     else:
         selection = weixin_init_selection_from_mapping(selection_data)
         credentials_data = selection_data.get("credentials")
@@ -1374,6 +1392,61 @@ def _print_weixin_post_setup(
             ui, config_dir, agent_name, start_hint="Start only the Weixin DM channel.",
             footer="\nOnly direct messages are supported. Group messages are ignored.",
         )
+
+
+def handle_feishu_group(args: argparse.Namespace) -> int:
+    from ...integrations.feishu.binding import GroupSettings
+    from .channels import feishu_config, load_config_file
+
+    try:
+        root = _runtime_dir(args)
+        app_id = feishu_config(load_config_file(root)).get("app_id")
+        if not app_id:
+            raise ValueError("Bind a Feishu app before configuring its groups")
+        groups = GroupSettings(root, app_id)
+        if args.mode != "status":
+            groups.set_enabled(args.chat_id, args.mode == "on")
+        enabled = bool(groups.generation(args.chat_id))
+        print("Natural participation: " + ("on (requires im:message.group_msg)" if enabled else "off"))
+        return 0
+    except (ValueError, OSError) as exc:
+        print(f"Cannot configure Feishu group: {exc}")
+        return 1
+
+
+def handle_init_feishu(args: argparse.Namespace) -> int:
+    from ...integrations.feishu.binding import register
+    import qrcode
+
+    root = _runtime_dir(args)
+    def display(info):
+        qr = qrcode.QRCode()
+        qr.add_data(info["url"])
+        print("Scan with Feishu or open the link below:")
+        qr.print_ascii(invert=True)
+        print(info["url"], flush=True)
+
+    try:
+        _, config = _load_agent_config_file(root)
+        force = getattr(args, "force", False)
+        if config.get("channels", {}).get("feishu") and not force:
+            raise ChannelSetupError("Feishu is already bound. Use --force to replace the binding.")
+        if getattr(args, "app_id", None):
+            selection = {"app_id": args.app_id, "app_secret": getpass.getpass("Feishu App Secret: ")}
+        else:
+            selection = asyncio.run(register(getattr(args, "agent", None) or root.name, display))
+        apply_channel_setup(channel="feishu", config_dir=root, selection_data=selection, force=force)
+    except KeyboardInterrupt:
+        return SETUP_EXIT_CANCELLED
+    except ChannelSetupError as exc:
+        print(exc)
+        return 1
+    except Exception as exc:
+        print(f"Feishu setup failed ({type(exc).__name__}). Check connectivity and application permissions.")
+        return 1
+    print("Feishu binding saved. Start or restart the Agent, then run:")
+    print(_format_init_command("xagent channel feishu connect", config_dir=root, agent_name=getattr(args, "agent", None)))
+    return 0
 
 
 def handle_init_weixin(args: argparse.Namespace) -> int:

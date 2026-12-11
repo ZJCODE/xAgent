@@ -17,6 +17,7 @@ import uvicorn
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict
+from ...integrations.channels import MESSAGING_ADAPTERS
 from ...interfaces.server.models import ChatInput, ObserveInput
 
 from ..config import AgentConfig
@@ -101,7 +102,7 @@ class RuntimeHost:
         self._startup_fingerprint = None
         self.channel_drain_timeout = 10.0
         self.channel_cleanup_timeout = 5.0
-        self._channel_locks = {name: asyncio.Lock() for name in ("api", "weixin")}
+        self._channel_locks = {name: asyncio.Lock() for name in ("api", *MESSAGING_ADAPTERS)}
         self._channel_generation = {name: 0 for name in self._channel_locks}
         self._channel_activity: dict[str, ChannelActivity] = {}
         self._channel_operations: dict[str, asyncio.Task] = {}
@@ -195,7 +196,7 @@ class RuntimeHost:
             for channel in channels:
                 if channel == "voice":
                     raise ValueError("Host voice has been removed. Use the Voice page or a paired WebSocket voice device.")
-                if channel not in {"api", "weixin"}:
+                if channel not in self._channel_locks:
                     raise ValueError(f"Unknown channel: {channel}")
                 self.channel_status[channel] = {"state": "starting"}
 
@@ -290,7 +291,9 @@ class RuntimeHost:
 
     def _deliverable_channels(self) -> set[str]:
         # The internal API delivery sink remains available without a public listener.
-        channels = {"api"} | {name for name, row in self.channel_status.items() if row["state"] == "connected"}
+        channels = {"api"}
+        if self.channel_status.get("weixin", {}).get("state") == "connected":
+            channels.add("weixin")
         if self.device_service is not None and self.device_service.voice_sessions:
             channels.add("voice")
         return channels
@@ -587,11 +590,8 @@ class RuntimeHost:
                 lifespan="off", access_log=False, timeout_graceful_shutdown=10))
             self._servers["api"] = server
             run = server.serve()
-        elif channel == "weixin":
-            from ...integrations.weixin import WeixinAdapter, WeixinAdapterConfig
-            from ...interfaces.cli.channels import weixin_config
-
-            adapter = WeixinAdapter(agent=self.agent, config=WeixinAdapterConfig.from_dict(weixin_config(config)), runtime_dir=self.config_dir)
+        elif channel in MESSAGING_ADAPTERS:
+            adapter = MESSAGING_ADAPTERS[channel](self.agent, config, self.config_dir)
             self.adapters[channel] = adapter
             run = adapter.run()
         else:
@@ -644,14 +644,16 @@ class RuntimeHost:
         return bool(check(task)) if callable(check) else False
 
     def _can_prepare_task(self, task):
-        if task.task_type == "agent" and task.delivery_channel in {"weixin", "voice"}:
+        if task.task_type == "agent" and (task.delivery_channel in MESSAGING_ADAPTERS or task.delivery_channel == "voice"):
             return self.api is not None
         return self._can_handle_task(task)
 
     async def _execute_task(self, task):
-        if task.task_type == "agent" and task.delivery_channel in {"weixin", "voice"}:
+        if task.task_type == "agent" and (task.delivery_channel in MESSAGING_ADAPTERS or task.delivery_channel == "voice"):
             # Preparation belongs to the persistent agent, even with no live transport.
             options = {}
+            if task.delivery_channel in MESSAGING_ADAPTERS and task.target.get("room_name"):
+                options["room_name"] = task.target["room_name"]
             if task.delivery_channel == "voice":
                 from ...interfaces.voice.speech_text import VOICE_CHANNEL_INSTRUCTIONS
                 options["channel_instructions"] = VOICE_CHANNEL_INSTRUCTIONS

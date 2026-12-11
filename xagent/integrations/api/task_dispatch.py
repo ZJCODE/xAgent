@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from ..channels import MESSAGING_ADAPTERS
+
 import logging
 import time
 from typing import Any, Optional
@@ -87,6 +89,7 @@ class TaskDispatchService:
             if stored_message is None:
                 message = Message.create(content=str(result.get("content") or ""), role=RoleType.ASSISTANT,
                                          sender_id=getattr(self.agent, "_assistant_sender_id", "agent"))
+                message.room_name = task.target.get("room_name") if channel in MESSAGING_ADAPTERS else None
                 message.channel = channel
                 message.recipient_id = user_id
                 message.metadata.update(metadata)

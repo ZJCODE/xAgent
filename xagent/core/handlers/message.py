@@ -195,7 +195,8 @@ class MessageHandler:
         self,
         limit: int,
     ) -> List[Message]:
-        return await self.message_storage.get_messages(limit)
+        recent = getattr(self.message_storage, "get_recent_experience", self.message_storage.get_messages)
+        return await recent(limit)
 
     @staticmethod
     def filter_conversation_messages(messages: List[Message]) -> List[Message]:

@@ -609,8 +609,12 @@ class ModelClient:
             elif self.provider_name in {PROVIDER_DEEPSEEK, PROVIDER_QWEN}:
                 params["response_format"] = {"type": "json_object"}
         if params.get("response_format", {}).get("type") == "json_object":
-            # JSON object mode requires an explicit instruction in the wire messages.
-            messages = [{"role": "system", "content": "Return a valid JSON object."}, *messages]
+            # Object-only endpoints never see the schema that we validate locally.
+            guidance = "Return a valid JSON object."
+            if response_format.get("type") == "json_schema":
+                schema = response_format["json_schema"]["schema"]
+                guidance += " Match this JSON Schema exactly: " + json.dumps(schema, ensure_ascii=False)
+            messages = [{"role": "system", "content": guidance}, *messages]
         params["messages"] = self._build_chat_messages(messages, instructions)
         if self.max_tokens is not None:
             if self.provider_name in {PROVIDER_DEEPSEEK, PROVIDER_QWEN}:

@@ -402,7 +402,7 @@ class RuntimeTransportTests(unittest.IsolatedAsyncioTestCase):
                 try:
                     status = await client.status()
                     self.assertEqual(status["state"], "running")
-                    self.assertEqual(set(status["channels"]), {"api", "weixin"})
+                    self.assertEqual(set(status["channels"]), {"api", "weixin", "feishu"})
                     self.assertTrue(all(row["state"] == "disconnected" for row in status["channels"].values()))
                     self.assertEqual(os.stat(host.paths.socket_path).st_mode & 0o777, 0o600)
                     events = [event async for event in client.chat_events(user_id="alice", user_message="hello", event_id="one")]

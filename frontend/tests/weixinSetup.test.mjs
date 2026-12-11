@@ -61,3 +61,26 @@ test('closed QR panels discard late poll responses and cancel their session', as
   h.dispose(); poll.resolve({ status: 'confirmed', result: { account_id: 'late' } }); await flush();
   assert.equal(confirmed.length, 0); assert.equal(cancelled.length, 1); assert.equal(timers.size, 0);
 });
+
+test('Feishu renders the locally generated QR and submits only the authorized session', async ctx => {
+  const previous = globalThis.window;
+  globalThis.window = { setInterval: () => 1, clearInterval() {} };
+  const confirmed = [];
+  const h = componentHarness('components/QrAuthPanel.tsx', 'QrAuthPanel', {
+    '../context/LocaleContext': { useLocale: () => ({ t }) },
+    '../lib/api': {
+      startChannelQr: async channel => {
+        assert.equal(channel, 'feishu');
+        return { session_id: 's', qr_url: 'https://example.test/auth', qr_image: 'data:image/png;base64,AA==' };
+      },
+      pollChannelQr: async () => ({ session_id: 's', status: 'confirmed', result: { session_id: 's' } }),
+      cancelChannelQr: async () => {},
+    },
+  });
+  ctx.after(() => { h.dispose(); globalThis.window = previous; });
+  h.render({ channel: 'feishu', onConfirmed: value => confirmed.push(value) });
+  await flush();
+  assert.equal(nodes(h.render()).find(node => node.type === 'img').props.src, 'data:image/png;base64,AA==');
+  await flush();
+  assert.deepEqual(confirmed, [{ session_id: 's' }]);
+});

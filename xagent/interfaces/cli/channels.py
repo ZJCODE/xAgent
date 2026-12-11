@@ -9,8 +9,9 @@ import yaml
 
 CHANNEL_API = "api"
 CHANNEL_WEIXIN = "weixin"
+CHANNEL_FEISHU = "feishu"
 CHANNEL_VOICE = "voice"
-VALID_CHANNELS = {CHANNEL_API, CHANNEL_WEIXIN}
+VALID_CHANNELS = {CHANNEL_API, CHANNEL_WEIXIN, CHANNEL_FEISHU}
 
 
 def _weixin_channel_enabled(config: Mapping[str, Any]) -> bool:
@@ -46,7 +47,7 @@ def restart_channels_from_status(status: Mapping[str, Any]) -> list[str] | None:
     if not isinstance(channels, Mapping):
         return None
     selected = []
-    for name in (CHANNEL_API, CHANNEL_WEIXIN):
+    for name in (CHANNEL_API, CHANNEL_WEIXIN, CHANNEL_FEISHU):
         if name not in channels:
             continue
         row = channels[name]
@@ -66,6 +67,12 @@ def channel_readiness(config: Mapping[str, Any], channel: str, root: Path) -> tu
                 raise ValueError("Configure an API host")
             if not 0 < int(data.get("port", 8010)) < 65536:
                 raise ValueError("Configure a valid API port")
+        elif channel == CHANNEL_FEISHU:
+            from ...integrations.feishu.binding import secret_path
+            app_id = feishu_config(config).get("app_id")
+            path = secret_path(root, app_id)
+            if not path.is_file() or not path.stat().st_size:
+                raise ValueError("Missing Feishu application secret")
         elif channel == CHANNEL_WEIXIN:
             from ...integrations.weixin.config import WeixinAdapterConfig
             from ...integrations.weixin.state import WeixinStateStore
@@ -97,6 +104,9 @@ def enabled_channels_from_config(config: Optional[Mapping[str, Any]]) -> list[st
     weixin_cfg = weixin_cfg if isinstance(weixin_cfg, Mapping) else {}
     if _weixin_channel_enabled(weixin_cfg):
         result.append(CHANNEL_WEIXIN)
+
+    if feishu_config(config).get("app_id"):
+        result.append(CHANNEL_FEISHU)
 
     return result
 
@@ -149,6 +159,12 @@ def weixin_config(config: Mapping[str, Any]) -> dict[str, Any]:
     runtime_config = dict(data)
     runtime_config.pop("enabled", None)
     return runtime_config
+
+
+def feishu_config(config: Mapping[str, Any]) -> dict[str, Any]:
+    channels = config.get("channels")
+    data = channels.get(CHANNEL_FEISHU) if isinstance(channels, Mapping) else None
+    return dict(data) if isinstance(data, Mapping) else {}
 
 
 def voice_config(config: Mapping[str, Any]) -> dict[str, Any]:

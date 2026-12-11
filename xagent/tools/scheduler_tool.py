@@ -181,7 +181,7 @@ def create_schedule_task_tool(*, tasks_dir: str):
                     if context is None:
                         raise ValueError(
                             "No active delivery channel was available. "
-                            "Create this reminder from Web Chat, Weixin, Voice, or CLI chat "
+                            "Create this reminder from a connected conversation "
                             "so it has a place to deliver when due."
                         )
                     task = enqueue_scheduled_task(

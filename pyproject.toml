@@ -35,6 +35,8 @@ dependencies = [
     
     # HTTP clients
     "httpx[http2]>=0.28.0",
+    "lark-channel-sdk>=1.4,<2",
+    "lark-oapi>=1.9,<2",
     "trafilatura>=2.0.0",
     
     # Utilities

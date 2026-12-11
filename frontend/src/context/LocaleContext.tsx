@@ -52,6 +52,7 @@ const BACKEND_ZH_MAP: Record<string, string> = {
   Stopping: "停止中…",
   Unavailable: "暂不可用",
   API: "本地与接口服务",
+  Feishu: "飞书",
   Weixin: "微信 (WeChat)",
   Subconscious: "主动想起",
   Scheduled: "定时提醒",

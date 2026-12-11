@@ -116,6 +116,43 @@ class MessageStorage:
         connection.execute("""CREATE TABLE IF NOT EXISTS proactive_receipts (
             recipient TEXT NOT NULL, source TEXT NOT NULL, status TEXT NOT NULL,
             PRIMARY KEY(recipient, source))""")
+        # Visible to the operator, separate from the Agent's global memory stream.
+        connection.execute("""CREATE TABLE IF NOT EXISTS room_history (
+            event_key TEXT NOT NULL UNIQUE, timestamp REAL NOT NULL, message_json TEXT NOT NULL)""")
+        connection.execute("CREATE INDEX IF NOT EXISTS idx_room_history_time ON room_history(timestamp)")
+        connection.execute("CREATE INDEX IF NOT EXISTS idx_messages_time ON messages(timestamp)")
+
+    async def record_room_message(self, key: str, message: Message) -> None:
+        if not message.room_name:
+            raise ValueError("Room history requires a room")
+        await asyncio.to_thread(self._record_room_message_sync, key, message)
+
+    def _record_room_message_sync(self, key, message):
+        with self._connect() as connection:
+            connection.execute(
+                "INSERT OR IGNORE INTO room_history(event_key,timestamp,message_json) VALUES (?,?,?)",
+                (key, message.timestamp, message.model_dump_json()),
+            )
+
+    async def recent_room_conversation(self, channel, archive_namespace, event_namespace, room, since, limit):
+        """Resume only this binding and room, after the current opt-in."""
+        def read():
+            with self._connect() as connection:
+                rows = connection.execute("""
+                    SELECT timestamp, message_json FROM room_history
+                    WHERE instr(event_key, ?) = 1 AND json_extract(message_json,'$.channel') = ?
+                      AND timestamp >= ? AND json_extract(message_json,'$.room_name') = ?
+                    UNION ALL
+                    SELECT timestamp, message_json FROM messages
+                    WHERE instr(json_extract(message_json,'$.metadata.event_id'), ?) = 1 AND timestamp >= ?
+                      AND json_extract(message_json,'$.room_name') = ?
+                      AND json_extract(message_json,'$.channel') = ?
+                      AND json_extract(message_json,'$.type') = 'message'
+                    ORDER BY timestamp DESC LIMIT ?
+                """, (archive_namespace + ":", channel, since, room,
+                      event_namespace + ":", since, room, channel, limit)).fetchall()
+            return [Message.model_validate_json(row["message_json"]) for row in reversed(rows)]
+        return await asyncio.to_thread(read)
 
     def reserve_proactive_send(self, recipient: str, source: str) -> bool:
         with self._connect() as connection:
@@ -224,7 +261,20 @@ class MessageStorage:
         offset: int = 0,
     ) -> List[Message]:
         count, offset = self.validate_pagination(count, offset)
-        return await asyncio.to_thread(self._get_messages_sync, count, offset)
+        return await asyncio.to_thread(self._get_history_sync, count, offset)
+
+    def _get_history_sync(self, count: int, offset: int) -> List[Message]:
+        with self._connect() as connection:
+            rows = connection.execute("""
+                SELECT id, message_json, timestamp FROM messages
+                UNION ALL
+                SELECT -rowid AS id, message_json, timestamp FROM room_history
+                ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?
+            """, (count, offset)).fetchall()
+        return self._messages_from_rows(reversed(rows))
+
+    async def get_recent_experience(self, count: int) -> List[Message]:
+        return await asyncio.to_thread(self._get_messages_sync, count)
 
     def _get_messages_sync(self, count: int, offset: int = 0) -> List[Message]:
         with self._connect() as connection:
@@ -304,6 +354,7 @@ class MessageStorage:
         with self._connect() as connection:
             connection.execute(f"DELETE FROM {MessageStorageConfig.TABLE_NAME}")
             connection.execute("DELETE FROM proactive_receipts")
+            connection.execute("DELETE FROM room_history")
             connection.commit()
 
     async def get_message_count(self) -> int:
@@ -313,8 +364,8 @@ class MessageStorage:
         with self._connect() as connection:
             row = connection.execute(
                 f"""
-                SELECT COUNT(*) AS message_count
-                FROM {MessageStorageConfig.TABLE_NAME}
+                SELECT (SELECT COUNT(*) FROM {MessageStorageConfig.TABLE_NAME})
+                     + (SELECT COUNT(*) FROM room_history) AS message_count
                 """
             ).fetchone()
         return int(row["message_count"]) if row is not None else 0

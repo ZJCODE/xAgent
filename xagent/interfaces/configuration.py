@@ -53,7 +53,16 @@ def validate_agent_config(config: dict[str, Any]) -> dict[str, Any]:
     if channels_cfg is not None and not isinstance(channels_cfg, dict):
         raise ValueError("channels must be a dictionary")
     if isinstance(channels_cfg, dict):
-        _validate_keys(channels_cfg, "channels", {"api", "weixin", "voice"})
+        _validate_keys(channels_cfg, "channels", {"api", "weixin", "feishu", "voice"})
+        if "feishu" in channels_cfg:
+            from ..integrations.feishu.binding import validate_app_id
+            value = channels_cfg["feishu"]
+            if not isinstance(value, dict):
+                raise ValueError("channels.feishu must be a dictionary")
+            _validate_keys(value, "channels.feishu", {"app_id", "brand"})
+            validate_app_id(value.get("app_id"))
+            if value.get("brand", "feishu") not in ("feishu", "lark"):
+                raise ValueError("Invalid channels.feishu.brand")
         voice_cfg = channels_cfg.get("voice")
         if voice_cfg is not None:
             from .voice.config import VoiceChannelConfig
@@ -81,8 +90,8 @@ def validate_agent_config(config: dict[str, Any]) -> dict[str, Any]:
         })
         if "default_channel" in runtime_cfg:
             default_channel = runtime_cfg.get("default_channel")
-            if default_channel not in {"api", "weixin", "voice"}:
-                raise ValueError("runtime.default_channel must be one of: api, weixin, voice")
+            if default_channel not in {"api", "weixin", "feishu", "voice"}:
+                raise ValueError("runtime.default_channel must be one of: api, weixin, feishu, voice")
         if "heartbeat_enabled" in runtime_cfg and not isinstance(runtime_cfg["heartbeat_enabled"], bool):
             raise ValueError("runtime.heartbeat_enabled must be a boolean")
         if "heartbeat_interval_seconds" in runtime_cfg:

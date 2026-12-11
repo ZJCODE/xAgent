@@ -7,13 +7,13 @@ xAgent is a local-first AI agent platform that gives each agent its own identity
 
 An Agent remains the same individual across conversations with one or many people, observations, and private reflection. Its diary is one continuing experience stream, with clear attribution to people and settings; what it remembers and what it chooses to share with a particular audience are separate decisions.
 
-Interact with your agents through the terminal, Web UI, voice, or Weixin, and manage them from a unified interactive launcher.
+Interact with your agents through the terminal, Web UI, voice, Weixin, or Feishu, and manage them from a unified interactive launcher.
 
 ## Features
 
 - **Local-first** — Agent data is stored on your own machine.
 - **Independent agents** — Each agent has its own identity, memory, diary, workspace, skills, tasks, logs, and channel state.
-- **Multiple interfaces** — Use xAgent from the terminal, Web UI, voice, or Weixin.
+- **Multiple interfaces** — Use xAgent from the terminal, Web UI, voice, Weixin, or Feishu.
 - **Unified management** — Create, configure, and manage agents from one interactive launcher.
 - **External execution** — Connect hardware or software devices to the Agent API and call their declared capabilities through one generic tool.
 
@@ -48,6 +48,22 @@ xagent
 ```
 
 The interactive launcher will guide you through creating and managing your agents.
+
+### Feishu
+
+In the Web UI, open **Settings → Chat channels → Feishu**, scan the QR code with Feishu and confirm the application. You can also choose **Use existing app**. From a terminal, run:
+
+```bash
+xagent feishu setup --agent my-agent
+xagent start --agent my-agent
+xagent channel feishu connect --agent my-agent
+```
+
+If the Agent is already running when you bind it, restart it before connecting. For an existing Feishu application, use `xagent feishu setup --app-id cli_xxx` and enter the secret at the prompt. Enable its bot capability, subscribe to `im.message.receive_v1` over WebSocket, and publish the configuration. The QR flow requests application scopes for direct messages, group mentions, sending as the bot, and reading the chat mode (`im:message.p2p_msg:readonly`, `im:message.group_at_msg:readonly`, `im:message:send_as_bot`, `im:chat:read`).
+
+Each Agent connects its own bot. Send the bot a text message privately or @mention it in a group or topic. Ask for a reminder in that conversation to have it delivered there. Topic delivery requires the original reply target to remain available. The Agent and Feishu connection must be available for delivery.
+
+For natural participation, grant the existing Feishu app the tenant scope `im:message.group_msg` and publish the change. In each group, the group owner can @mention the bot with **开启自然参与** or **关闭自然参与**. Alternatively run `xagent feishu group oc_GROUP_ID on --agent my-agent` (also accepts `off` and `status`). Changes take effect immediately. Other groups keep mention-only behavior. In an enabled group the Agent uses recent messages from the current conversation to decide whether to join. Mention it or reply directly to its message to request an action.
 
 ### Image generation
 

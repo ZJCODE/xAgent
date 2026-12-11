@@ -16,6 +16,8 @@ from .agents import AgentRegistryError, management_root, resolve_agent_name
 from .channels import (
     CHANNEL_API,
     CHANNEL_WEIXIN,
+    CHANNEL_FEISHU,
+    channel_readiness,
     ChannelSelectionError,
     enabled_channels_from_config,
     normalize_channel_values,
@@ -522,6 +524,10 @@ def handle_doctor(args: argparse.Namespace) -> int:
         else:
             print("Weixin: missing account_id")
             ok = False
+    if CHANNEL_FEISHU in channels:
+        ready, detail = channel_readiness(config, CHANNEL_FEISHU, config_dir)
+        print("Feishu: configured" if ready else f"Feishu: {detail}")
+        ok = ok and ready
     if args.online:
         online_ok, online_message = _provider_online_check(config)
         print(online_message)

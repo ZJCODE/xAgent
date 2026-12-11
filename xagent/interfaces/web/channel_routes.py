@@ -28,10 +28,11 @@ from .session import WebAgentSession
 
 CHANNEL_LABELS: dict[str, str] = {
     CHANNEL_API: "API",
+    "feishu": "Feishu",
     CHANNEL_WEIXIN: "Weixin",
 }
-MANAGED_CHANNELS: tuple[str, ...] = (CHANNEL_API, CHANNEL_WEIXIN)
-SETUP_CHANNELS: tuple[str, ...] = (CHANNEL_WEIXIN,)
+MANAGED_CHANNELS: tuple[str, ...] = (CHANNEL_API, CHANNEL_WEIXIN, "feishu")
+SETUP_CHANNELS: tuple[str, ...] = (CHANNEL_WEIXIN, "feishu")
 
 class ChannelSetupInput(BaseModel):
     force: bool = False
@@ -118,12 +119,22 @@ def register_channel_routes(
         @app.post("/api/channels/{channel}/setup", tags=["Channels"])
         async def channel_setup(channel: str, input_data: ChannelSetupInput):
             normalized = _normalize_setup_channel(channel)
+            selection = input_data.selection
+            qr_session = None
+            if normalized == "feishu" and "session_id" in selection:
+                qr_session = get_qr_session_manager().get(str(selection["session_id"]))
+                if (qr_session is None or qr_session.root != str(resolve_config_dir().resolve())
+                        or qr_session.status != "confirmed" or not qr_session.credentials):
+                    raise HTTPException(409, "Feishu authorization expired or belongs to another Agent")
+                selection = qr_session.credentials
             result = session.apply_channel_setup(
                 normalized,
-                selection_data=input_data.selection,
+                selection_data=selection,
                 force=input_data.force,
             )
             config_dir = resolve_config_dir().expanduser().resolve()
+            if qr_session is not None:
+                qr_session.credentials = None
             config = _safe_load_config(config_dir)
             return {
                 "status": "ok",
@@ -134,6 +145,9 @@ def register_channel_routes(
         @app.post("/api/channels/{channel}/qr/start", tags=["Channels"])
         async def start_channel_qr(channel: str):
             normalized = _normalize_setup_channel(channel)
+            if normalized == "feishu":
+                root = resolve_config_dir().resolve()
+                return get_qr_session_manager().start_feishu(root, session.current_agent_name or root.name).to_dict()
             if normalized != CHANNEL_WEIXIN:
                 raise HTTPException(status_code=400, detail=f"{normalized} does not use QR setup")
             manager = get_qr_session_manager()
@@ -145,7 +159,8 @@ def register_channel_routes(
             normalized = _normalize_setup_channel(channel)
             manager = get_qr_session_manager()
             qr_session = manager.get(session_id)
-            if qr_session is None or qr_session.channel != normalized:
+            if (qr_session is None or qr_session.channel != normalized
+                    or (qr_session.root and qr_session.root != str(resolve_config_dir().resolve()))):
                 raise HTTPException(status_code=404, detail="QR session not found")
             return qr_session.to_dict()
 
@@ -154,7 +169,8 @@ def register_channel_routes(
             normalized = _normalize_setup_channel(channel)
             manager = get_qr_session_manager()
             qr_session = manager.get(session_id)
-            if qr_session is None or qr_session.channel != normalized:
+            if (qr_session is None or qr_session.channel != normalized
+                    or (qr_session.root and qr_session.root != str(resolve_config_dir().resolve()))):
                 raise HTTPException(status_code=404, detail="QR session not found")
             manager.cancel(session_id)
             return {"status": "ok", "session_id": session_id}
@@ -230,6 +246,10 @@ def _channel_status(config_dir: Path, config: dict[str, Any], channel: str) -> d
     paths = managed_paths(config_dir, "runtime")
     pid = running_pid(paths.pid_path)
     configured, ready, detail, _ = _readiness(config, channel)
+    if channel == "feishu":
+        from ..cli.channels import channel_readiness, feishu_config
+        configured = bool(feishu_config(config).get("app_id"))
+        ready, detail = channel_readiness(config, channel, config_dir)
     runtime_status = "running" if pid is not None else "stopped"
     if not ready:
         runtime_status = "disabled" if not configured else "error"

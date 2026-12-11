@@ -229,7 +229,7 @@ export interface TasksResponse {
   has_more: boolean;
 }
 
-export type ChannelId = "api" | "weixin";
+export type ChannelId = "api" | "weixin" | "feishu";
 
 export type ChannelRuntimeStatus = "running" | "connected" | "starting" | "connecting" | "reconnecting" | "disconnecting" | "disconnected" | "stopped" | "disabled" | "error" | "failed";
 
@@ -291,7 +291,7 @@ export interface ChannelLogsResponse {
   lines: number;
 }
 
-export type SetupChannelId = Extract<ChannelId, "weixin">;
+export type SetupChannelId = Extract<ChannelId, "weixin" | "feishu">;
 
 export interface VoicePreferences {
   voice: string;
@@ -320,7 +320,10 @@ export interface WeixinSetupSchema {
   can_force: boolean;
 }
 
-export type ChannelSetupSchema = WeixinSetupSchema;
+export interface ChannelSetupSchemas {
+  weixin: WeixinSetupSchema;
+  feishu: { configured: boolean; can_force: boolean };
+}
 
 export interface ChannelSetupInput {
   force: boolean;
@@ -341,6 +344,7 @@ export interface QrSessionResponse {
   session_id: string;
   channel: string;
   status: string;
+  qr_image?: string | null;
   qr_url?: string | null;
   expire_in?: number | null;
   result?: Record<string, unknown> | null;

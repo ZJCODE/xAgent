@@ -256,6 +256,90 @@ class WebChannelRouteTests(unittest.IsolatedAsyncioTestCase):
 
 
 
+    async def test_feishu_qr_only_commits_to_the_agent_that_started_it(self):
+        import asyncio
+
+        release = asyncio.Event()
+        async def register(name, display):
+            self.assertEqual(name, "agent_a")
+            display({"url": "https://example.test/auth", "expire_in": 60})
+            await release.wait()
+            return {"app_id": "cli_qr", "app_secret": "private-value"}
+
+        with patch("xagent.integrations.feishu.binding.register", register):
+            async with await self._client() as client:
+                base = "/api/channels/feishu"
+                started = (await client.post(base + "/qr/start")).json()
+                path = base + "/qr/" + started["session_id"]
+                await asyncio.sleep(0)
+                waiting = (await client.get(path)).json()
+                self.assertTrue(waiting["qr_image"].startswith("data:image/png;base64,"))
+                release.set()
+                await asyncio.sleep(0)
+                confirmed = await client.get(path)
+                self.assertNotIn("private-value", confirmed.text)
+                selection = {"selection": confirmed.json()["result"], "force": True}
+                self.server.session.select("agent_b")
+                self.assertEqual((await client.get(path)).status_code, 404)
+                self.assertEqual((await client.post(base + "/setup", json=selection)).status_code, 409)
+                self.server.session.select("agent_a")
+                saved = await client.post(base + "/setup", json=selection)
+                self.assertEqual(saved.status_code, 200, saved.text)
+                self.assertTrue(saved.json()["channel"]["ready"])
+                self.assertNotIn("private-value", saved.text)
+                self.assertFalse((self.agent_b_path / "feishu").exists())
+                self.assertEqual((self.agent_a_path / "feishu/accounts/cli_qr").read_text(), "private-value")
+
+    async def test_online_feishu_setup_resolves_qr_before_forwarding_and_can_retry(self):
+        import asyncio
+        import json
+
+        async def register(name, display):
+            return {"app_id": "cli_test", "app_secret": "fixture-secret"}
+
+        requests = []
+        def owner(request):
+            selection = json.loads(request.content)["selection"]
+            self.assertEqual(selection, {"app_id": "cli_test", "app_secret": "fixture-secret"})
+            requests.append(request.url.path)
+            if len(requests) == 1:
+                return httpx.Response(400, json={"detail": "Unknown channel: feishu"})
+            return httpx.Response(200, json={"status": "ok", "setup": {"channel": "feishu", "configured": True}})
+
+        with patch("xagent.integrations.feishu.binding.register", register), patch(
+            "xagent.interfaces.server.admin_access.runtime_is_active", return_value=True
+        ), patch("xagent.core.runtime.ownership.runtime_is_active", return_value=True), patch(
+            "httpx.HTTPTransport", side_effect=lambda **kwargs: httpx.MockTransport(owner)
+        ):
+            async with await self._client() as client:
+                base = "/api/channels/feishu"
+                started = (await client.post(base + "/qr/start")).json()
+                await asyncio.sleep(0)
+                qr = (await client.get(base + "/qr/" + started["session_id"])).json()
+                payload = {"force": True, "selection": qr["result"]}
+                failed = await client.post(base + "/setup", json=payload)
+                self.assertIn("Restart the Agent", failed.json()["detail"])
+                saved = await client.post(base + "/setup", json=payload)
+                self.assertEqual(saved.status_code, 200, saved.text)
+                self.assertEqual(saved.json()["setup"], {"channel": "feishu", "configured": True})
+                self.assertNotIn("fixture-secret", saved.text)
+                self.assertEqual(requests, [base + "/setup"] * 2)
+
+    async def test_cancelled_feishu_qr_cannot_change_binding(self):
+        import asyncio
+
+        async def register(name, display):
+            await asyncio.Event().wait()
+
+        with patch("xagent.integrations.feishu.binding.register", register):
+            async with await self._client() as client:
+                base = "/api/channels/feishu"
+                started = (await client.post(base + "/qr/start")).json()
+                path = base + "/qr/" + started["session_id"]
+                self.assertEqual((await client.delete(path)).status_code, 200)
+                self.assertEqual((await client.get(path)).json()["status"], "cancelled")
+                self.assertFalse((self.agent_a_path / "feishu").exists())
+
     async def test_start_channel_qr_returns_session_payload(self):
         with patch(
             "xagent.interfaces.web.qr_sessions.ChannelQrSessionManager.start_weixin",

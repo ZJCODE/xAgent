@@ -93,6 +93,7 @@ from .setup import (
     build_voice_setup_schema,
     handle_init,
     handle_init_weixin,
+    handle_init_feishu,
 )
 from .terminal_ui import MenuOption, ReturnToLauncherHome, TerminalUI
 from .web_client import configured_api_address, web_client_config, web_client_paths
@@ -242,7 +243,7 @@ def _launcher_channel_options(config_dir: Path) -> list[MenuOption]:
         "Needs configuration": ("○", "yellow"),
     }
     for channel, title in ((CHANNEL_API, "API"),
-                           (CHANNEL_WEIXIN, "Weixin")):
+                           (CHANNEL_WEIXIN, "Weixin"), ("feishu", "Feishu")):
         row = _channel_control_view(config_dir, channel, runtime)
         control = _channel_connection_actions(runtime, row)[0]
         symbol, style = badge_styles.get(row["label"], ("○", "grey50"))
@@ -417,6 +418,8 @@ def _managed_channel_actions(
     if channel == CHANNEL_API:
         actions.append(MenuOption("configure", "Configure", "Set the API address and whether it is enabled."))
         actions.append(MenuOption("address", "Address", "Show the HTTP/WebSocket API address."))
+    if channel == "feishu":
+        actions.append(MenuOption("setup", "Configure", "Scan with Feishu to bind a bot."))
     if channel == CHANNEL_WEIXIN:
         channel_ready = _weixin_channel_is_configured(config_dir)
         actions.append(
@@ -458,7 +461,7 @@ def _launcher_help_content(*, config_dir: Path, initialized: bool) -> Text:
     content.append(_format_init_command("xagent start", config_dir=config_dir), style="cyan")
     content.append("\n    Start the Agent with API; connect other channels on demand.\n")
     content.append("  ")
-    content.append(_format_init_command("xagent channel <api|weixin> connect|disconnect", config_dir=config_dir), style="cyan")
+    content.append(_format_init_command("xagent channel <api|weixin|feishu> connect|disconnect", config_dir=config_dir), style="cyan")
     content.append("\n    Connect or disconnect one channel; also available in the Channel menu.\n")
     content.append("  ")
     content.append(_format_init_command("xagent web start", config_dir=config_dir), style="cyan")
@@ -478,6 +481,8 @@ def _launcher_help_content(*, config_dir: Path, initialized: bool) -> Text:
 
     content.append("\nIntegrations:\n")
     content.append("  ")
+    content.append(_format_init_command("xagent feishu setup", config_dir=config_dir), style="cyan")
+    content.append("\n    Scan with Feishu, restart the Agent, then connect the Feishu channel.\n  ")
     content.append(_format_init_command("xagent weixin setup", config_dir=config_dir), style="cyan")
     content.append("\n    Configure Weixin, restart the Agent to apply changes, then connect with ")
     content.append(_format_init_command("xagent channel weixin connect", config_dir=config_dir), style="cyan")
@@ -535,6 +540,8 @@ def _run_managed_channel_action(config_dir: Path, channel: str, action: str) -> 
             config_dir=str(config_dir), channel=channel, channel_action=action,
         ))
     if action == "setup":
+        if channel == "feishu":
+            return handle_init_feishu(_launcher_args(config_dir=str(config_dir), force=True))
         if channel == CHANNEL_WEIXIN:
             already_configured = _weixin_channel_is_configured(config_dir)
             return handle_init_weixin(

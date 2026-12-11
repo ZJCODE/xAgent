@@ -28,7 +28,9 @@ def register_admin_access(app: FastAPI, resolve_admin) -> None:
         if request.method == "POST" and path == "/api/agent/voice/preview":
             return await call_next(request)
         mutation = request.method in {"POST", "PUT", "PATCH", "DELETE"}
-        admin_path = path.startswith(ADMIN_PREFIXES) or (path.startswith("/api/channels/") and path.endswith("/setup"))
+        # Channel setup resolves Web-local QR sessions before apply_channel_setup
+        # forwards the credentials to the runtime owner or acquires the offline lock.
+        admin_path = path.startswith(ADMIN_PREFIXES)
         if not mutation or not admin_path:
             return await call_next(request)
         server = resolve_admin()

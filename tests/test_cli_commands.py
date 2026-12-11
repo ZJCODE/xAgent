@@ -977,7 +977,7 @@ class CLICommandTests(unittest.TestCase):
         self.assertIn("Web        running", subtitle)
         self.assertIn("99999", subtitle)
         self.assertIn("Weixin     running", subtitle)
-        self.assertIn("Not configured: Image", subtitle)
+        self.assertIn("Not configured: Feishu, Image", subtitle)
         displayed_names = [line.split()[0] for line in subtitle.splitlines()
                            if line and line.split()[0] in {"Runtime", "Web", "API", "Weixin", "Voice", "Model", "Search", "Tasks"}]
         self.assertEqual(displayed_names, ["Runtime", "Web", "API", "Weixin", "Voice", "Model", "Search", "Tasks"])
@@ -989,7 +989,7 @@ class CLICommandTests(unittest.TestCase):
             options = _launcher_channel_options(Path(tmpdir))
         titles = [option.title for option in options]
 
-        self.assertEqual(titles, ["Chat", "API", "Weixin", "Back"])
+        self.assertEqual(titles, ["Chat", "API", "Weixin", "Feishu", "Back"])
         self.assertNotIn("All", titles)
         self.assertNotIn("Web", titles)
 
@@ -1939,7 +1939,7 @@ class CLICommandTests(unittest.TestCase):
 
         self.assertIn("xagent setup", setup_help)
         self.assertIn("xagent setup --force", resetup_help)
-        self.assertIn("xagent channel <api|weixin> connect|disconnect", setup_help)
+        self.assertIn("xagent channel <api|weixin|feishu> connect|disconnect", setup_help)
         self.assertIn("xagent channel weixin connect", setup_help)
         self.assertIn("restart the Agent to apply changes", setup_help)
         self.assertNotIn("--dir", setup_help)

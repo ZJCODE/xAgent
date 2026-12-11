@@ -33,6 +33,7 @@ class XAgentArgumentParser(argparse.ArgumentParser):
             "Setup:",
             "  setup       Configure the active agent",
             "  agents      Create, select, inspect, or remove agents",
+            "  feishu      Configure the Feishu channel",
             "  weixin      Configure the Weixin channel",
             "  update      Update xAgent using its current installation method",
             "",
@@ -106,7 +107,7 @@ def _add_channel_argument(
         action="append",
         default=None,
         metavar="CHANNELS",
-        help=f"Channel(s) to use: api, weixin, or comma-separated values (default: {default_label})",
+        help=f"Channel(s) to use: api, weixin, feishu, or comma-separated values (default: {default_label})",
     )
 
 
@@ -124,6 +125,12 @@ def _add_web_client_arguments(parser: argparse.ArgumentParser, *, open_by_defaul
         )
     else:
         parser.add_argument("--open", action="store_true", dest="open_browser", help="Open the web client in a browser")
+
+
+def _add_feishu_setup_arguments(parser: argparse.ArgumentParser) -> None:
+    _add_agent_argument(parser)
+    parser.add_argument("--app-id", help="Bind an existing Feishu app and enter its secret at the prompt")
+    parser.add_argument("--force", action="store_true", help="Replace the existing Feishu binding")
 
 
 def _add_weixin_setup_arguments(parser: argparse.ArgumentParser) -> None:
@@ -247,6 +254,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_web_lifecycle_subparsers(web_parser)
 
     for channel, setup_handler, add_arguments in (
+        ("feishu", setup.handle_init_feishu, _add_feishu_setup_arguments),
         ("weixin", setup.handle_init_weixin, _add_weixin_setup_arguments),
     ):
         channel_parser = subparsers.add_parser(channel, help=f"Configure the {channel} channel")
@@ -254,9 +262,15 @@ def build_parser() -> argparse.ArgumentParser:
         channel_setup = channel_sub.add_parser("setup", help=f"Configure {channel}")
         add_arguments(channel_setup)
         channel_setup.set_defaults(handler=setup_handler)
+        if channel == "feishu":
+            group = channel_sub.add_parser("group", help="Manage natural participation for one Feishu group")
+            _add_agent_argument(group)
+            group.add_argument("chat_id", help="Feishu group chat ID (oc_...)")
+            group.add_argument("mode", choices=("on", "off", "status"))
+            group.set_defaults(handler=setup.handle_feishu_group)
 
     channel_parser = subparsers.add_parser("channel", help="Connect or disconnect one channel")
-    channel_parser.add_argument("channel", choices=("api", "weixin", "voice"), metavar="{api,weixin}")
+    channel_parser.add_argument("channel", choices=("api", "weixin", "feishu", "voice"), metavar="{api,weixin,feishu}")
     channel_parser.add_argument("channel_action", choices=("connect", "disconnect"))
     _add_agent_argument(channel_parser)
     channel_parser.set_defaults(handler=agent_runtime.handle_channel_connection)

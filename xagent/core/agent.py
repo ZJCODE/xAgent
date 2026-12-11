@@ -463,20 +463,26 @@ class Agent:
             )
             return view, recent, relationships
 
-        reads = [
-            asyncio.create_task(history_context()),
-            asyncio.create_task(self.memory_handler.get_recent_context()),
-            asyncio.create_task(self._notebook_context_for_turn(user_msg)),
-            asyncio.create_task(asyncio.to_thread(self._skills_catalog_context)),
-        ]
-        try:
-            history, memory_context, notebook_context, skills_catalog = await asyncio.gather(*reads)
-        except BaseException:
-            for read in reads:
-                read.cancel()
-            await asyncio.gather(*reads, return_exceptions=True)
-            raise
-        working_context, recent_messages, relationship_context = history
+        if user_msg.room_name and (user_msg.metadata or {}).get("room_scoped"):
+            working_context = WorkingContextView()
+            recent_messages = [user_msg]
+            relationship_context = memory_context = notebook_context = ""
+            skills_catalog = await asyncio.to_thread(self._skills_catalog_context)
+        else:
+            reads = [
+                asyncio.create_task(history_context()),
+                asyncio.create_task(self.memory_handler.get_recent_context()),
+                asyncio.create_task(self._notebook_context_for_turn(user_msg)),
+                asyncio.create_task(asyncio.to_thread(self._skills_catalog_context)),
+            ]
+            try:
+                history, memory_context, notebook_context, skills_catalog = await asyncio.gather(*reads)
+            except BaseException:
+                for read in reads:
+                    read.cancel()
+                await asyncio.gather(*reads, return_exceptions=True)
+                raise
+            working_context, recent_messages, relationship_context = history
         turn_channel = getattr(user_msg, "channel", None)
         select_names = getattr(self.tool_manager, "select_tool_names", None)
         select_specs = getattr(self.tool_manager, "select_tool_specs", None)

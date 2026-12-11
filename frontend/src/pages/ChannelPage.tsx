@@ -1,6 +1,7 @@
 import { ArrowUpRight, Globe2, MessageCircle, Play, RefreshCw } from "lucide-react";
 import { useRef, useState } from "react";
 import { useAgentRuntime } from "../context/AgentRuntimeContext";
+import { FeishuSetupDialog } from "../components/FeishuSetupDialog";
 import { WeixinSetupDialog } from "../components/WeixinSetupDialog";
 import { Button, IconButton, PageShell, PageToolbar } from "../components/ui";
 import { useAgentSession } from "../context/AgentSessionContext";
@@ -13,11 +14,11 @@ import type { ChannelId, ChannelStatus } from "../types";
 type ConnectionAction = "connect" | "disconnect";
 type RuntimeAction = "start" | "restart";
 
-function isSetupChannel(channel: ChannelId): channel is "weixin" {
-  return channel === "weixin";
+function isSetupChannel(channel: ChannelId): channel is "weixin" | "feishu" {
+  return channel === "weixin" || channel === "feishu";
 }
 
-const CHANNEL_ICONS = { api: Globe2, weixin: MessageCircle };
+const CHANNEL_ICONS = { api: Globe2, weixin: MessageCircle, feishu: MessageCircle };
 
 function ChannelRow({
   channel,
@@ -27,7 +28,7 @@ function ChannelRow({
   disabled,
 }: {
   channel: ChannelStatus;
-  onSetup: (channel: "weixin") => void;
+  onSetup: (channel: "weixin" | "feishu") => void;
   onConnection: (channel: ChannelId, action: ConnectionAction) => void;
   pending?: ConnectionAction;
   disabled: boolean;
@@ -39,6 +40,7 @@ function ChannelRow({
 
   const descriptions = {
     api: t("为网页、语音、智能硬件与第三方应用提供本地连接服务", "Powers Web UI, live voice, paired devices, and local apps"),
+    feishu: t("私聊智能体，或在飞书群聊和话题中 @ 它", "Message your Agent directly or mention it in a Feishu group or thread"),
     weixin: t("绑定个人微信号，在微信中随时与同一个智能体聊天", "Chat with your Agent directly in WeChat"),
   };
 
@@ -91,8 +93,8 @@ function ChannelRow({
           </Button>
         ) : null}
         {isSetupChannel(channel.id) ? (
-          <Button type="button" variant={channel.ready ? "ghost" : "primary"} onClick={() => onSetup("weixin")}>
-            {channel.ready ? t("重新扫码配置", "Configure") : t("扫码绑定微信", "Scan QR to bind")}
+          <Button type="button" variant={channel.ready ? "ghost" : "primary"} onClick={() => { if (isSetupChannel(channel.id)) onSetup(channel.id); }}>
+            {channel.ready ? t("重新扫码配置", "Configure") : t("扫码绑定", "Scan QR to bind")}
             <ArrowUpRight size={14} />
           </Button>
         ) : null}
@@ -115,7 +117,9 @@ export function ChannelPage() {
     currentAgent.current = selectedAgent;
     sessionEpoch.current += 1;
   }
-  const [setupChannelId, setSetupChannelId] = useState<"weixin" | null>(null);
+  const [setup, setSetup] = useState<{ channel: "weixin" | "feishu"; epoch: number } | null>(null);
+  const setupChannelId = setup?.epoch === sessionEpoch.current ? setup.channel : null;
+  const SetupDialog = setupChannelId === "feishu" ? FeishuSetupDialog : WeixinSetupDialog;
   const runAction = async (action: RuntimeAction) => {
     const result = await runtimeAction(action);
     if (!result) return;
@@ -158,8 +162,8 @@ export function ChannelPage() {
   return (
     <PageShell className="channels-page">
       <PageToolbar
-        title={t("微信与外部通道", "Weixin & Channels")}
-        subtitle={t("同一个智能体，在微信与网页间保持连续记忆。", "One Agent, connected everywhere.")}
+        title={t("聊天渠道", "Chat channels")}
+        subtitle={t("管理智能体的微信、飞书和网页连接。", "One Agent, connected everywhere.")}
         backLabel={t("返回设置", "Settings")}
         onBack={() => navigate("/agent")}
         actions={
@@ -213,7 +217,7 @@ export function ChannelPage() {
             <ChannelRow
               key={channel.id}
               channel={channel}
-              onSetup={setSetupChannelId}
+              onSetup={id => setSetup({ channel: id, epoch: renderEpoch })}
               onConnection={(id, action) => void runConnection(id, action)}
               pending={connectionPending[channel.id]}
               disabled={busy || !runtime?.runtime_ready}
@@ -223,11 +227,11 @@ export function ChannelPage() {
       </div>
 
       {setupChannelId ? (
-        <WeixinSetupDialog
-          onClose={() => setSetupChannelId(null)}
+        <SetupDialog key={selectedAgent}
+          onClose={() => setSetup(null)}
           onComplete={() => {
             if (renderEpoch !== sessionEpoch.current) return;
-            toast.success(t("微信绑定设置已保存，重启智能体后生效。", "Weixin settings saved. Restart the Agent to apply."));
+            toast.success(t("绑定设置已保存，重启智能体后生效。", "Channel settings saved. Restart the Agent to apply."));
             void load();
             void refreshAgents();
           }}
