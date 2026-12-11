@@ -1,5 +1,6 @@
 import asyncio
 from datetime import datetime, timedelta, timezone
+from io import BytesIO
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,6 +12,8 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import uvicorn
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import JSONResponse, Response
+from PIL import Image
 
 from xagent.core.runtime.task_receipts import DeliveryRejectedError
 from xagent.core.runtime.tasks import AsyncTaskScheduler, current_delivery_context, enqueue_scheduled_task, get_scheduled_task
@@ -36,6 +39,7 @@ class FeishuBindingTests(unittest.TestCase):
                 self.assertEqual(app_preset["name"], "jun")
                 self.assertIn("im:message.group_msg", addons["scopes"]["tenant"])
                 self.assertIn("im:chat.members:read", addons["scopes"]["tenant"])
+                self.assertIn("im:resource", addons["scopes"]["tenant"])
                 on_qr_code({"url": "https://example.test/auth", "expire_in": 60})
                 return {"client_id": "cli_test", "client_secret": "private-value"}
 
@@ -98,6 +102,11 @@ class FeishuTransportTests(unittest.IsolatedAsyncioTestCase):
         outgoing = asyncio.Queue()
         frames = asyncio.Queue()
         recalled = set()
+        buffer = BytesIO()
+        Image.new("RGB", (2, 2)).save(buffer, format="PNG")
+        png = buffer.getvalue()
+        pdf = b"%PDF-1.7\nfixture file"
+        downloads, uploads = [], []
 
         @app.websocket("/events")
         async def events(ws: WebSocket):
@@ -124,6 +133,23 @@ class FeishuTransportTests(unittest.IsolatedAsyncioTestCase):
             if "/chats/" in endpoint:
                 return {"code": 0, "data": {"chat_mode": "group", "name": "示例群",
                         "group_message_type": "thread" if endpoint.endswith("/oc_topics") else "chat"}}
+            if "/resources/" in endpoint:
+                resource = endpoint.rsplit("/", 1)[-1]
+                downloads.append((endpoint.split("/")[-3], resource, request.query_params["type"]))
+                if resource == "img_v2_fixture":
+                    return Response(png, media_type="image/png")
+                if resource == "file_v2_fixture":
+                    return Response(pdf, media_type="application/pdf")
+                if resource in {"file_v2_audio", "file_v2_video"}:
+                    return Response(resource.encode(), media_type="application/octet-stream")
+                return JSONResponse({"code": 234003, "msg": "Resource unavailable"}, status_code=400)
+            if endpoint in {"open-apis/im/v1/images", "open-apis/im/v1/files"}:
+                async with request.form() as form:
+                    if endpoint.endswith("/images"):
+                        uploads.append(("image", form["image_type"], await form["image"].read()))
+                        return {"code": 0, "data": {"image_key": "img_v2_uploaded"}}
+                    uploads.append((form["file_type"], form["file_name"], await form["file"].read()))
+                    return {"code": 0, "data": {"file_key": "file_v2_uploaded"}}
             if "/messages" in endpoint:
                 await outgoing.put((endpoint, await request.json()))
                 if endpoint in recalled:
@@ -135,16 +161,29 @@ class FeishuTransportTests(unittest.IsolatedAsyncioTestCase):
         serving = asyncio.create_task(server.serve(sockets=[server_socket]))
 
         captured = []
+        workspace = root / "workspace"
+        workspace.mkdir()
+        (workspace / "chart.png").write_bytes(png)
+        (workspace / "report.pdf").write_bytes(pdf)
         class Agent:
             message_storage = MessageStorage(str(root / "history.sqlite3"))
             tool_manager = ToolManager()
+            workspace_dir = workspace
             async def chat_events(self, **kwargs):
                 ctx = current_delivery_context()
                 captured.append((kwargs, enqueue_scheduled_task(
                     task_type="message", content="reminder", run_at=datetime.now(timezone.utc) + timedelta(seconds=10),
                     tasks_dir=root / "tasks", channel=ctx.channel, user_id=ctx.user_id, target=ctx.target,
                 )))
-                yield {"type": "message_done", "content": "reply"}
+                if kwargs["attachments"]:
+                    received = kwargs["attachments"][0]
+                    if received["source_resource_type"] in {"audio", "video"}:
+                        names = [received["path"]]
+                    else:
+                        names = ["chart.png", "report.pdf"] if kwargs["room_name"] else ["chart.png"]
+                    yield {"type": "message_done", "content": "", "attachments": [{"path": n} for n in names]}
+                else:
+                    yield {"type": "message_done", "content": "reply"}
 
         config = save_binding(root, {"app_id": "cli_fixture", "app_secret": "fixture"})
         adapter = FeishuAdapter(Agent(), config, root)
@@ -154,11 +193,14 @@ class FeishuTransportTests(unittest.IsolatedAsyncioTestCase):
         adapter.runtime_status = lambda state: ready.set() if state == "connected" else None
         transport = asyncio.create_task(adapter.run())
 
-        def emit(msg_id, chat, *, group=False, mention=False, thread="", text=None, sender="ou_person", parent=""):
+        def emit(msg_id, chat, *, group=False, mention=False, thread="", text=None, sender="ou_person", parent="",
+                 message_type="text", content=None):
             from lark_channel.ws.pb.pbbp2_pb2 import Frame
             millis = str(int(time.time() * 1000))
             message = {"message_id": msg_id, "chat_id": chat, "chat_type": "group" if group else "p2p",
-                       "message_type": "text", "content": json.dumps({"text": ("@_user_1 " if mention else "") + (text or "hello")}),
+                       "message_type": message_type,
+                       "content": json.dumps(content if content is not None else {
+                           "text": ("@_user_1 " if mention else "") + (text or "hello")}),
                        "create_time": millis, "thread_id": thread, "parent_id": parent}
             if mention:
                 message["mentions"] = [{"key": "@_user_1", "id": {"open_id": "ou_bot"}, "name": "Bot"}]
@@ -263,6 +305,52 @@ class FeishuTransportTests(unittest.IsolatedAsyncioTestCase):
             emit("om_reply", "oc_group", group=True, text="提醒我", parent="om_out")
             await asyncio.wait_for(outgoing.get(), 5)
             self.assertEqual(captured[-1][0]["user_message"], "提醒我")
+
+            emit("om_photo", "oc_private", message_type="image", content={"image_key": "img_v2_fixture"})
+            endpoint, body = await asyncio.wait_for(outgoing.get(), 10)
+            self.assertTrue(endpoint.endswith("/messages"))
+            self.assertEqual((body["receive_id"], body["msg_type"]), ("oc_private", "image"))
+            self.assertEqual(json.loads(body["content"]), {"image_key": "img_v2_uploaded"})
+            photo, = captured[-1][0]["attachments"]
+            self.assertEqual(photo["kind"], "image")
+            self.assertEqual((workspace / photo["path"]).read_bytes(), png)
+
+            emit("om_document", "oc_topics", group=True, mention=True, thread="omt_media", message_type="post",
+                 content={"zh_cn": {"content": [[{"tag": "text", "text": "请查看"},
+                                                {"tag": "file", "file_key": "file_v2_fixture", "file_name": "文档.pdf"}]]}})
+            for expected, uploaded in (("image", "img_v2_uploaded"), ("file", "file_v2_uploaded")):
+                endpoint, body = await asyncio.wait_for(outgoing.get(), 10)
+                self.assertTrue(endpoint.endswith("/om_document/reply"))
+                self.assertTrue(body["reply_in_thread"])
+                self.assertEqual(body["msg_type"], expected)
+                self.assertEqual(json.loads(body["content"]), {f"{expected}_key": uploaded})
+            turn = captured[-1][0]
+            self.assertIn("请查看", turn["user_message"])
+            document, = turn["attachments"]
+            self.assertEqual((document["kind"], document["source_message_id"]), ("file", "om_document"))
+            self.assertEqual(document["mime_type"], "application/pdf")
+            self.assertEqual((workspace / document["path"]).read_bytes(), pdf)
+            self.assertEqual(downloads, [("om_photo", "img_v2_fixture", "image"),
+                                         ("om_document", "file_v2_fixture", "file")])
+            self.assertEqual(uploads, [("image", "message", png), ("image", "message", png),
+                                       ("stream", "report.pdf", pdf)])
+
+            emit("om_missing", "oc_private", message_type="file",
+                 content={"file_key": "file_v2_missing", "file_name": "missing.pdf"})
+            await asyncio.wait_for(outgoing.get(), 10)
+            self.assertIn("Could not download missing.pdf", captured[-1][0]["user_message"])
+            self.assertFalse(captured[-1][0]["attachments"])
+
+            for wire_type, resource_type, suffix in (("audio", "audio", "opus"), ("media", "video", "mp4")):
+                message_id, resource = f"om_{resource_type}", f"file_v2_{resource_type}"
+                emit(message_id, "oc_private", message_type=wire_type, content={"file_key": resource})
+                _, body = await asyncio.wait_for(outgoing.get(), 10)
+                self.assertEqual(body["msg_type"], wire_type)
+                self.assertEqual(downloads[-1], (message_id, resource, "file"))
+                upload_type, name, payload = uploads[-1]
+                self.assertEqual(upload_type, suffix)
+                self.assertTrue(name.endswith(f".{suffix}"))
+                self.assertEqual(payload, resource.encode())
         finally:
             await adapter.stop()
             frames.put_nowait(None)

@@ -67,9 +67,17 @@ function ChannelRow({
         <p>{(failed || !channel.ready) && channel.detail ? channel.detail : descriptions[channel.id]}</p>
         {channel.id === "feishu" && (
           <details className="group-permission-help">
-            <summary>{t("群消息和发言人姓名需要哪些权限？", "Which permissions enable group messages and sender names?")}</summary>
-            <p>{t("如需接收群内普通消息，请在飞书开放平台开通", "To receive ordinary group messages, enable")} <code>im:message.group_msg</code>{t("权限。", " in the Feishu developer console.")}</p>
+            <summary>{t("飞书权限说明", "Feishu permissions")}</summary>
+            <p>
+              {t("请在", "In the ")}
+              <a href="https://open.feishu.cn/app" target="_blank" rel="noreferrer" className="underline">
+                {t("飞书开放平台", "Feishu Developer Console")}
+              </a>
+              {t("的「权限管理」中开通所需权限，然后发布应用新版本。", ", enable the required scopes under Permissions, then publish a new app version.")}
+            </p>
+            <p>{t("如需接收群内普通消息，请开通", "To receive ordinary group messages, enable")} <code>im:message.group_msg</code>{t("权限。", ".")}</p>
             <p>{t("如需显示群成员姓名，请开通", "To display group members' names, enable")} <code>im:chat.members:read</code>{t("权限。", ".")}</p>
+            <p>{t("如需收发图片和文件，请开通", "To send and receive images and files, enable")} <code>im:resource</code>{t("权限。", ".")}</p>
           </details>
         )}
       </div>

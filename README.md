@@ -59,9 +59,11 @@ xagent start --agent my-agent
 xagent channel feishu connect --agent my-agent
 ```
 
-If the Agent is already running when you bind it, restart it before connecting. For an existing Feishu application, use `xagent feishu setup --app-id cli_xxx` and enter the secret at the prompt. Enable its bot capability, subscribe to `im.message.receive_v1` over WebSocket, and publish the configuration. The QR flow requests application scopes for direct messages, group mentions and ordinary group messages, sending as the bot, reading the chat mode, and resolving group sender names (`im:message.p2p_msg:readonly`, `im:message.group_at_msg:readonly`, `im:message.group_msg`, `im:message:send_as_bot`, `im:chat:read`, `im:chat.members:read`).
+If the Agent is already running when you bind it, restart it before connecting. For an existing Feishu application, use `xagent feishu setup --app-id cli_xxx` and enter the secret at the prompt. Enable its bot capability, subscribe to `im.message.receive_v1` over WebSocket, and publish the configuration. The QR flow requests application scopes for direct messages, group mentions and ordinary group messages, sending as the bot, reading the chat mode, resolving group sender names, and exchanging attachments (`im:message.p2p_msg:readonly`, `im:message.group_at_msg:readonly`, `im:message.group_msg`, `im:message:send_as_bot`, `im:chat:read`, `im:chat.members:read`, `im:resource`).
 
 Each Agent connects its own bot. Send the bot a text message privately or @mention it in a group or topic. Ask for a reminder in that conversation to have it delivered there. Topic delivery requires the original reply target to remain available. The Agent and Feishu connection must be available for delivery.
+
+The bot can receive images, files, video, and voice messages in direct messages and groups. Received files are saved in the Agent workspace. The Agent can inspect images when its model supports vision and can reply with workspace attachments in the same conversation. For an existing app, enable `im:resource` in the Feishu developer console and publish a new app version.
 
 Add the bot to a group and it will use that group's recent conversation to decide when to speak. Mention it or reply to its message to request an action. If an existing app only receives mentions, enable the tenant scope `im:message.group_msg` in the Feishu developer console and publish a new version. To show group speakers by name, enable `im:chat.members:read` and publish the app. Group messages still work if a name is unavailable.
 

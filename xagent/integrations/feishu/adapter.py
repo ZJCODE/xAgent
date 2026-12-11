@@ -15,9 +15,11 @@ from ...core.runtime.ownership import runtime_paths
 from ...core.runtime.task_receipts import DeliveryRejectedError, DeliveryUncertainError, journal_delivery
 from ...core.runtime.tasks import ScheduledDeliveryContext, scheduled_delivery_context
 from ...schemas import Message, RoleType
+from ...schemas.attachment import ATTACHMENT_METADATA_KEY, attachment_manifest_markdown, attachment_markdown
 from ...utils.text_chunks import split_text
 from ..group_chat import GroupChat
 from .binding import secret_path
+from .media import outbound_attachments, outbound_media
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +53,9 @@ class FeishuAdapter:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as exc:
                 raise RuntimeError("Another local Agent is connected to this Feishu app") from exc
-            credentials = {"app_id": self.app_id, "app_secret": self.secret_file.read_text().strip(), "domain": self.domain}
+            workspace = getattr(self.agent, "workspace_dir", None)
+            credentials = {"app_id": self.app_id, "app_secret": self.secret_file.read_text().strip(),
+                           "domain": self.domain, "workspace": str(workspace) if workspace else None}
             self.process = await asyncio.create_subprocess_exec(
                 sys.executable, "-m", "xagent.integrations.feishu.transport",
                 stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, limit=2**22,
@@ -100,7 +104,7 @@ class FeishuAdapter:
         self.process.stdin.write((json.dumps(data, ensure_ascii=False) + "\n").encode())
         await self.process.stdin.drain()
 
-    async def _send(self, target, text, key, *, quote_source=False):
+    async def _send(self, target, text, key, *, quote_source=False, media=None):
         if target.get("app_id") != self.app_id or not target.get("chat_id"):
             raise DeliveryRejectedError("Feishu conversation belongs to a different or missing binding")
         thread = bool(target.get("room_name") and target.get("thread_id"))
@@ -113,7 +117,8 @@ class FeishuAdapter:
         receipt = asyncio.get_running_loop().create_future()
         self._receipts[request] = receipt
         try:
-            await self._write({"id": request, "chat_id": target["chat_id"], "text": text, "options": options})
+            await self._write({"id": request, "chat_id": target["chat_id"],
+                               "message": media if media is not None else {"text": text}, "options": options})
             result = await asyncio.wait_for(receipt, 90)
         except (OSError, asyncio.TimeoutError) as exc:
             raise DeliveryUncertainError("Feishu did not acknowledge the send") from exc
@@ -124,6 +129,8 @@ class FeishuAdapter:
             if isinstance(code, int) and code > 0:
                 raise DeliveryRejectedError(f"Feishu rejected the message (code {code})",
                                             retryable=result.get("retryable", False))
+            if result.get("error") == "upload_failed":
+                raise DeliveryRejectedError("Feishu could not upload the attachment")
             raise DeliveryUncertainError("Feishu did not confirm delivery")
         ids = result.get("sent_ids") or []
         if target.get("room_name"):
@@ -152,12 +159,16 @@ class FeishuAdapter:
                 await self._agent_reply(data, target)
                 return
             target["room_display_name"] = data.get("room_display_name", "")
-            message = Message(content=data["text"], role=RoleType.USER, channel="feishu",
+            attachments = data.get("attachments", [])
+            content = "\n\n".join(filter(None, [data["text"], attachment_manifest_markdown(attachments)]))
+            message = Message(content=content, role=RoleType.USER, channel="feishu",
                               sender_id=data["user_id"], recipient_id=chat, room_name=room,
                               metadata={"room_display_name": target["room_display_name"],
                                         "sender_name": data["sender_name"], "message_id": data["message_id"],
                                         "parent_id": data.get("parent_id"), "addressed": data["mentioned_bot"],
                                         "addressed_elsewhere": bool(data.get("has_mentions") and not data["mentioned_bot"])})
+            if attachments:
+                message.metadata[ATTACHMENT_METADATA_KEY] = attachments
             if data.get("time_ms"):
                 message.timestamp = data["time_ms"] / 1000
             key = f"{self.app_id}:{data['message_id']}"
@@ -176,6 +187,7 @@ class FeishuAdapter:
             events = self.agent.chat_events(
                 user_message=data["text"], user_id=ctx.user_id, sender_name=data["sender_name"],
                 channel="feishu", room_name=room, inbox_kind="user_turn", stream=False,
+                attachments=data.get("attachments"),
                 extra_message_metadata=({"room_scoped": True, "room_display_name": target["room_display_name"]}
                                         if room else {"room_history_namespace": self.group_chat.archive_namespace,
                                                       "event_namespace": self.group_chat.event_namespace}),
@@ -186,15 +198,33 @@ class FeishuAdapter:
                 part = 0
                 async for event in events:
                     if event.get("type") == "message_done":
-                        text = event.get("content")
+                        text, files = outbound_attachments(event, getattr(self.agent, "workspace_dir", None))
                     elif event.get("type") == "error":
-                        text = "Agent processing failed. Please try again."
+                        text, files = "Agent processing failed. Please try again.", {}
                     else:
                         continue
+                    if not (text or files):
+                        continue
+                    part += 1
+                    key = f"{self.app_id}:{data['message_id']}:{part}"
                     if text:
-                        part += 1
-                        await self._send(target, text, f"{self.app_id}:{data['message_id']}:{part}",
-                                         quote_source=quote() if quote else False)
+                        await self._send(target, text, key, quote_source=bool(quote and quote()))
+                    for index, (path, attachment) in enumerate(files.items()):
+                        await self._send_attachment(target, path, attachment, f"{key}:media:{index}", quote)
+
+    async def _send_attachment(self, target, path, attachment, key, quote):
+        try:
+            media = outbound_media(path, attachment)
+            caption = attachment.get("caption", "")
+            if caption:
+                await self._send(target, caption, f"{key}:caption", quote_source=bool(quote and quote()))
+            await self._send(target, attachment_markdown(attachment), key,
+                             quote_source=bool(quote and quote()), media=media)
+            return
+        except (OSError, ValueError, DeliveryRejectedError, DeliveryUncertainError) as exc:
+            logger.warning("Feishu attachment delivery issue for %s: %s", path.name, exc)
+        await self._send(target, f"Could not confirm delivery of {path.name}.", f"{key}:notice",
+                         quote_source=bool(quote and quote()))
 
     def _can_handle_scheduled_task(self, task):
         return task.kind == "task" and task.delivery_channel == "feishu"

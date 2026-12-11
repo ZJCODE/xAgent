@@ -8,6 +8,8 @@ import sys
 import time
 from threading import Lock
 
+from .media import MEDIA_KINDS, download_attachments
+
 
 class GroupInfoCache:
     """Cache the display name and chat mode from the same group-info request."""
@@ -66,7 +68,8 @@ async def inbound_message(groups, message):
     group = message.chat_type in {"group", "topic"}
     if not group and message.chat_type != "p2p":
         return None
-    if message.content.kind not in {"text", "post"}:
+    kind = message.content.kind
+    if kind not in {"text", "post", "media", *MEDIA_KINDS}:
         return None
     thread = message.conversation.thread_id
     name, mode = await groups.get(message.chat_id) if group else ("", None)
@@ -76,7 +79,7 @@ async def inbound_message(groups, message):
     topic = group and (thread or message.chat_type == "topic" or mode != "group")
     topic_id = (thread or message.raw.get("root_id") or message.message_id) if topic else ""
     return {
-        "text": message.body_text.strip() or message.content_text.strip(),
+        "text": (message.body_text.strip() or message.content_text.strip()) if kind in {"text", "post"} else "",
         "user_id": message.sender_id, "sender_name": sender_name,
         "chat_id": message.chat_id, "message_id": message.message_id,
         "thread_id": topic_id,
@@ -88,12 +91,19 @@ async def inbound_message(groups, message):
     }
 
 
-async def serve(channel, emit, reader):
+async def serve(channel, emit, reader, workspace):
     groups = GroupInfoCache(channel)
 
     async def on_message(message):
         data = await inbound_message(groups, message)
-        if data and data["text"]:
+        if data is None:
+            return
+        if message.resources:
+            data["text"], attachments = await download_attachments(channel, message, workspace, data["text"])
+            if attachments:
+                data["attachments"] = attachments
+                data["text"] = data["text"] or "The user sent attachments."
+        if data["text"]:
             emit({"kind": "message", **data})
 
     channel.on("message", on_message)
@@ -108,10 +118,11 @@ async def serve(channel, emit, reader):
         while line := await reader.readline():
             req = json.loads(line)
             try:
-                result = await channel.send(req["chat_id"], {"text": req["text"]}, req["options"])
+                result = await channel.send(req["chat_id"], req["message"], req["options"])
                 emit({"kind": "receipt", "id": req["id"], "ok": result.success,
                       "sent_ids": result.chunk_ids or ([result.message_id] if result.message_id else []),
                       "retryable": getattr(result.error, "retryable", False),
+                      "error": getattr(getattr(result.error, "code", None), "value", None),
                       "code": getattr(result.error, "raw_code", None)})
             except Exception:
                 emit({"kind": "receipt", "id": req["id"], "ok": False, "code": None})
@@ -152,10 +163,11 @@ def main():
         if not line:
             return
         credentials = json.loads(line)
+        workspace = credentials.pop("workspace")
         channel = FeishuChannel(**credentials, transport="ws", log_level=LogLevel.WARNING,
                                 policy=PolicyConfig(require_mention=False),
                                 safety=SafetyConfig(text_batch=TextBatchConfig(max_messages=1, delay_ms=0)))
-        await serve(channel, emit, reader)
+        await serve(channel, emit, reader, workspace)
 
     try:
         asyncio.run(run())
