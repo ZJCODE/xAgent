@@ -134,7 +134,7 @@ class MessageStorage:
                 (key, message.timestamp, message.model_dump_json()),
             )
 
-    async def recent_room_conversation(self, channel, archive_namespace, event_namespace, room, limit):
+    async def recent_room_conversation(self, channel, archive_namespace, event_namespace, room, limit, *, room_display_name=""):
         """Resume the recent conversation for this channel binding and room."""
         def read():
             with self._connect() as connection:
@@ -151,7 +151,24 @@ class MessageStorage:
                     ORDER BY timestamp DESC LIMIT ?
                 """, (archive_namespace + ":", channel, room,
                       event_namespace + ":", room, channel, limit)).fetchall()
-            return [Message.model_validate_json(row["message_json"]) for row in reversed(rows)]
+                messages = [Message.model_validate_json(row["message_json"]) for row in reversed(rows)]
+                if room_display_name and any(not m.metadata.get("room_display_name") for m in messages):
+                    # Older records have the routing ID alone. Fill only missing display metadata
+                    # for the same binding and room, preserving any titles recorded before a rename.
+                    for table, key, namespace in (
+                        ("room_history", "event_key", archive_namespace),
+                        ("messages", "json_extract(message_json,'$.metadata.event_id')", event_namespace),
+                    ):
+                        connection.execute(f"""
+                            UPDATE {table} SET message_json = json_set(message_json, '$.metadata.room_display_name', ?)
+                            WHERE instr({key}, ?) = 1 AND json_extract(message_json,'$.channel') = ?
+                              AND json_extract(message_json,'$.room_name') = ?
+                              AND coalesce(json_extract(message_json,'$.metadata.room_display_name'), '') = ''
+                        """, (room_display_name, namespace + ":", channel, room))
+                    for message in messages:
+                        if not message.metadata.get("room_display_name"):
+                            message.metadata["room_display_name"] = room_display_name
+            return messages
         return await asyncio.to_thread(read)
 
     def reserve_proactive_send(self, recipient: str, source: str) -> bool:

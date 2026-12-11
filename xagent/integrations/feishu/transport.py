@@ -2,12 +2,65 @@
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
 import json
 import sys
+import time
 from threading import Lock
 
 
-async def inbound_message(channel, modes, message):
+class GroupInfoCache:
+    """Cache the display name and chat mode from the same group-info request."""
+
+    def __init__(self, channel):
+        self.channel = channel
+        self.entries = OrderedDict()
+        self.roster_retry_after = OrderedDict()
+
+    async def get(self, chat_id):
+        cached = self.entries.get(chat_id)
+        if cached and time.monotonic() < cached[0]:
+            self.entries.move_to_end(chat_id)
+            return cached[1]
+        from lark_channel.api.im.v1.model.get_chat_request import GetChatRequest
+
+        # Keep the last known name during an outage. Unknown modes stay anchored.
+        name, mode = (cached[1][0] if cached else "", None)
+        ttl = 10
+        try:
+            request = GetChatRequest.builder().chat_id(chat_id).build()
+            response = await asyncio.wait_for(self.channel.client.im.v1.chat.aget(request), timeout=4)
+            if response.success() and response.data:
+                info = response.data
+                name = (info.name or "").strip()
+                mode = "topic" if info.group_message_type == "thread" else info.chat_mode
+                ttl = 60
+        except Exception:
+            pass  # Missing metadata must not prevent message delivery.
+        self.entries[chat_id] = (time.monotonic() + ttl, (name, mode))
+        self.entries.move_to_end(chat_id)
+        if len(self.entries) > 1024:
+            self.entries.popitem(last=False)
+        return name, mode
+
+    async def sender_name(self, chat_id, sender_id):
+        """Match this speaker by open ID in the SDK's cached group roster."""
+        if self.roster_retry_after.get(chat_id, 0) > time.monotonic():
+            return ""
+        try:
+            members = await asyncio.wait_for(self.channel.get_chat_members(chat_id, max_pages=50), timeout=4)
+        except Exception:
+            # Existing apps may not have the member-list scope yet.
+            self.roster_retry_after[chat_id] = time.monotonic() + 60
+            self.roster_retry_after.move_to_end(chat_id)
+            if len(self.roster_retry_after) > 1024:
+                self.roster_retry_after.popitem(last=False)
+            return ""
+        self.roster_retry_after.pop(chat_id, None)
+        return next(((member.name or "").strip() for member in members if member.id == sender_id), "")
+
+
+async def inbound_message(groups, message):
     if message.sender_is_bot or not message.sender_id or not message.message_id or not message.chat_id:
         return None
     group = message.chat_type in {"group", "topic"}
@@ -16,44 +69,30 @@ async def inbound_message(channel, modes, message):
     if message.content.kind not in {"text", "post"}:
         return None
     thread = message.conversation.thread_id
-    topic = bool(thread or message.chat_type == "topic")
-    if group and not topic:
-        mode = modes.get(message.chat_id)
-        if not mode:
-            # An ordinary group can display messages as topics. A topic root
-            # may have no thread_id until someone replies to it.
-            from lark_channel.api.im.v1.model.get_chat_request import GetChatRequest
-            request = GetChatRequest.builder().chat_id(message.chat_id).build()
-            try:
-                info = await channel.client.im.v1.chat.aget(request)
-                if info.success() and info.data:
-                    mode = "topic" if info.data.group_message_type == "thread" else info.data.chat_mode
-                    if mode:
-                        modes.set(message.chat_id, mode)
-            except Exception:
-                pass  # Unknown mode: keep the reply anchored to the source.
-        topic = mode != "group"
+    name, mode = await groups.get(message.chat_id) if group else ("", None)
+    sender_name = (message.sender_name or "").strip()
+    if group and (not sender_name or sender_name == message.sender_id):
+        sender_name = await groups.sender_name(message.chat_id, message.sender_id)
+    topic = group and (thread or message.chat_type == "topic" or mode != "group")
     topic_id = (thread or message.raw.get("root_id") or message.message_id) if topic else ""
     return {
         "text": message.body_text.strip() or message.content_text.strip(),
-        "user_id": message.sender_id, "sender_name": message.sender_name or "",
+        "user_id": message.sender_id, "sender_name": sender_name,
         "chat_id": message.chat_id, "message_id": message.message_id,
         "thread_id": topic_id,
         "parent_id": message.raw.get("parent_id", ""),
         "mentioned_bot": message.mentioned_bot,
         "has_mentions": bool(message.mentions),
         "time_ms": message.create_time,
-        "group": group,
+        "group": group, "room_display_name": name,
     }
 
 
 async def serve(channel, emit, reader):
-    from lark_channel import ChatModeCacheConfig
-    from lark_channel.channel.chat_mode import ChatModeCache
+    groups = GroupInfoCache(channel)
 
-    modes = ChatModeCache(ChatModeCacheConfig(ttl_seconds=60))
     async def on_message(message):
-        data = await inbound_message(channel, modes, message)
+        data = await inbound_message(groups, message)
         if data and data["text"]:
             emit({"kind": "message", **data})
 

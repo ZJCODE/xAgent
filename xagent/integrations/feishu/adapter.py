@@ -135,7 +135,8 @@ class FeishuAdapter:
     def _outgoing(target, text, ids):
         return Message(content=text, role=RoleType.ASSISTANT, sender_id="agent", channel="feishu",
                        recipient_id=target["room_name"], room_name=target["room_name"],
-                       metadata={"source_message_id": target["message_id"], "sent_ids": ids})
+                       metadata={"source_message_id": target["message_id"], "sent_ids": ids,
+                                 "room_display_name": target.get("room_display_name", "")})
 
     async def _send_and_record(self, target, key, text):
         ids = await self._send(target, text, key)
@@ -150,9 +151,11 @@ class FeishuAdapter:
             if not room:
                 await self._agent_reply(data, target)
                 return
+            target["room_display_name"] = data.get("room_display_name", "")
             message = Message(content=data["text"], role=RoleType.USER, channel="feishu",
                               sender_id=data["user_id"], recipient_id=chat, room_name=room,
-                              metadata={"sender_name": data["sender_name"], "message_id": data["message_id"],
+                              metadata={"room_display_name": target["room_display_name"],
+                                        "sender_name": data["sender_name"], "message_id": data["message_id"],
                                         "parent_id": data.get("parent_id"), "addressed": data["mentioned_bot"],
                                         "addressed_elsewhere": bool(data.get("has_mentions") and not data["mentioned_bot"])})
             if data.get("time_ms"):
@@ -173,7 +176,7 @@ class FeishuAdapter:
             events = self.agent.chat_events(
                 user_message=data["text"], user_id=ctx.user_id, sender_name=data["sender_name"],
                 channel="feishu", room_name=room, inbox_kind="user_turn", stream=False,
-                extra_message_metadata={"room_scoped": True} if instructions else None,
+                extra_message_metadata={"room_scoped": True, "room_display_name": target["room_display_name"]} if room else None,
                 channel_instructions=instructions,
                 event_id=f"feishu:{self.app_id}:{data['message_id']}",
             )

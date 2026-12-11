@@ -217,7 +217,8 @@ export function describeMessagePresentation(
   const type = String(message.type || "").trim().toLowerCase();
   const meta = message.metadata || {};
   const channelLabel = formatChannelLabel(message.channel, locale) || undefined;
-  const roomName = String(message.room_name || "").trim();
+  const roomId = String(message.room_name || "").trim();
+  const roomName = roomId && (String(meta.room_display_name || "").trim() || roomId);
 
   // 1. External environment / device observations
   if (role === "environment" || (type === "context_event" && role !== "assistant")) {
@@ -284,6 +285,7 @@ export function describeMessagePresentation(
 
     if (roomName) {
       targetLabel = roomName;
+      targetRawId = roomName !== roomId ? roomId : undefined;
     } else {
       const sub = meta.subconscious as Record<string, unknown> | undefined;
       const subRecipient =
@@ -335,7 +337,7 @@ export function describeMessagePresentation(
     visualKind: "person",
     actorLabel: resolvedSpeaker.label,
     actorRawId: resolvedSpeaker.rawId,
-    roomLabel: roomName && roomName !== message.sender_id ? roomName : undefined,
+    roomLabel: roomName && roomId !== message.sender_id ? roomName : undefined,
     channelLabel,
     originBadge: null,
     displayContent: String(message.content || ""),

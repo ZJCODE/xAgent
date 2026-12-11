@@ -23,12 +23,15 @@ class GroupChatTests(unittest.IsolatedAsyncioTestCase):
             direct = AsyncMock()
             ambient = AsyncMock()
             incoming = Message(role=RoleType.USER, channel="first", room_name="room", content="follow-up",
-                               metadata={"parent_id": "reply", "message_id": "next"})
+                               metadata={"parent_id": "reply", "message_id": "next", "room_display_name": "Garden"})
             await chat.handle(incoming, parent_room="room", accepting=lambda: True,
                               direct_reply=direct, ambient_reply=ambient)
             instructions, quote = direct.await_args.args
             context = json.loads(instructions.split("\n", 1)[1])
             self.assertEqual([m["text"] for m in context], ["first", "follow-up"])
+            rows = await agent.message_storage.get_messages()
+            self.assertEqual({m.channel: m.metadata.get("room_display_name") for m in rows},
+                             {"first": "Garden", "second": None})
             self.assertFalse(quote())
             ambient.assert_not_awaited()
 

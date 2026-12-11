@@ -167,3 +167,16 @@ test("shortens opaque anonymous Weixin IDs and formats concise timestamps", () =
   assert.equal(formatShortMessageTime(sameDaySec, fixedNow), "22:35");
   assert.equal(formatShortMessageTime(sameYearSec, fixedNow), "10-05 09:08");
 });
+
+test("shows the room title on both sides of a group conversation and falls back to the routing ID", () => {
+  const options = { agentLabel: "Test", directory: buildPersonDirectory([]), locale: "zh" };
+  const message = { channel: "feishu", room_name: "oc_group/thread", metadata: { room_display_name: "示例群" } };
+  const speaker = describeMessagePresentation({ ...message, role: "user", sender_id: "ou_member", sender_name: "小周" }, options);
+  assert.equal(speaker.roomLabel, "示例群");
+  assert.equal(speaker.actorLabel, "小周");
+  assert.equal(speaker.actorRawId, "ou_member");
+  const reply = describeMessagePresentation({ ...message, role: "assistant" }, options);
+  assert.equal(reply.targetLabel, "示例群");
+  assert.equal(reply.targetRawId, "oc_group/thread");
+  assert.equal(describeMessagePresentation({ ...message, role: "assistant", metadata: {} }, options).targetLabel, "oc_group/thread");
+});

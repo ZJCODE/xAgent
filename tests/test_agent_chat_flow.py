@@ -2061,12 +2061,13 @@ class AgentChatFlowTests(unittest.IsolatedAsyncioTestCase):
         events = [event async for event in agent.chat_events(
             user_message="group question", user_id="alice", room_name="room-1", channel="test-channel",
             channel_instructions="this group transcript",
-            extra_message_metadata={"room_scoped": True},
+            extra_message_metadata={"room_scoped": True, "room_display_name": "Garden"},
         )]
         self.assertIn("message_done", [event["type"] for event in events])
         prompt = repr(model_client.calls[0])
         self.assertIn("group question", prompt)
         self.assertIn("this group transcript", prompt)
+        self.assertEqual(storage.messages[-1].metadata.get("room_display_name"), "Garden")
         self.assertNotIn("private exchange", prompt)
         agent.memory_handler.get_recent_context.assert_not_called()
 

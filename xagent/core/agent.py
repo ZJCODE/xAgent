@@ -909,7 +909,7 @@ class Agent:
         room_name = inbox_item.room_name
         channel = inbox_item.channel
         trace_metadata = {key: user_metadata[key] for key in (
-            "turn_id", "event_id", "run_id", "scheduled_run_id", "attempt_id", "task_id", "source",
+            "turn_id", "event_id", "run_id", "scheduled_run_id", "attempt_id", "task_id", "source", "room_display_name",
         ) if key in user_metadata}
         msg_handler = self.message_handler
         model_name = getattr(self, "model", AgentConfig.DEFAULT_MODEL)

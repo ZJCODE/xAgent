@@ -12,8 +12,10 @@ from ..schemas import Message, RoleType
 
 def transcript(messages):
     entries = []
+    room_title = ""
     for msg in messages:
         meta = msg.metadata
+        room_title = meta.get("room_display_name") or room_title
         entry = {"text": msg.content, "time_ms": int(msg.timestamp * 1000)}
         if msg.role == RoleType.ASSISTANT:
             entry["self"] = True
@@ -30,6 +32,8 @@ def transcript(messages):
             elif meta.get("addressed_elsewhere"):
                 entry["addresses_someone_else"] = True
         entries.append(entry)
+    if room_title:
+        entries[-1]["room_display_name"] = room_title
     return json.dumps(entries, ensure_ascii=False)
 
 
@@ -64,7 +68,8 @@ class GroupChat:
             async with room.lock:
                 if not room.loaded:
                     history = await self.agent.message_storage.recent_room_conversation(
-                        self.channel, self.archive_namespace, self.event_namespace, name, room.messages.maxlen)
+                        self.channel, self.archive_namespace, self.event_namespace, name, room.messages.maxlen,
+                        room_display_name=message.metadata.get("room_display_name", ""))
                     for previous in history:
                         room.remember(previous)
                     room.loaded = True

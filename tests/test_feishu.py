@@ -7,7 +7,7 @@ import socket
 from tempfile import TemporaryDirectory
 import time
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import uvicorn
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
@@ -33,6 +33,7 @@ class FeishuBindingTests(unittest.TestCase):
             async def register(*, app_preset, on_qr_code, addons, source):
                 self.assertEqual(app_preset["name"], "jun")
                 self.assertIn("im:message.group_msg", addons["scopes"]["tenant"])
+                self.assertIn("im:chat.members:read", addons["scopes"]["tenant"])
                 on_qr_code({"url": "https://example.test/auth", "expire_in": 60})
                 return {"client_id": "cli_test", "client_secret": "private-value"}
 
@@ -49,6 +50,40 @@ class FeishuBindingTests(unittest.TestCase):
 
 class FeishuTransportTests(unittest.IsolatedAsyncioTestCase):
     """Exercise the installed SDK, its WS worker and the durable reminder target."""
+
+    async def test_missing_roster_permission_keeps_group_messages_and_avoids_repeated_lookups(self):
+        from xagent.integrations.feishu.transport import GroupInfoCache, inbound_message
+
+        channel = Mock()
+        channel.get_chat_members = AsyncMock(side_effect=PermissionError())
+        groups = GroupInfoCache(channel)
+        groups.get = AsyncMock(return_value=("Garden", "group"))
+        message = SimpleNamespace(sender_is_bot=False, sender_id="ou_user", sender_name=None,
+                                  message_id="om_first", chat_id="oc_one", chat_type="group",
+                                  content=SimpleNamespace(kind="text"), conversation=SimpleNamespace(thread_id=""),
+                                  raw={}, body_text="hello", mentioned_bot=False, mentions=[], create_time=1)
+        for _ in range(2):
+            inbound = await inbound_message(groups, message)
+            self.assertEqual((inbound["text"], inbound["user_id"], inbound["sender_name"]), ("hello", "ou_user", ""))
+        message.chat_id = "oc_another"
+        message.sender_name = "Jia"
+        self.assertEqual((await inbound_message(groups, message))["sender_name"], "Jia")
+        message.chat_type, message.sender_name = "p2p", None
+        self.assertEqual((await inbound_message(groups, message))["sender_name"], "")
+        channel.get_chat_members.assert_awaited_once()
+
+    async def test_group_info_cache_reuses_names_and_handles_an_unreadable_group(self):
+        from xagent.integrations.feishu.transport import GroupInfoCache
+
+        info = SimpleNamespace(name="Garden", group_message_type="thread", chat_mode="group")
+        lookup = AsyncMock(side_effect=[SimpleNamespace(success=lambda: True, data=info), TimeoutError()])
+        channel = Mock()
+        channel.client.im.v1.chat.aget = lookup
+        groups = GroupInfoCache(channel)
+        self.assertEqual(await groups.get("oc_first"), ("Garden", "topic"))
+        self.assertEqual(await groups.get("oc_first"), ("Garden", "topic"))
+        self.assertEqual(await groups.get("oc_other"), ("", None))
+        self.assertEqual(lookup.await_count, 2)
 
     async def test_mentions_replies_and_reminders_stay_in_the_original_conversation(self):
         tmp = TemporaryDirectory()
@@ -80,8 +115,12 @@ class FeishuTransportTests(unittest.IsolatedAsyncioTestCase):
                 return {"code": 0, "tenant_access_token": "tenant", "expire": 3600}
             if endpoint.endswith("bot/v3/info"):
                 return {"code": 0, "bot": {"open_id": "ou_bot", "app_name": "Bot"}}
+            if endpoint.endswith("/members"):
+                self.assertEqual(request.query_params["member_id_type"], "open_id")
+                return {"code": 0, "data": {"has_more": False, "items": [
+                    {"member_id": "ou_person", "name": "小林"}, {"member_id": "ou_member", "name": "小周"}]}}
             if "/chats/" in endpoint:
-                return {"code": 0, "data": {"chat_mode": "group",
+                return {"code": 0, "data": {"chat_mode": "group", "name": "示例群",
                         "group_message_type": "thread" if endpoint.endswith("/oc_topics") else "chat"}}
             if "/messages" in endpoint:
                 await outgoing.put((endpoint, await request.json()))
@@ -139,10 +178,16 @@ class FeishuTransportTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(endpoint.endswith("/messages"))
             self.assertEqual(body["receive_id"], "oc_group")
             self.assertEqual(json.loads(body["content"])["text"], "在呢")
+            ambient_context = adapter.agent.model_client.call.await_args.kwargs["messages"][0]["content"]
+            self.assertEqual(json.loads(ambient_context)[-1]["room_display_name"], "示例群")
+            self.assertEqual(json.loads(ambient_context)[-1]["name"], "小周")
             emit("om_topic", "oc_group", group=True, mention=True, thread="omt_topic")
             endpoint, body = await asyncio.wait_for(outgoing.get(), 12)
             self.assertTrue(endpoint.endswith("/om_topic/reply"))
             self.assertIs(body["reply_in_thread"], True)
+            self.assertIn("示例群", captured[-1][0]["channel_instructions"])
+            self.assertEqual(captured[-1][0]["sender_name"], "小林")
+            self.assertEqual(captured[-1][0]["extra_message_metadata"]["room_display_name"], "示例群")
             for msg_id, thread in [("om_dm", ""), ("om_dm_thread", "omt_private")]:
                 emit(msg_id, "oc_private", thread=thread)
                 endpoint, body = await asyncio.wait_for(outgoing.get(), 12)
@@ -160,6 +205,11 @@ class FeishuTransportTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(body["reply_in_thread"])
             self.assertEqual([kw["room_name"] for kw, _ in captured],
                              ["oc_group/omt_topic", None, None, "oc_group", "oc_topics/om_root"])
+            group_rows = await adapter.agent.message_storage.get_messages()
+            self.assertEqual([(m.role.value, m.metadata["room_display_name"]) for m in group_rows],
+                             [("user", "示例群"), ("assistant", "示例群")])
+            self.assertEqual(group_rows[0].metadata["sender_name"], "小周")
+            self.assertEqual(group_rows[0].sender_id, "ou_member")
             scheduler = AsyncTaskScheduler(
                 root / "tasks", can_handle=adapter._can_handle_scheduled_task,
                 execute=adapter.execute_scheduled_task, deliver=adapter.deliver_scheduled_task,

@@ -271,7 +271,7 @@ export function MessagePage() {
                       ) : null}
 
                       {metaSegments.map((seg) => (
-                        <span key={seg} className="message-context-meta">
+                        <span key={seg} className="message-context-meta" title={seg === presentation.roomLabel ? message.room_name : undefined}>
                           <span className="message-meta-dot" aria-hidden="true">·</span>
                           {seg}
                         </span>

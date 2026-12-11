@@ -90,6 +90,8 @@ class TaskDispatchService:
                 message = Message.create(content=str(result.get("content") or ""), role=RoleType.ASSISTANT,
                                          sender_id=getattr(self.agent, "_assistant_sender_id", "agent"))
                 message.room_name = task.target.get("room_name") if channel in MESSAGING_ADAPTERS else None
+                if message.room_name and task.target.get("room_display_name"):
+                    metadata["room_display_name"] = task.target["room_display_name"]
                 message.channel = channel
                 message.recipient_id = user_id
                 message.metadata.update(metadata)
