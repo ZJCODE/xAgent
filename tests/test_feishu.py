@@ -179,7 +179,7 @@ class FeishuTransportTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(body["receive_id"], "oc_group")
             self.assertEqual(json.loads(body["content"])["text"], "在呢")
             ambient_context = adapter.agent.model_client.call.await_args.kwargs["messages"][0]["content"]
-            self.assertEqual(json.loads(ambient_context)[-1]["room_display_name"], "示例群")
+            self.assertEqual(json.loads(ambient_context)[-1]["text"], "[示例群] 有人在不")
             self.assertEqual(json.loads(ambient_context)[-1]["name"], "小周")
             emit("om_topic", "oc_group", group=True, mention=True, thread="omt_topic")
             endpoint, body = await asyncio.wait_for(outgoing.get(), 12)

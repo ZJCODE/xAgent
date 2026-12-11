@@ -28,7 +28,7 @@ class GroupChatTests(unittest.IsolatedAsyncioTestCase):
                               direct_reply=direct, ambient_reply=ambient)
             instructions, quote = direct.await_args.args
             context = json.loads(instructions.split("\n", 1)[1])
-            self.assertEqual([m["text"] for m in context], ["first", "follow-up"])
+            self.assertEqual([m["text"] for m in context], ["[Garden] first", "[Garden] follow-up"])
             rows = await agent.message_storage.get_messages()
             self.assertEqual({m.channel: m.metadata.get("room_display_name") for m in rows},
                              {"first": "Garden", "second": None})

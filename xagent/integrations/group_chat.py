@@ -12,11 +12,9 @@ from ..schemas import Message, RoleType
 
 def transcript(messages):
     entries = []
-    room_title = ""
     for msg in messages:
         meta = msg.metadata
-        room_title = meta.get("room_display_name") or room_title
-        entry = {"text": msg.content, "time_ms": int(msg.timestamp * 1000)}
+        entry = {"text": msg.experience_content(), "time_ms": int(msg.timestamp * 1000)}
         if msg.role == RoleType.ASSISTANT:
             entry["self"] = True
             ids = meta.get("sent_ids") or []
@@ -32,8 +30,6 @@ def transcript(messages):
             elif meta.get("addressed_elsewhere"):
                 entry["addresses_someone_else"] = True
         entries.append(entry)
-    if room_title:
-        entries[-1]["room_display_name"] = room_title
     return json.dumps(entries, ensure_ascii=False)
 
 

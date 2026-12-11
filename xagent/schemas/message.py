@@ -145,11 +145,18 @@ class Message(BaseModel):
         )
 
     def experience_content(self) -> str:
-        """Include the file manifest in internal history for an attachment-only reply."""
-        if self.content.strip() or self.role != RoleType.ASSISTANT or self.type != MessageType.MESSAGE:
-            return self.content
-        attachments = self.metadata.get(ATTACHMENT_METADATA_KEY)
-        return attachment_manifest_markdown(attachments) if isinstance(attachments, list) else self.content
+        """Render message text for the Agent's context."""
+        text = self.content
+        if not text.strip() and self.role == RoleType.ASSISTANT and self.type == MessageType.MESSAGE:
+            attachments = self.metadata.get(ATTACHMENT_METADATA_KEY)
+            if isinstance(attachments, list):
+                text = attachment_manifest_markdown(attachments)
+        title = self.metadata.get("room_display_name")
+        if self.room_name and self.type == MessageType.MESSAGE and isinstance(title, str) and text.strip():
+            title = " ".join(title.split()).replace("[", "［").replace("]", "］")
+            if title:
+                return f"[{title}] {text}"
+        return text
 
     def to_experience_record(self) -> dict:
         return {
