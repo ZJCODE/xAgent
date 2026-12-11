@@ -9,6 +9,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import httpx
+
+from tests.test_model_limits import sdk_client, success_response
 from xagent.core.agent import Agent
 from xagent.core.config import ReplyType
 from xagent.core.handlers.model import ModelClient
@@ -121,6 +124,32 @@ class OutboundCodecTests(unittest.IsolatedAsyncioTestCase):
 
 
 class StructuredResponseFormatTests(unittest.IsolatedAsyncioTestCase):
+    async def test_deepseek_memory_projection_meets_json_mode_prompt_requirement(self):
+        api = MODEL_API_OPENAI_CHAT_COMPLETIONS
+        requests = []
+        projection = {"relationships": {}, "notes": []}
+
+        def handle(request):
+            body = json.loads(request.content)
+            requests.append(body)
+            prompt = " ".join(m["content"] for m in body["messages"] if m["role"] in {"system", "user"})
+            if body.get("response_format") == {"type": "json_object"} and "json" not in prompt.lower():
+                return httpx.Response(400, json={"error": {
+                    "code": "invalid_request_error",
+                    "message": "Prompt must contain the word 'json' in some form to use 'response_format' of type 'json_object'.",
+                }})
+            return success_response(api, json.dumps(projection))
+
+        async with sdk_client(api, handle) as client:
+            service = JournalLLMService(client=client, provider_name=PROVIDER_DEEPSEEK, model="deepseek-flash")
+            result = await service.update_memory_projections(
+                messages=[{"id": 1, "role": "user", "content": "早上好"}], participants=[],
+                existing_cards={}, existing_notes=[], related_notes=[],
+            )
+        self.assertEqual(result, projection)
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(requests[0]["response_format"], {"type": "json_object"})
+
     def test_provider_param_builders_map_response_format_cleanly(self):
         schema_fmt = SubconsciousLoop._build_response_format([
             ContactEntry(channel="api", user_id="alice", target={"user_id": "alice"}, last_seen=""),
