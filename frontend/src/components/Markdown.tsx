@@ -3,14 +3,16 @@ import { useLocale } from "../context/LocaleContext";
 
 interface MarkdownProps {
   content: string;
+  displayBody?: string;
   className?: string;
   renderImages?: boolean;
 }
 
-export function Markdown({ content, className = "", renderImages = true }: MarkdownProps) {
+export function Markdown({ content, displayBody, className = "", renderImages = true }: MarkdownProps) {
   const { t } = useLocale();
   const renderer = renderImages ? markdown : markdownWithoutImages;
   const document = splitMarkdownDocument(content || "");
+  const body = displayBody ?? document.body;
   return (
     <div className={`markdown-content ${className}`.trim()}>
       {document.frontmatter !== null ? (
@@ -19,7 +21,7 @@ export function Markdown({ content, className = "", renderImages = true }: Markd
           <pre>{document.frontmatter}</pre>
         </details>
       ) : null}
-      {document.body.trim() ? <div dangerouslySetInnerHTML={{ __html: renderer.render(document.body) }} /> : null}
+      {body.trim() ? <div dangerouslySetInnerHTML={{ __html: renderer.render(body) }} /> : null}
     </div>
   );
 }

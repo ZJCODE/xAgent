@@ -547,6 +547,7 @@ export interface FileNode {
 
 export interface FileReadResult extends FileNode {
   content: string;
+  display_body?: string;
   text?: boolean;
   blob_url?: string;
 }

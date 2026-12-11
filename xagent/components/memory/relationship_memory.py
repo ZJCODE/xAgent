@@ -12,14 +12,15 @@ import asyncio
 import hashlib
 import logging
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, replace
 from datetime import date
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+from uuid import NAMESPACE_URL, uuid5
 
 import yaml
 
-from .markdown_files import delete_markdown, read_source, split_frontmatter, write_markdown
+from .markdown_files import claim_paragraphs, delete_markdown, message_ids, read_source, split_frontmatter, write_markdown
 
 logger = logging.getLogger(__name__)
 
@@ -81,21 +82,109 @@ def speaker_address_name(user_id: str = "", display_name: str = "") -> str:
 
 
 @dataclass(frozen=True)
-class RelationshipCard:
-    """A single person's relationship card.
+class RelationshipClaim:
+    id: str
+    body: str
+    messages: tuple[int, ...]
 
-    ``key`` is the stable identity (``channel:user_id``). ``body`` is the
-    first-person card prose produced by the journal LLM service.
-    ``source.claims`` maps individual judgments to their supporting message IDs.
-    """
+    def to_dict(self) -> dict:
+        return {"id": self.id, "body": self.body, "messages": list(self.messages)}
+
+    @classmethod
+    def from_dict(cls, record: dict) -> RelationshipClaim:
+        if not isinstance(record, dict) or set(record) != {"id", "body", "messages"}:
+            raise ValueError("A stored relationship claim requires id, body and messages.")
+        for key in ("id", "body"):
+            if not isinstance(record[key], str) or not record[key].strip():
+                raise ValueError(f"Invalid relationship claim {key}.")
+        refs = record["messages"]
+        if not isinstance(refs, list) or any(type(i) is not int or i <= 0 for i in refs):
+            raise ValueError("Invalid relationship claim messages.")
+        return cls(record["id"], record["body"], tuple(sorted(set(refs))))
+
+
+def _legacy_claims(key: str, body: str, source: dict) -> tuple[tuple[RelationshipClaim, ...], dict]:
+    """Give unchanged legacy paragraphs repeatable IDs until the first structured write."""
+    source = source if isinstance(source, dict) else {}
+    provenance = read_source(source, body)
+    citations = provenance.get("claims", {})
+    claims = []
+    occurrences: dict[str, int] = {}
+    for text in claim_paragraphs(body):
+        occurrence = occurrences.get(text, 0)
+        occurrences[text] = occurrence + 1
+        claim_id = uuid5(NAMESPACE_URL, f"xagent:relationship/{key}\0{text}\0{occurrence}").hex
+        claims.append(RelationshipClaim(claim_id, text, tuple(citations.get(text, []))))
+
+    legacy = {}
+    if provenance.get("diary"):
+        legacy["diary"] = provenance["diary"]
+    # A manually edited legacy paragraph may no longer match its citation key.
+    # Keep those references at document scope without guessing an attribution.
+    refs = set(message_ids(source.get("messages")))
+    refs.difference_update(i for claim in claims for i in claim.messages)
+    raw_claims = source.get("claims")
+    if isinstance(raw_claims, dict):
+        for text, identifiers in raw_claims.items():
+            if text not in citations:
+                refs.update(message_ids(identifiers))
+    refs.update(message_ids(source.get("legacy_messages")))
+    if refs:
+        legacy["messages"] = sorted(refs)
+    return tuple(claims), legacy
+
+
+@dataclass(frozen=True, init=False)
+class RelationshipCard:
+    """Ordered claim records. body and source are compatibility views for prose readers."""
 
     key: str
-    body: str
-    display_name: str = ""
-    channel: str = ""
-    user_id: str = ""
-    updated: str = ""
-    source: Dict[str, Any] = field(default_factory=dict)
+    claims: tuple[RelationshipClaim, ...]
+    display_name: str
+    channel: str
+    user_id: str
+    updated: str
+    legacy_source: dict
+
+    def __init__(
+        self, key: str, body: str = "", display_name: str = "", channel: str = "",
+        user_id: str = "", updated: str = "", source: Optional[dict] = None, *,
+        claims: Sequence[RelationshipClaim | dict] | None = None, legacy_source: Optional[dict] = None,
+    ) -> None:
+        if claims is None:
+            claims, legacy_source = _legacy_claims(key, body, source or {})
+        else:
+            if body or source or not isinstance(claims, (list, tuple)):
+                raise ValueError("Structured relationship cards require a single claims list.")
+            claims = tuple(c if isinstance(c, RelationshipClaim) else RelationshipClaim.from_dict(c) for c in claims)
+            if len({c.id for c in claims}) != len(claims):
+                raise ValueError("Duplicate relationship claim ID.")
+        object.__setattr__(self, "key", key)
+        object.__setattr__(self, "claims", claims)
+        object.__setattr__(self, "display_name", display_name)
+        object.__setattr__(self, "channel", channel)
+        object.__setattr__(self, "user_id", user_id)
+        object.__setattr__(self, "updated", updated)
+        object.__setattr__(self, "legacy_source", read_source(legacy_source, ""))
+
+    @property
+    def body(self) -> str:
+        return "\n\n".join(claim.body for claim in self.claims)
+
+    @property
+    def source(self) -> dict:
+        citations = {c.body: list(c.messages) for c in self.claims if c.messages}
+        if not citations:
+            return dict(self.legacy_source)
+        refs = set(self.legacy_source.get("messages", []))
+        for claim in self.claims:
+            refs.update(claim.messages)
+        source = {"claims": citations, "messages": sorted(refs)}
+        if self.legacy_source.get("messages"):
+            source["legacy_messages"] = list(self.legacy_source["messages"])
+        if self.legacy_source.get("diary"):
+            source["diary"] = list(self.legacy_source["diary"])
+        return source
 
     @property
     def is_empty(self) -> bool:
@@ -105,8 +194,8 @@ class RelationshipCard:
 class RelationshipStore:
     """Store relationship cards as one markdown file per person.
 
-    Files live under ``<root>/<channel>/<user_id>.md``. Each file starts with
-    YAML frontmatter owned by this store, followed by the LLM-managed card body.
+    Files live under ``<root>/<channel>/``. YAML frontmatter holds metadata and
+    ordered judgments. Older files carry their prose after the frontmatter.
     """
 
     def __init__(self, relationships_dir: str) -> None:
@@ -164,7 +253,7 @@ class RelationshipStore:
     async def read_card(self, key: str) -> Optional[RelationshipCard]:
         primary = self.primary_key(key)
         text = await asyncio.to_thread(self._owned_text, self.card_path(primary), primary)
-        return self._parse(primary, text) if text else None
+        return self.parse(text, primary) if text else None
 
     async def read_cards(self, keys: List[str]) -> List[RelationshipCard]:
         """Read multiple cards, preserving order and skipping missing ones."""
@@ -200,7 +289,6 @@ class RelationshipStore:
         """Write (overwrite) a person's relationship card atomically."""
         path = self.card_path(card.key)
         if self.primary_key(card.key) != card.key:
-            from dataclasses import replace
             key = self.primary_key(card.key)
             channel, user_id = self.split_key(key)
             card = replace(card, key=key, channel=channel, user_id=user_id)
@@ -228,24 +316,31 @@ class RelationshipStore:
         if name:
             frontmatter["name"] = name
         frontmatter["updated"] = updated
-        source = read_source(card.source, card.body)
-        if source:
-            frontmatter["source"] = source
+        frontmatter["claims"] = [claim.to_dict() for claim in card.claims]
+        if card.legacy_source:
+            frontmatter["legacy_source"] = card.legacy_source
         header = yaml.safe_dump(
             frontmatter,
             sort_keys=False,
             allow_unicode=True,
             default_flow_style=False,
         ).strip()
-        return f"---\n{header}\n---\n\n{card.body.strip()}\n"
+        return f"---\n{header}\n---\n"
 
-    def _parse(self, key: str, text: str) -> RelationshipCard:
+    @classmethod
+    def parse(cls, text: str, key: str = "") -> RelationshipCard:
         meta, body = split_frontmatter(text, "Relationship")
         resolved_key = str(meta.get("key") or key).strip() or key
-        channel, user_id = self.split_key(resolved_key)
+        channel, user_id = cls.split_key(resolved_key)
+        if "claims" in meta:
+            if not isinstance(meta["claims"], list) or body:
+                raise ValueError("Expected relationship judgments in the claims list.")
+            content = {"claims": meta["claims"], "legacy_source": meta.get("legacy_source")}
+        else:
+            content = {"body": body, "source": meta.get("source")}
         return RelationshipCard(
             key=resolved_key,
-            body=body.strip(),
+            **content,
             display_name=human_display_name(
                 meta.get("name", ""),
                 user_id=user_id,
@@ -254,7 +349,6 @@ class RelationshipStore:
             channel=channel,
             user_id=user_id,
             updated=str(meta.get("updated") or "").strip(),
-            source=read_source(meta.get("source"), body),
         )
 
     # ------------------------------------------------------------------

@@ -16,6 +16,8 @@ import httpx
 from fastapi import Body, FastAPI, File, Form, HTTPException, Query, UploadFile
 from starlette.responses import JSONResponse
 
+from ...components.memory import RelationshipStore
+from ...core.config import AgentConfig
 from ...interfaces.cli.config_editor import (
     apply_agent_edit_setup,
     build_agent_edit_setup_schema,
@@ -610,12 +612,18 @@ def register_admin_routes(
             if requested.suffix != ".md":
                 raise HTTPException(status_code=403, detail="Only markdown files can be read")
             content = requested.read_text(encoding="utf-8")
-            return {
+            result = {
                 "name": requested.name,
                 "path": str(requested.relative_to(memory_dir)),
                 "content": content,
                 "modified": requested.stat().st_mtime,
             }
+            if requested.is_relative_to(memory_dir / AgentConfig.RELATIONSHIPS_DIRNAME):
+                try:
+                    result["display_body"] = RelationshipStore.parse(content).body
+                except ValueError:
+                    pass  # The file browser can still show the original metadata for repair.
+            return result
 
         return await asyncio.to_thread(_read_memory_file)
 

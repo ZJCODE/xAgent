@@ -8,6 +8,7 @@ from .note_memory import (
 )
 from .relationship_memory import (
     RelationshipCard,
+    RelationshipClaim,
     RelationshipStore,
     anonymous_contact_label,
     format_speaker_label,
@@ -22,6 +23,7 @@ __all__ = [
     "NoteStore",
     "MAX_BODY_CHARS",
     "RelationshipCard",
+    "RelationshipClaim",
     "RelationshipStore",
     "anonymous_contact_label",
     "format_speaker_label",

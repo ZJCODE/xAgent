@@ -39,3 +39,14 @@ test('metadata is collapsed plain text while body HTML and image restrictions re
   assert.equal(markdown.render('[bad](javascript:alert(1))').includes('href="javascript:'), false);
   h.dispose();
 });
+
+test('structured relationship prose is visible while claim metadata stays collapsed', () => {
+  const h = componentHarness('components/Markdown.tsx', 'Markdown', {
+    '../lib/markdown': exports, '../context/LocaleContext': { useLocale: () => ({ t: (_, en) => en }) },
+  });
+  const tree = h.render({ content: '---\nclaims: []\n---\n', displayBody: 'Prefers green tea.' });
+  const [metadata, prose] = tree.props.children;
+  assert.equal(metadata.props.open, undefined);
+  assert.match(prose.props.dangerouslySetInnerHTML.__html, /Prefers green tea/);
+  h.dispose();
+});

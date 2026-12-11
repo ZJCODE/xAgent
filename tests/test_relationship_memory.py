@@ -165,6 +165,36 @@ class RelationshipStoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(loaded.channel, "weixin")
         self.assertEqual(loaded.user_id, "wx_legacy")
 
+    async def test_legacy_card_upgrades_lazily_and_manual_rewording_preserves_id_and_refs(self):
+        from xagent.components.memory.markdown_files import split_frontmatter
+
+        key = "api:alice"
+        path = self.store.card_path(key)
+        path.parent.mkdir(parents=True)
+        old = ("---\nkey: api:alice\nsource:\n  claims:\n    Prefers tea.: [1, 4]\n"
+               "  messages: [1, 2, 4]\n  legacy_messages: [2]\n---\n\nPrefers tea.\n\nSpeaks softly.\n")
+        path.write_text(old)
+        first = await self.store.read_card(key)
+        again = await RelationshipStore(str(self.store.root)).read_card(key)
+        self.assertEqual(first.claims, again.claims)
+        self.assertEqual(path.read_text(), old)
+        tea, voice = first.claims
+        self.assertNotEqual(tea.id, voice.id)
+        self.assertEqual(tea.messages, (1, 4))
+        self.assertEqual(voice.messages, ())
+        await self.store.write_card(first)
+        raw = path.read_text()
+        meta, prose = split_frontmatter(raw, "Relationship")
+        self.assertEqual(prose, "")
+        self.assertEqual(meta["claims"], [tea.to_dict(), voice.to_dict()])
+        self.assertEqual(meta["legacy_source"], {"messages": [2]})
+        self.assertEqual(raw.count(tea.body), 1)
+        path.write_text(raw.replace(tea.body, "Prefers tea!"))
+        changed = await self.store.read_card(key)
+        self.assertEqual(changed.claims[0].to_dict(), {**tea.to_dict(), "body": "Prefers tea!"})
+        self.assertEqual(changed.claims[1], voice)
+        self.assertEqual(changed.body, "Prefers tea!\n\nSpeaks softly.")
+
     async def test_metadata_escaping_handles_quotes(self):
         card = RelationshipCard(
             key='weixin:wx"x',
@@ -229,7 +259,7 @@ class _FakeDiaryLLMService:
             existing = kwargs["existing_cards"].get(key)
             if existing:
                 previous, = existing["claims"]
-                edit["previous"] = previous["body"]
+                edit["id"] = previous["id"]
                 edit["messages"] = [*previous["messages"], *refs]
             changes[key] = {"claims": [edit]}
         return {"relationships": changes, "notes": []}

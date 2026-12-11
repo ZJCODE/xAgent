@@ -114,7 +114,7 @@ export function MemoryPage() {
               <h3>{selected.name || selected.path}</h3>
               <span>{formatTimestamp(selected.modified)}</span>
             </div>
-            <Markdown content={selected.content} />
+            <Markdown content={selected.content} displayBody={selected.display_body} />
           </div>
         ) : (
           <EmptyState title={t("选择左侧条目阅读记忆", "Select a memory to read")} className="h-full">

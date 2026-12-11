@@ -29,16 +29,16 @@ reflection can support the Agent's own reasoning. The writer distinguishes a per
 statements from observations and inferences, and retains temporary scope and audience.
 Citation validation checks record IDs and attribution; the model evaluates their meaning.
 
-Each new judgment occupies one prose paragraph. The writer supplies only changed
-paragraphs. A correction names the exact previous paragraph and cites at least one
-current record. It can also keep relevant evidence from that same paragraph. For example,
+The writer sees the person's current claims and proposes edits only for the judgments
+affected by the new experience. For example, if Alice clarifies when she prefers short
+instructions, the writer copies the ID of that judgment from her card.
 
 ```json
 {
   "relationships": {
     "api:alice": {
       "claims": [{
-        "previous": "Alice prefers short answers.",
+        "id": "d27f5ef4635940da9c451252ffc8e7f1",
         "body": "Alice prefers short instructions when operating the scanner.",
         "messages": [42]
       }]
@@ -48,25 +48,39 @@ current record. It can also keep relevant evidence from that same paragraph. For
 }
 ```
 
-Omit `previous` to append a judgment. A cited edit with a previous paragraph and a
-null body removes that paragraph. The runtime preserves every omitted judgment with
-its evidence. Note changes carry a title, optional existing note ID, keys, links and
-the same claim edits. To retire a whole note, return its ID, a null body and the
-current evidence. An empty changes object leaves the files alone.
+Omit the claim ID to add a judgment. The runtime allocates its ID. Supply an existing
+ID with a null body to remove that judgment. Each revision cites the current evidence
+and may retain relevant evidence previously attached to that ID. The runtime applies
+the edits for one card together and preserves the order and evidence of untouched
+claims. Removing its final claim removes the card.
+
+Notebook edits still identify a paragraph by its exact `previous` text. Note changes
+carry a title, optional existing note ID, keys, links and claim edits. To retire a
+whole note, return its ID, a null body and current evidence. An empty changes object
+leaves the files alone.
 
 ## Files
 
-Cards live under `memory/relationships/<channel>/`, notes under `memory/notes/`.
-Markdown bodies remain readable as prose. In YAML frontmatter, `source.claims`
-maps each supported paragraph's exact text to the original message IDs. The
-`source.messages` list provides a document-level index. Paragraph text lets a reader
-recognize when a manual edit invalidates a citation. Omitted paragraphs retain their
-evidence on model updates; a replacement gets the citations named for that revision.
+Cards live under `memory/relationships/<channel>/`. Each card's YAML frontmatter
+stores an ordered list of claims. The ID, prose and original message IDs belong to
+the same record. Conversation context renders the prose in list order.
 
-Older files remain readable. Whole-document IDs and old diary dates stay at document
-scope. When a partially updated document still has legacy paragraphs, `legacy_messages`
-in its source holds the old document-level IDs. The projector assigns paragraph-level
-citations only when it has evidence for that specific paragraph.
+```yaml
+claims:
+  - id: d27f5ef4635940da9c451252ffc8e7f1
+    body: Alice prefers short instructions when operating the scanner.
+    messages: [42]
+```
+
+Older cards still load from Markdown paragraphs and their optional text-keyed
+`source.claims`. Reading assigns each paragraph a repeatable ID in memory. The
+next write stores those IDs in the file. Old whole-card message references and
+diary dates stay at document scope in `legacy_source`. A paragraph without
+attributable evidence carries an empty message list until a supported revision.
+
+Notes live under `memory/notes/`. Their Markdown paragraphs remain the keys in
+`source.claims`, and `source.messages` indexes the document's evidence. Older
+whole-note evidence stays at document scope during partial revisions.
 
 Relationship cards use stable channel and user identities. Notebook entries keep
 their 12-digit IDs and filenames across title edits. Each note supports an 80-character
