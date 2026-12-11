@@ -77,7 +77,8 @@ function ChannelRow({
             </p>
             <p>{t("如需接收群内普通消息，请开通", "To receive ordinary group messages, enable")} <code>im:message.group_msg</code>{t("权限。", ".")}</p>
             <p>{t("如需显示群成员姓名，请开通", "To display group members' names, enable")} <code>im:chat.members:read</code>{t("权限。", ".")}</p>
-            <p>{t("如需收发图片和文件，请开通", "To send and receive images and files, enable")} <code>im:resource</code>{t("权限。", ".")}</p>
+            <p>{t("如需下载收到的图片和文件，请开通", "To download incoming images and files, enable")} <code>im:message:readonly</code>{t("权限。", ".")}</p>
+            <p>{t("如需发送图片和文件，请开通", "To send images and files, enable")} <code>im:resource</code>{t("权限。", ".")}</p>
           </details>
         )}
       </div>

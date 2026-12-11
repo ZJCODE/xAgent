@@ -39,6 +39,7 @@ class FeishuBindingTests(unittest.TestCase):
                 self.assertEqual(app_preset["name"], "jun")
                 self.assertIn("im:message.group_msg", addons["scopes"]["tenant"])
                 self.assertIn("im:chat.members:read", addons["scopes"]["tenant"])
+                self.assertIn("im:message:readonly", addons["scopes"]["tenant"])
                 self.assertIn("im:resource", addons["scopes"]["tenant"])
                 on_qr_code({"url": "https://example.test/auth", "expire_in": 60})
                 return {"client_id": "cli_test", "client_secret": "private-value"}

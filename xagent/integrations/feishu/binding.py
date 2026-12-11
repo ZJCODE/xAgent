@@ -48,7 +48,7 @@ async def register(name, on_qr_code):
             "preset": False,
             "scopes": {"tenant": ["im:message.p2p_msg:readonly", "im:message.group_at_msg:readonly",
                                   "im:message.group_msg", "im:message:send_as_bot", "im:chat:read",
-                                  "im:chat.members:read", "im:resource"]},
+                                  "im:chat.members:read", "im:message:readonly", "im:resource"]},
             "events": {"items": {"tenant": ["im.message.receive_v1"]}},
         },
     )
