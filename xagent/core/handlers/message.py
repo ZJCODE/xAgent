@@ -194,7 +194,14 @@ class MessageHandler:
     async def get_recent_messages(
         self,
         limit: int,
+        *,
+        current_message: Optional[Message] = None,
     ) -> List[Message]:
+        if current_message and not current_message.room_name:
+            meta = current_message.metadata
+            if meta.get("room_history_namespace") and meta.get("event_namespace"):
+                return await self.message_storage.recent_private_history(
+                    current_message, meta["room_history_namespace"], meta["event_namespace"], limit)
         recent = getattr(self.message_storage, "get_recent_experience", self.message_storage.get_messages)
         return await recent(limit)
 

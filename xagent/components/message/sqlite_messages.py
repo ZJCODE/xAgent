@@ -134,6 +134,52 @@ class MessageStorage:
                 (key, message.timestamp, message.model_dump_json()),
             )
 
+    async def recent_private_history(self, current: Message, archive_namespace: str,
+                                     event_namespace: str, limit: int) -> List[Message]:
+        """Read the speaker's direct and shared turns alongside ordinary Agent experience."""
+        def read():
+            with self._connect() as connection:
+                rows = connection.execute("""
+                    WITH shared AS (
+                        SELECT u.rowid AS incoming, a.rowid AS reply
+                        FROM room_history a JOIN room_history u
+                          ON u.event_key = :archive || json_extract(a.message_json,'$.metadata.source_message_id')
+                        WHERE instr(a.event_key, :archive) = 1
+                          AND json_extract(a.message_json,'$.role') = 'assistant'
+                          AND json_extract(u.message_json,'$.role') = 'user'
+                          AND json_extract(u.message_json,'$.sender_id') = :speaker
+                          AND json_extract(u.message_json,'$.channel') = :channel
+                          AND json_extract(a.message_json,'$.channel') = :channel
+                          AND json_extract(a.message_json,'$.room_name') = json_extract(u.message_json,'$.room_name')
+                          AND a.timestamp <= :at
+                        ORDER BY a.timestamp DESC, a.rowid DESC LIMIT :limit
+                    )
+                    SELECT id, timestamp, message_json, id AS sequence FROM messages m
+                    WHERE timestamp <= :at AND (
+                        json_extract(message_json,'$.channel') IS NOT :channel
+                        OR json_extract(message_json,'$.type') != 'message'
+                        OR (json_extract(message_json,'$.room_name') IS NULL
+                            AND json_extract(message_json,'$.metadata.event_id') IS NULL
+                            AND json_extract(message_json,'$.recipient_id') = :speaker)
+                        OR (instr(json_extract(message_json,'$.metadata.event_id'), :events) = 1 AND EXISTS (
+                            SELECT 1 FROM messages u
+                            WHERE json_extract(u.message_json,'$.metadata.event_id') = json_extract(m.message_json,'$.metadata.event_id')
+                              AND json_extract(u.message_json,'$.role') = 'user'
+                              AND json_extract(u.message_json,'$.channel') = :channel
+                              AND json_extract(u.message_json,'$.room_name') IS json_extract(m.message_json,'$.room_name')
+                              AND json_extract(u.message_json,'$.sender_id') = :speaker
+                        ))
+                    )
+                    UNION ALL
+                    SELECT -rowid AS id, timestamp, message_json, rowid AS sequence FROM room_history
+                    WHERE rowid IN (SELECT incoming FROM shared UNION SELECT reply FROM shared)
+                      AND timestamp <= :at
+                    ORDER BY timestamp DESC, sequence DESC, id DESC LIMIT :limit
+                """, dict(archive=archive_namespace + ":", events=event_namespace + ":",
+                          channel=current.channel, speaker=current.sender_id, at=current.timestamp, limit=limit))
+                return self._messages_from_rows(reversed(rows.fetchall()))
+        return await asyncio.to_thread(read)
+
     async def recent_room_conversation(self, channel, archive_namespace, event_namespace, room, limit, *, room_display_name=""):
         """Resume the recent conversation for this channel binding and room."""
         def read():

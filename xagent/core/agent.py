@@ -456,7 +456,7 @@ class Agent:
             # messages than the history used to build this turn.
             view = await self._working_context_for_turn()
             recent = await msg_handler.get_recent_messages(
-                limit=AgentConfig.history_fetch_depth(self.recent_messages),
+                limit=AgentConfig.history_fetch_depth(self.recent_messages), current_message=user_msg,
             )
             relationships = await self._relationship_context_for_turn(
                 user_msg=user_msg, user_id=user_id, recent_messages=recent,

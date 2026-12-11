@@ -68,8 +68,8 @@ function ChannelRow({
         {channel.id === "feishu" && (
           <details className="group-permission-help">
             <summary>{t("群消息和发言人姓名需要哪些权限？", "Which permissions enable group messages and sender names?")}</summary>
-            <p>{t("如果机器人只能收到群里的 @ 消息，请应用管理员在飞书开放平台的「权限管理」中开通", "If the bot only receives mentions, ask the app administrator to enable")} <code>im:message.group_msg</code>{t("（获取群组中所有消息），并发布新版本。权限生效后，机器人就能收到所在群的普通消息。", " (read all group messages) under Permissions in the Feishu developer console and publish a new app version. Once live, the bot can receive ordinary messages in the groups it belongs to.")}</p>
-            <p>{t("如果群聊记录只显示发言人 ID，请在同一应用开通", "If the history only shows a sender ID, enable")} <code>im:chat.members:read</code>{t("（查看群成员）并发布新版本。新消息会优先显示飞书提供的姓名。", " (view group members) in the same app and publish a new version. New messages will use the name provided by Feishu when available.")}</p>
+            <p>{t("如需接收群内普通消息，请在飞书开放平台开通", "To receive ordinary group messages, enable")} <code>im:message.group_msg</code>{t("权限。", " in the Feishu developer console.")}</p>
+            <p>{t("如需显示群成员姓名，请开通", "To display group members' names, enable")} <code>im:chat.members:read</code>{t("权限。", ".")}</p>
           </details>
         )}
       </div>

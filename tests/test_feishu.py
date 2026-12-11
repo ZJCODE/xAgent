@@ -19,6 +19,8 @@ from xagent.integrations.feishu.binding import save_binding
 from xagent.components.message import MessageStorage
 from xagent.core.tooling.manager import ToolManager
 from xagent.core.config import ReplyType
+from xagent.core.handlers.message import MessageHandler
+from xagent.schemas import Message
 from xagent.interfaces.cli.channels import channel_readiness
 from xagent.interfaces.cli.parser import build_parser
 
@@ -189,11 +191,18 @@ class FeishuTransportTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(captured[-1][0]["sender_name"], "小林")
             self.assertEqual(captured[-1][0]["extra_message_metadata"]["room_display_name"], "示例群")
             for msg_id, thread in [("om_dm", ""), ("om_dm_thread", "omt_private")]:
-                emit(msg_id, "oc_private", thread=thread)
+                emit(msg_id, "oc_private", thread=thread, sender="ou_member" if not thread else "ou_other")
                 endpoint, body = await asyncio.wait_for(outgoing.get(), 12)
                 self.assertTrue(endpoint.endswith("/messages"))
                 self.assertEqual(body["receive_id"], "oc_private")
                 self.assertNotIn("reply_in_thread", body)
+                turn = captured[-1][0]
+                dm = Message(channel=turn["channel"], sender_id=turn["user_id"], content=turn["user_message"],
+                             metadata=turn["extra_message_metadata"])
+                history = await MessageHandler(adapter.agent.message_storage).get_recent_messages(12, current_message=dm)
+                self.assertEqual([m.content for m in history], [] if thread else ["有人在不", "在呢"])
+                if history:
+                    self.assertEqual([m.experience_content() for m in history], ["[示例群] 有人在不", "[示例群] 在呢"])
             emit("om_group", "oc_group", group=True, mention=True)
             endpoint, body = await asyncio.wait_for(outgoing.get(), 12)
             self.assertTrue(endpoint.endswith("/messages"))

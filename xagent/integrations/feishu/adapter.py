@@ -176,7 +176,9 @@ class FeishuAdapter:
             events = self.agent.chat_events(
                 user_message=data["text"], user_id=ctx.user_id, sender_name=data["sender_name"],
                 channel="feishu", room_name=room, inbox_kind="user_turn", stream=False,
-                extra_message_metadata={"room_scoped": True, "room_display_name": target["room_display_name"]} if room else None,
+                extra_message_metadata=({"room_scoped": True, "room_display_name": target["room_display_name"]}
+                                        if room else {"room_history_namespace": self.group_chat.archive_namespace,
+                                                      "event_namespace": self.group_chat.event_namespace}),
                 channel_instructions=instructions,
                 event_id=f"feishu:{self.app_id}:{data['message_id']}",
             )
