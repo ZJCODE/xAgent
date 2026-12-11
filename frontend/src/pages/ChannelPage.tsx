@@ -69,11 +69,11 @@ function ChannelRow({
           <details className="group-permission-help">
             <summary>{t("飞书权限说明", "Feishu permissions")}</summary>
             <p>
-              {t("请在", "In the ")}
+              {t("扫码绑定会自动申请以下权限，缺少时才需到", "QR setup requests these permissions automatically. If any are missing, enable them in the ")}
               <a href="https://open.feishu.cn/app" target="_blank" rel="noreferrer" className="underline">
                 {t("飞书开放平台", "Feishu Developer Console")}
               </a>
-              {t("的「权限管理」中开通所需权限，然后发布应用新版本。", ", enable the required scopes under Permissions, then publish a new app version.")}
+              {t("补开并发布应用新版本。", " and publish a new app version.")}
             </p>
             <p>{t("如需接收群内普通消息，请开通", "To receive ordinary group messages, enable")} <code>im:message.group_msg</code>{t("权限。", ".")}</p>
             <p>{t("如需显示群成员姓名，请开通", "To display group members' names, enable")} <code>im:chat.members:read</code>{t("权限。", ".")}</p>
