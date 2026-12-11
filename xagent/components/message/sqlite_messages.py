@@ -134,23 +134,23 @@ class MessageStorage:
                 (key, message.timestamp, message.model_dump_json()),
             )
 
-    async def recent_room_conversation(self, channel, archive_namespace, event_namespace, room, since, limit):
-        """Resume only this binding and room, after the current opt-in."""
+    async def recent_room_conversation(self, channel, archive_namespace, event_namespace, room, limit):
+        """Resume the recent conversation for this channel binding and room."""
         def read():
             with self._connect() as connection:
                 rows = connection.execute("""
                     SELECT timestamp, message_json FROM room_history
                     WHERE instr(event_key, ?) = 1 AND json_extract(message_json,'$.channel') = ?
-                      AND timestamp >= ? AND json_extract(message_json,'$.room_name') = ?
+                      AND json_extract(message_json,'$.room_name') = ?
                     UNION ALL
                     SELECT timestamp, message_json FROM messages
-                    WHERE instr(json_extract(message_json,'$.metadata.event_id'), ?) = 1 AND timestamp >= ?
+                    WHERE instr(json_extract(message_json,'$.metadata.event_id'), ?) = 1
                       AND json_extract(message_json,'$.room_name') = ?
                       AND json_extract(message_json,'$.channel') = ?
                       AND json_extract(message_json,'$.type') = 'message'
                     ORDER BY timestamp DESC LIMIT ?
-                """, (archive_namespace + ":", channel, since, room,
-                      event_namespace + ":", since, room, channel, limit)).fetchall()
+                """, (archive_namespace + ":", channel, room,
+                      event_namespace + ":", room, channel, limit)).fetchall()
             return [Message.model_validate_json(row["message_json"]) for row in reversed(rows)]
         return await asyncio.to_thread(read)
 

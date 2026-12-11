@@ -46,17 +46,17 @@ class GroupChat:
     async def record(self, message, message_id):
         await self.agent.message_storage.record_room_message(f"{self.archive_namespace}:{message_id}", message)
 
-    def sent(self, message, generation):
+    def sent(self, message):
         room = self.rooms.get(message.room_name)
-        if room and room.generation == generation:
+        if room:
             room.remember(message)
 
-    async def handle(self, message, *, parent_room, generation, enabled, direct_reply, ambient_reply):
+    async def handle(self, message, *, parent_room, accepting, direct_reply, ambient_reply):
         """Callbacks deliver through the channel while the room owns turn order."""
         name = message.room_name
         room = self.rooms.get(name)
-        if room is None or room.generation != generation:
-            room = self.rooms[name] = _Room(generation)
+        if room is None:
+            room = self.rooms[name] = _Room()
             if len(self.rooms) > 128:
                 self.rooms.popitem(last=False)
         self.rooms.move_to_end(name)
@@ -64,8 +64,7 @@ class GroupChat:
             async with room.lock:
                 if not room.loaded:
                     history = await self.agent.message_storage.recent_room_conversation(
-                        self.channel, self.archive_namespace, self.event_namespace, name,
-                        generation / 1_000_000_000, room.messages.maxlen)
+                        self.channel, self.archive_namespace, self.event_namespace, name, room.messages.maxlen)
                     for previous in history:
                         room.remember(previous)
                     room.loaded = True
@@ -76,7 +75,7 @@ class GroupChat:
         parent = self.rooms.get(parent_room)
         reply_to = meta.get("parent_id")
         addressed = (meta.get("addressed") or reply_to in room.sent_ids or
-                     (parent and parent.generation == generation and reply_to in parent.sent_ids))
+                     (parent and reply_to in parent.sent_ids))
         if not addressed or meta.get("addressed_elsewhere"):
             await self.record(message, meta["message_id"])
             if meta.get("addressed_elsewhere"):
@@ -84,10 +83,10 @@ class GroupChat:
             await asyncio.sleep(0.7)
 
         def current():
-            return room.latest == meta["message_id"] and self.rooms.get(name) is room and enabled()
+            return room.latest == meta["message_id"] and self.rooms.get(name) is room and accepting()
 
         async with room.lock:
-            if addressed and enabled():
+            if addressed and accepting():
                 instructions = ("Answer the addressed message in this group. Match its length and tone. "
                                 "Recent group messages (self marks your messages):\n" + transcript(room.messages))
                 await direct_reply(instructions, lambda: room.latest != meta["message_id"])
@@ -98,8 +97,7 @@ class GroupChat:
 
 
 class _Room:
-    def __init__(self, generation):
-        self.generation = generation
+    def __init__(self):
         self.latest = ""
         self.lock = asyncio.Lock()
         self.messages = deque(maxlen=24)

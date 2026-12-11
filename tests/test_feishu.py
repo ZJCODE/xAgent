@@ -30,14 +30,15 @@ class FeishuBindingTests(unittest.TestCase):
             root = Path(tmp)
             (root / "config.yaml").write_text("channels: {}\n")
 
-            async def register(name, display):
-                self.assertEqual(name, "jun")
-                display({"url": "https://example.test/auth", "expire_in": 60})
-                return {"app_id": "cli_test", "app_secret": "private-value"}
+            async def register(*, app_preset, on_qr_code, addons, source):
+                self.assertEqual(app_preset["name"], "jun")
+                self.assertIn("im:message.group_msg", addons["scopes"]["tenant"])
+                on_qr_code({"url": "https://example.test/auth", "expire_in": 60})
+                return {"client_id": "cli_test", "client_secret": "private-value"}
 
             args = build_parser().parse_args(["feishu", "setup", "--agent", "jun"])
-            with patch("xagent.interfaces.cli.setup._runtime_dir", return_value=root), patch(
-                "xagent.integrations.feishu.binding.register", register
+            with patch("xagent.interfaces.cli.setup._runtime_dir", return_value=root), patch.dict(
+                "sys.modules", {"lark_oapi": SimpleNamespace(aregister_app=register)}
             ), patch("qrcode.QRCode.print_ascii") as qr:
                 self.assertEqual(handle_init_feishu(args), 0)
                 qr.assert_called_once()
@@ -80,7 +81,7 @@ class FeishuTransportTests(unittest.IsolatedAsyncioTestCase):
             if endpoint.endswith("bot/v3/info"):
                 return {"code": 0, "bot": {"open_id": "ou_bot", "app_name": "Bot"}}
             if "/chats/" in endpoint:
-                return {"code": 0, "data": {"chat_mode": "group", "owner_id": "ou_person",
+                return {"code": 0, "data": {"chat_mode": "group",
                         "group_message_type": "thread" if endpoint.endswith("/oc_topics") else "chat"}}
             if "/messages" in endpoint:
                 await outgoing.put((endpoint, await request.json()))
@@ -130,7 +131,14 @@ class FeishuTransportTests(unittest.IsolatedAsyncioTestCase):
 
         try:
             await asyncio.wait_for(ready.wait(), 20)
-            emit("om_ignored", "oc_group", group=True)
+            adapter.agent.model_client = SimpleNamespace(call=AsyncMock(
+                return_value=(ReplyType.SIMPLE_REPLY, '{"reply":"在呢","search_query":null}')))
+            adapter.agent.system_prompt = "小栖"
+            emit("om_first", "oc_group", group=True, text="有人在不", sender="ou_member")
+            endpoint, body = await asyncio.wait_for(outgoing.get(), 12)
+            self.assertTrue(endpoint.endswith("/messages"))
+            self.assertEqual(body["receive_id"], "oc_group")
+            self.assertEqual(json.loads(body["content"])["text"], "在呢")
             emit("om_topic", "oc_group", group=True, mention=True, thread="omt_topic")
             endpoint, body = await asyncio.wait_for(outgoing.get(), 12)
             self.assertTrue(endpoint.endswith("/om_topic/reply"))
@@ -143,7 +151,8 @@ class FeishuTransportTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("reply_in_thread", body)
             emit("om_group", "oc_group", group=True, mention=True)
             endpoint, body = await asyncio.wait_for(outgoing.get(), 12)
-            self.assertTrue(endpoint.endswith("/om_group/reply"))
+            self.assertTrue(endpoint.endswith("/messages"))
+            self.assertEqual(body["receive_id"], "oc_group")
             self.assertFalse(body.get("reply_in_thread"))
             emit("om_root", "oc_topics", group=True, mention=True)
             endpoint, body = await asyncio.wait_for(outgoing.get(), 12)
@@ -181,15 +190,6 @@ class FeishuTransportTests(unittest.IsolatedAsyncioTestCase):
             endpoint, _ = await outgoing.get()
             self.assertIn(endpoint, recalled)
             self.assertTrue(outgoing.empty())
-            emit("om_denied", "oc_group", group=True, mention=True, text="开启自然参与", sender="ou_other")
-            _, body = await asyncio.wait_for(outgoing.get(), 5)
-            self.assertIn("群主", body["content"])
-            self.assertFalse(adapter.groups.generation("oc_group"))
-            emit("om_enable", "oc_group", group=True, mention=True, text="开启自然参与")
-            await asyncio.wait_for(outgoing.get(), 5)
-            self.assertTrue(adapter.groups.generation("oc_group"))
-            adapter.agent.model_client = SimpleNamespace(call=AsyncMock(return_value=(ReplyType.SIMPLE_REPLY, '{"reply":"在呢"}')))
-            adapter.agent.system_prompt = "小栖"
             emit("om_hello", "oc_group", group=True, mention=True, text="hey")
             endpoint, _ = await asyncio.wait_for(outgoing.get(), 5)
             self.assertTrue(endpoint.endswith("/messages"))
@@ -204,9 +204,6 @@ class FeishuTransportTests(unittest.IsolatedAsyncioTestCase):
             emit("om_reply", "oc_group", group=True, text="提醒我", parent="om_out")
             await asyncio.wait_for(outgoing.get(), 5)
             self.assertEqual(captured[-1][0]["user_message"], "提醒我")
-            emit("om_disable", "oc_group", group=True, mention=True, text="关闭自然参与")
-            await asyncio.wait_for(outgoing.get(), 5)
-            self.assertFalse(adapter.groups.generation("oc_group"))
         finally:
             await adapter.stop()
             frames.put_nowait(None)
@@ -232,7 +229,6 @@ class FeishuParticipationTests(unittest.IsolatedAsyncioTestCase):
             agent = SimpleNamespace(system_prompt="小栖", model_client=SimpleNamespace(call=calls),
                                     message_storage=storage, tool_manager=ToolManager())
             adapter = FeishuAdapter(agent, {"app_id": "cli_test"}, root)
-            adapter.groups.set_enabled("oc_group", True)
             for key, room, content in [("cli_test:om_1", "oc_group", "上一条天气回复"),
                                        ("cli_test:om_2", "oc_group/omt_other", "其他话题"),
                                        ("cli_other:om_3", "oc_group", "其他应用")]:
@@ -268,7 +264,6 @@ class FeishuParticipationTests(unittest.IsolatedAsyncioTestCase):
                                     message_storage=storage, tool_manager=ToolManager())
             adapter = FeishuAdapter(agent, {"app_id": "cli_test"}, Path(tmp))
             adapter._send = AsyncMock()
-            adapter.groups.set_enabled("oc_room", True)
 
             def message(text, room="oc_room", thread=""):
                 return {"group": True, "chat_id": room, "thread_id": thread, "user_id": "ou_a",
@@ -280,12 +275,12 @@ class FeishuParticipationTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0)
             finish.set()
             await asyncio.gather(first, next_message)
-            await adapter._handle_message(message("隔壁的内容", room="oc_disabled"))
+            await adapter._handle_message(message("隔壁的内容", room="oc_other"))
             await adapter._handle_message(message("另一话题", thread="omt_separate"))
-            self.assertEqual(len(transcripts), 3)
-            self.assertEqual(len(transcripts[-1]), 1)
+            self.assertEqual(len(transcripts), 4)
+            self.assertEqual([[m["text"] for m in room] for room in transcripts[-2:]], [["隔壁的内容"], ["另一话题"]])
             adapter._send.assert_not_awaited()
-            self.assertEqual(len(await storage.get_messages()), 3)
+            self.assertEqual(len(await storage.get_messages()), 4)
             self.assertEqual(await storage.get_recent_experience(20), [])
 
     async def test_weather_lookup_and_confirmed_reply_appear_in_room_history(self):
@@ -301,7 +296,6 @@ class FeishuParticipationTests(unittest.IsolatedAsyncioTestCase):
                                     message_storage=storage, tool_manager=SimpleNamespace(get_tool={"web_search": search}.get))
             adapter = FeishuAdapter(agent, {"app_id": "cli_test"}, root)
             adapter._send = AsyncMock(return_value=["om_sent"])
-            adapter.groups.set_enabled("oc_test", True)
             data = dict(group=True, chat_id="oc_test", thread_id="omt_one", user_id="ou_a", message_id="om_in",
                         text="杭州天气如何", sender_name="A", mentioned_bot=False)
             await adapter._handle_message(data)

@@ -40,7 +40,7 @@ function ChannelRow({
 
   const descriptions = {
     api: t("为网页、语音、智能硬件与第三方应用提供本地连接服务", "Powers Web UI, live voice, paired devices, and local apps"),
-    feishu: t("私聊智能体，或在飞书群聊和话题中 @ 它", "Message your Agent directly or mention it in a Feishu group or thread"),
+    feishu: t("私聊智能体，或把它加入群聊，让它根据对话自然接话", "Message your Agent directly or add it to a group to join the conversation"),
     weixin: t("绑定个人微信号，在微信中随时与同一个智能体聊天", "Chat with your Agent directly in WeChat"),
   };
 
@@ -65,6 +65,12 @@ function ChannelRow({
       <div className="connection-copy">
         <h3>{trBackend(channel.label)}</h3>
         <p>{(failed || !channel.ready) && channel.detail ? channel.detail : descriptions[channel.id]}</p>
+        {channel.id === "feishu" && (
+          <details className="group-permission-help">
+            <summary>{t("如何接收未 @ 机器人的群消息？", "How can the Agent receive group messages without a mention?")}</summary>
+            <p>{t("如果机器人只能收到群里的 @ 消息，请应用管理员在飞书开放平台的「权限管理」中开通", "If the bot only receives mentions, ask the app administrator to enable")} <code>im:message.group_msg</code>{t("（获取群组中所有消息），并发布新版本。权限生效后，机器人就能收到所在群的普通消息。", " (read all group messages) under Permissions in the Feishu developer console and publish a new app version. Once live, the bot can receive ordinary messages in the groups it belongs to.")}</p>
+          </details>
+        )}
       </div>
       <span className={`connection-state ${failed ? "is-failed" : connected ? "is-connected" : ""}`}>
         <span aria-hidden="true" />

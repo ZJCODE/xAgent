@@ -17,7 +17,7 @@ from ...core.runtime.tasks import ScheduledDeliveryContext, scheduled_delivery_c
 from ...schemas import Message, RoleType
 from ...utils.text_chunks import split_text
 from ..group_chat import GroupChat
-from .binding import GroupSettings, secret_path
+from .binding import secret_path
 
 logger = logging.getLogger(__name__)
 
@@ -27,8 +27,6 @@ class FeishuAdapter:
         self.agent = agent
         self.app_id = config.get("app_id", "")
         self.secret_file = secret_path(runtime_dir, self.app_id)
-        self.runtime_dir = runtime_dir
-        self.groups = GroupSettings(runtime_dir, self.app_id)
         # The on-disk group history already uses the app ID as its namespace.
         self.group_chat = GroupChat(agent, "feishu", self.app_id, archive_namespace=self.app_id)
         self.domain = "https://open.larksuite.com" if config.get("brand") == "lark" else "https://open.feishu.cn"
@@ -61,7 +59,7 @@ class FeishuAdapter:
             try:
                 if self._stopping:
                     return
-                await self._write({**credentials, "runtime_dir": str(self.runtime_dir)})
+                await self._write(credentials)
                 while line := await self.process.stdout.readline():
                     data = json.loads(line)
                     if data["kind"] == "state":
@@ -130,7 +128,7 @@ class FeishuAdapter:
         ids = result.get("sent_ids") or []
         if target.get("room_name"):
             message = self._outgoing(target, text, ids)
-            self.group_chat.sent(message, self.groups.generation(target["chat_id"]))
+            self.group_chat.sent(message)
         return ids
 
     @staticmethod
@@ -139,8 +137,8 @@ class FeishuAdapter:
                        recipient_id=target["room_name"], room_name=target["room_name"],
                        metadata={"source_message_id": target["message_id"], "sent_ids": ids})
 
-    async def _send_and_record(self, target, key, text, *, quote_source=False):
-        ids = await self._send(target, text, key, quote_source=quote_source)
+    async def _send_and_record(self, target, key, text):
+        ids = await self._send(target, text, key)
         await self.group_chat.record(self._outgoing(target, text, ids), ids[0] if ids else key)
 
     async def _handle_message(self, data):
@@ -149,10 +147,8 @@ class FeishuAdapter:
         room = "/".join(filter(None, [chat, data["thread_id"]])) if data["group"] else None
         target["room_name"] = room
         try:
-            generation = self.groups.generation(chat) if room else 0
-            if not generation and not data.get("notice"):
-                if not room or data["mentioned_bot"]:
-                    await self._agent_reply(data, target)
+            if not room:
+                await self._agent_reply(data, target)
                 return
             message = Message(content=data["text"], role=RoleType.USER, channel="feishu",
                               sender_id=data["user_id"], recipient_id=chat, room_name=room,
@@ -162,13 +158,8 @@ class FeishuAdapter:
             if data.get("time_ms"):
                 message.timestamp = data["time_ms"] / 1000
             key = f"{self.app_id}:{data['message_id']}"
-            if data.get("notice"):
-                await self.group_chat.record(message, data["message_id"])
-                await self._send_and_record(target, f"feishu:{key}:notice", data["notice"], quote_source=True)
-                return
             await self.group_chat.handle(
-                message, parent_room=chat, generation=generation,
-                enabled=lambda: self.runtime_activity.accepting and self.groups.generation(chat) == generation,
+                message, parent_room=chat, accepting=lambda: self.runtime_activity.accepting,
                 direct_reply=partial(self._agent_reply, data, target),
                 ambient_reply=partial(self._send_and_record, target, key + ":1"),
             )
@@ -198,7 +189,7 @@ class FeishuAdapter:
                     if text:
                         part += 1
                         await self._send(target, text, f"{self.app_id}:{data['message_id']}:{part}",
-                                         quote_source=bool(room) if quote is None else quote())
+                                         quote_source=quote() if quote else False)
 
     def _can_handle_scheduled_task(self, task):
         return task.kind == "task" and task.delivery_channel == "feishu"

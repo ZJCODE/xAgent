@@ -2639,9 +2639,23 @@ input::placeholder {
   overflow-wrap: anywhere;
 }
 
-.connection-row-failed .connection-copy p,
-.connection-row-error .connection-copy p {
+.connection-row-failed .connection-copy > p,
+.connection-row-error .connection-copy > p {
   color: var(--danger);
+}
+
+.group-permission-help {
+  margin-top: 6px;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.group-permission-help summary {
+  cursor: pointer;
+}
+
+.group-permission-help p {
+  margin-top: 4px;
 }
 
 .connection-state {

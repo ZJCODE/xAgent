@@ -59,11 +59,11 @@ xagent start --agent my-agent
 xagent channel feishu connect --agent my-agent
 ```
 
-If the Agent is already running when you bind it, restart it before connecting. For an existing Feishu application, use `xagent feishu setup --app-id cli_xxx` and enter the secret at the prompt. Enable its bot capability, subscribe to `im.message.receive_v1` over WebSocket, and publish the configuration. The QR flow requests application scopes for direct messages, group mentions, sending as the bot, and reading the chat mode (`im:message.p2p_msg:readonly`, `im:message.group_at_msg:readonly`, `im:message:send_as_bot`, `im:chat:read`).
+If the Agent is already running when you bind it, restart it before connecting. For an existing Feishu application, use `xagent feishu setup --app-id cli_xxx` and enter the secret at the prompt. Enable its bot capability, subscribe to `im.message.receive_v1` over WebSocket, and publish the configuration. The QR flow requests application scopes for direct messages, group mentions and ordinary group messages, sending as the bot, and reading the chat mode (`im:message.p2p_msg:readonly`, `im:message.group_at_msg:readonly`, `im:message.group_msg`, `im:message:send_as_bot`, `im:chat:read`).
 
 Each Agent connects its own bot. Send the bot a text message privately or @mention it in a group or topic. Ask for a reminder in that conversation to have it delivered there. Topic delivery requires the original reply target to remain available. The Agent and Feishu connection must be available for delivery.
 
-For natural participation, grant the existing Feishu app the tenant scope `im:message.group_msg` and publish the change. In each group, the group owner can @mention the bot with **开启自然参与** or **关闭自然参与**. Alternatively run `xagent feishu group oc_GROUP_ID on --agent my-agent` (also accepts `off` and `status`). Changes take effect immediately. Other groups keep mention-only behavior. In an enabled group the Agent uses recent messages from the current conversation to decide whether to join. Mention it or reply directly to its message to request an action.
+Add the bot to a group and it will use that group's recent conversation to decide when to speak. Mention it or reply to its message to request an action. If an existing app only receives mentions, enable the tenant scope `im:message.group_msg` in the Feishu developer console and publish a new version.
 
 ### Image generation
 

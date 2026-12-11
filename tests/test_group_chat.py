@@ -24,7 +24,7 @@ class GroupChatTests(unittest.IsolatedAsyncioTestCase):
             ambient = AsyncMock()
             incoming = Message(role=RoleType.USER, channel="first", room_name="room", content="follow-up",
                                metadata={"parent_id": "reply", "message_id": "next"})
-            await chat.handle(incoming, parent_room="room", generation=1, enabled=lambda: True,
+            await chat.handle(incoming, parent_room="room", accepting=lambda: True,
                               direct_reply=direct, ambient_reply=ambient)
             instructions, quote = direct.await_args.args
             context = json.loads(instructions.split("\n", 1)[1])
@@ -39,7 +39,7 @@ class GroupChatTests(unittest.IsolatedAsyncioTestCase):
             direct, ambient = AsyncMock(), AsyncMock()
             message = Message(content="Sam, are you coming?", channel="example", room_name="room",
                               metadata={"message_id": "question", "addressed_elsewhere": True})
-            await chat.handle(message, parent_room="room", generation=1, enabled=lambda: True,
+            await chat.handle(message, parent_room="room", accepting=lambda: True,
                               direct_reply=direct, ambient_reply=ambient)
             direct.assert_not_awaited()
             ambient.assert_not_awaited()

@@ -1394,26 +1394,6 @@ def _print_weixin_post_setup(
         )
 
 
-def handle_feishu_group(args: argparse.Namespace) -> int:
-    from ...integrations.feishu.binding import GroupSettings
-    from .channels import feishu_config, load_config_file
-
-    try:
-        root = _runtime_dir(args)
-        app_id = feishu_config(load_config_file(root)).get("app_id")
-        if not app_id:
-            raise ValueError("Bind a Feishu app before configuring its groups")
-        groups = GroupSettings(root, app_id)
-        if args.mode != "status":
-            groups.set_enabled(args.chat_id, args.mode == "on")
-        enabled = bool(groups.generation(args.chat_id))
-        print("Natural participation: " + ("on (requires im:message.group_msg)" if enabled else "off"))
-        return 0
-    except (ValueError, OSError) as exc:
-        print(f"Cannot configure Feishu group: {exc}")
-        return 1
-
-
 def handle_init_feishu(args: argparse.Namespace) -> int:
     from ...integrations.feishu.binding import register
     import qrcode
@@ -1444,6 +1424,8 @@ def handle_init_feishu(args: argparse.Namespace) -> int:
     except Exception as exc:
         print(f"Feishu setup failed ({type(exc).__name__}). Check connectivity and application permissions.")
         return 1
+    print("Add the bot to a group to let it participate. If it only receives mentions, enable "
+          "im:message.group_msg in the Feishu app permissions and publish a new version.")
     print("Feishu binding saved. Start or restart the Agent, then run:")
     print(_format_init_command("xagent channel feishu connect", config_dir=root, agent_name=getattr(args, "agent", None)))
     return 0

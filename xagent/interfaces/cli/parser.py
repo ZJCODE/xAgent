@@ -262,12 +262,6 @@ def build_parser() -> argparse.ArgumentParser:
         channel_setup = channel_sub.add_parser("setup", help=f"Configure {channel}")
         add_arguments(channel_setup)
         channel_setup.set_defaults(handler=setup_handler)
-        if channel == "feishu":
-            group = channel_sub.add_parser("group", help="Manage natural participation for one Feishu group")
-            _add_agent_argument(group)
-            group.add_argument("chat_id", help="Feishu group chat ID (oc_...)")
-            group.add_argument("mode", choices=("on", "off", "status"))
-            group.set_defaults(handler=setup.handle_feishu_group)
 
     channel_parser = subparsers.add_parser("channel", help="Connect or disconnect one channel")
     channel_parser.add_argument("channel", choices=("api", "weixin", "feishu", "voice"), metavar="{api,weixin,feishu}")

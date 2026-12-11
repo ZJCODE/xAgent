@@ -4,36 +4,17 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
-from pathlib import Path
 from threading import Lock
 
-from .binding import GroupSettings
 
-
-async def inbound_message(channel, modes, message, groups):
+async def inbound_message(channel, modes, message):
     if message.sender_is_bot or not message.sender_id or not message.message_id or not message.chat_id:
         return None
     group = message.chat_type in {"group", "topic"}
-    if not (message.chat_type == "p2p" or (group and (message.mentioned_bot or groups.generation(message.chat_id)))):
+    if not group and message.chat_type != "p2p":
         return None
     if message.content.kind not in {"text", "post"}:
         return None
-    notice = None
-    command = message.body_text.strip()
-    if group and message.mentioned_bot and command in {"开启自然参与", "关闭自然参与"}:
-        from lark_channel.api.im.v1.model.get_chat_request import GetChatRequest
-        request = GetChatRequest.builder().chat_id(message.chat_id).user_id_type("open_id").build()
-        try:
-            info = await channel.client.im.v1.chat.aget(request)
-            if info.success() and info.data and info.data.owner_id == message.sender.open_id and message.sender.open_id:
-                enabled = command == "开启自然参与"
-                groups.set_enabled(message.chat_id, enabled)
-                notice = ("本群已开启自然参与。接收未 @ 的消息需要开通并发布 im:message.group_msg 权限。"
-                          if enabled else "本群已关闭自然参与。")
-            else:
-                notice = "请由本群群主修改自然参与设置。"
-        except Exception:
-            notice = "未能更新本群设置，请检查群信息权限后重试。"
     thread = message.conversation.thread_id
     topic = bool(thread or message.chat_type == "topic")
     if group and not topic:
@@ -63,17 +44,16 @@ async def inbound_message(channel, modes, message, groups):
         "has_mentions": bool(message.mentions),
         "time_ms": message.create_time,
         "group": group,
-        "notice": notice,
     }
 
 
-async def serve(channel, emit, reader, groups):
+async def serve(channel, emit, reader):
     from lark_channel import ChatModeCacheConfig
     from lark_channel.channel.chat_mode import ChatModeCache
 
     modes = ChatModeCache(ChatModeCacheConfig(ttl_seconds=60))
     async def on_message(message):
-        data = await inbound_message(channel, modes, message, groups)
+        data = await inbound_message(channel, modes, message)
         if data and data["text"]:
             emit({"kind": "message", **data})
 
@@ -133,11 +113,10 @@ def main():
         if not line:
             return
         credentials = json.loads(line)
-        groups = GroupSettings(Path(credentials.pop("runtime_dir")), credentials["app_id"])
         channel = FeishuChannel(**credentials, transport="ws", log_level=LogLevel.WARNING,
                                 policy=PolicyConfig(require_mention=False),
                                 safety=SafetyConfig(text_batch=TextBatchConfig(max_messages=1, delay_ms=0)))
-        await serve(channel, emit, reader, groups)
+        await serve(channel, emit, reader)
 
     try:
         asyncio.run(run())
