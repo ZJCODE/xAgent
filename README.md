@@ -9,6 +9,10 @@ An Agent remains the same individual across conversations with one or many peopl
 
 Interact with your agents through the terminal, Web UI, voice, Weixin, or Feishu, and manage them from a unified interactive launcher.
 
+## What changed in 0.5.3
+
+Private conversations can now search, open and recall notes backed only by diary entries. These notes are shared across eligible private conversations. Notes with message references still require access to every cited message. No migration is needed.
+
 ## What changed in 0.5.2
 
 Private conversations with an identified speaker now load that person’s relationship card directly, including older entries without citations. Explicit identity bindings resolve to the primary card. Feishu identities are scoped to the app, so older cards without an app ID need an explicit binding.
