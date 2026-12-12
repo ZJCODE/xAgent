@@ -43,6 +43,8 @@ class RecallTests(unittest.IsolatedAsyncioTestCase):
         await self.say("创业 wrong-room", room_name="r")
         await self.say("创业 wrong-policy", metadata={"memory_policy":"never"})
         current = await self.say("终于拿到投资了")
+        self.assertFalse((await recall(ContextRequest(self.handler, current, "a"), [current]))[0])
+        current = await self.say("创业")
         req = ContextRequest(self.handler, current, "a")
         text, _ = await recall(req, [current])
         self.assertIn("创业 &lt;secret&gt;", text)
@@ -67,9 +69,36 @@ class RecallTests(unittest.IsolatedAsyncioTestCase):
             await self.say(f"unrelated {i}")
         current = await self.say("创业")
         request = ContextRequest(self.handler, current, "a")
+        await self.storage.wait_for_index()
         self.assertIn("机器人", (await recall(request, [current]))[0])
         await self.storage.clear_messages()
         self.assertFalse((await recall(request, []))[0])
+
+    async def test_rank_before_limit_and_incremental(self):
+        from xagent.core.context.audience import MemoryScope
+        old = await self.say("星云计划的联络暗号是银杏六号")
+        await self.storage.add_messages([
+            old.model_copy(update={"content": f"其他项目的联络暗号是代号{i}", "metadata": {}})
+            for i in range(1050)])
+        current = await self.say("星云计划联络暗号")
+        req = ContextRequest(self.handler, current, "a")
+        await recall(req, [current])
+        self.assertFalse(self.storage._recall_path.exists())
+        await self.storage.wait_for_index()
+        result, stats = await recall(req, [current])
+        self.assertIn("银杏六号", result.splitlines()[1])
+        self.assertLessEqual(stats["selected"], 3)
+        self.assertLessEqual(stats["candidates"], 12)
+        await self.say("新版Café-Atlas_4.2上线")
+        await self.storage._index_task
+        await self.storage.stop_indexing()
+        current = await self.say("ATLAS")
+        scope = MemoryScope(self.storage, [current])
+        self.assertIn("上线", await scope.search(["café-atlas_4.2"], None))
+        self.assertIn("上线", await scope.search(["atlas"], None))
+        with self.storage._connect() as db:
+            db.execute("DELETE FROM messages WHERE id=1")
+        self.assertNotIn("银杏六号", await scope.search(["星云计划"], None))
 
     async def test_link_requires_binding(self):
         from xagent.components.memory import RelationshipStore
@@ -211,9 +240,13 @@ class RecallTests(unittest.IsolatedAsyncioTestCase):
         current = await self.say("我现在住在哪里？")
         req = ContextRequest(self.handler, current, "a")
         text, stats = await recall(req, [current])
-        self.assertIn("杭州", text)
-        self.assertNotIn("深圳", text)
-        self.assertEqual(stats["superseded"], 1)
+        from xagent.core.context.audience import MemoryScope
+        self.assertIn("2023-01-02", text)
+        self.assertNotIn("Latest explicit statement", text)
+        evidence = await MemoryScope(self.storage, [current]).search(["住在", "搬到"], None)
+        self.assertIn("杭州", evidence)
+        self.assertIn("深圳", evidence)
+        self.assertNotIn("上海", evidence)
         current.content = "2023年我住在哪里？"
         text, _ = await recall(req, [current])
         self.assertIn("深圳", text)

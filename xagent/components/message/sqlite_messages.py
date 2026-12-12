@@ -53,7 +53,10 @@ class MessageStorage:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.logger = logging.getLogger(self.__class__.__name__)
         self._recall_lock = threading.Lock()
-        self._recall_path = self.path.with_name(self.path.name + ".recall.db")
+        self._index_task = None
+        self._index_enabled = False
+        self._index_pending = False
+        self._recall_path = self.path.absolute().with_name(self.path.name + ".recall.db")
         self._initialize_database()
 
     @contextmanager
@@ -272,7 +275,10 @@ class MessageStorage:
         normalized_messages = self.normalize_messages(messages)
         if not normalized_messages:
             return []
-        return await asyncio.to_thread(self._add_messages_sync, normalized_messages)
+        stored = await asyncio.to_thread(self._add_messages_sync, normalized_messages)
+        if self._index_enabled:
+            self.start_indexing()
+        return stored
 
     def _add_messages_sync(self, messages: List[Message]) -> List[Message]:
         stored: List[Message] = []
@@ -564,40 +570,84 @@ class MessageStorage:
                 return self._messages_from_rows(rows)
         return await asyncio.to_thread(read)
 
-    async def recall_history(self, current: Message, terms: tuple[str, ...], period=None) -> List[Message]:
-        return await asyncio.to_thread(self._recall_history_sync, current, terms, period)
+    def start_indexing(self):
+        self._index_enabled = self._index_pending = True
+        if self._index_task is None or self._index_task.done():
+            self._index_task = asyncio.create_task(self._drain_index())
 
-    def _recall_history_sync(self, current, terms, period):
-        if not self._recall_lock.acquire(blocking=False):
-            return []
+    async def stop_indexing(self):
+        self._index_enabled = False
+        if self._index_task:
+            await self._index_task
+
+    async def wait_for_index(self):
+        self.start_indexing()
+        await self._index_task
+
+    async def _drain_index(self):
         try:
-            return self._search_evidence(current, terms, period)
-        finally:
-            self._recall_lock.release()
+            while self._index_enabled and self._index_pending:
+                self._index_pending = False
+                if await asyncio.to_thread(self._index_batch):
+                    self._index_pending = True
+        except (sqlite3.Error, OSError):
+            self.logger.warning("Background recall indexing failed", exc_info=True)
 
-    def _search_evidence(self, current, terms, period):
-        from .recall_index import lookup
+    def _index_batch(self):
+        from .recall_index import backfill
 
-        deadline = time.monotonic() + 0.2
+        with self._recall_lock, self._connect() as db, closing(sqlite3.connect(self._recall_path)) as cache:
+            cache.execute("PRAGMA journal_mode=WAL")
+            with cache:
+                cache.execute("BEGIN IMMEDIATE")
+                return backfill(db, cache)
+
+    async def recall_history(self, current: Message, terms: tuple[str, ...], period=None,
+                             *, limit=12, excluded=(), deadline=None) -> List[Message]:
+        return await asyncio.to_thread(self._search_evidence, current, terms, period, limit,
+                                       tuple(i for i in excluded if i), deadline or time.monotonic() + .05)
+
+    def _search_evidence(self, current, terms, period, limit, excluded, deadline):
+        from .recall_index import keywords, lookup, words
+        from ...core.context.sharing import same_audience
+
+        keys = keywords(terms)
+        if not keys and not period:
+            return []
+        lower, upper = period or (float("-inf"), float("inf"))
         with self._connect() as db:
-            db.execute("PRAGMA busy_timeout=20")
+            db.execute("PRAGMA busy_timeout=5")
             db.set_progress_handler(lambda: int(time.monotonic() > deadline), 500)
-            lower, upper = period or (float("-inf"), float("inf"))
-            rows = db.execute("""
-                SELECT id, message_json FROM messages
-                WHERE timestamp <= ? AND timestamp >= ? AND timestamp < ?
-                  AND json_extract(message_json,'$.channel') = ?
-                  AND json_extract(message_json,'$.sender_id') = ?
-                  AND json_extract(message_json,'$.role') = 'user'
-                  AND json_extract(message_json,'$.room_name') IS NULL
-                ORDER BY timestamp DESC, id DESC LIMIT 128
-            """, (current.timestamp, lower, upper, current.channel, current.sender_id)).fetchall()
-            try:
-                extra = lookup(db, self._recall_path, current, terms, deadline)
-            except sqlite3.Error:
-                self.logger.debug("Recall index unavailable, using bounded history")
-                extra = []
-            return self._messages_from_rows({r["id"]: r for r in [*rows, *extra]}.values())
+            rows, cursor = [], 0
+            if keys and self._recall_path.exists():
+                try:
+                    rows, cursor = lookup(db, self._recall_path, current, keys, deadline,
+                                          lower, upper, limit, excluded)
+                except sqlite3.Error:
+                    self.logger.debug("Recall index unavailable")
+            # Only inspect the unindexed tail, or a bounded date-only window.
+            tail = []
+            if not cursor or db.execute("SELECT 1 FROM messages WHERE id>? LIMIT 1", (cursor,)).fetchone():
+                tail = db.execute("""
+                    SELECT id, message_json FROM messages
+                    WHERE timestamp <= ? AND timestamp >= ? AND timestamp < ? AND id > ?
+                      AND json_extract(message_json,'$.channel') = ?
+                      AND json_extract(message_json,'$.sender_id') = ?
+                      AND json_extract(message_json,'$.role') = 'user'
+                      AND json_extract(message_json,'$.room_name') IS NULL
+                    ORDER BY timestamp DESC, id DESC LIMIT 128
+                """, (current.timestamp, lower, upper, cursor, current.channel, current.sender_id)).fetchall()
+            result = []
+            for row in [*rows, *tail]:
+                if time.monotonic() >= deadline or len(result) >= limit:
+                    break
+                if row["id"] in excluded:
+                    continue
+                for msg in self._messages_from_rows([row]):
+                    if (same_audience(current, msg) and lower <= msg.timestamp < upper
+                            and (not keys or not set(keys).isdisjoint(words(msg.content or "")))):
+                        result.append(msg)
+            return result
 
     async def search_messages(
         self,

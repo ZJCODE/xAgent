@@ -2,6 +2,7 @@
 import argparse
 import asyncio
 import statistics
+from itertools import repeat
 import tempfile
 import time
 from pathlib import Path
@@ -21,7 +22,7 @@ async def benchmark(size):
         template = historical.model_copy(update={"content": "unrelated weather report", "metadata": {}})
         with storage._connect() as db:
             db.executemany("INSERT INTO messages(timestamp,message_json) VALUES(?,?)",
-                           [(template.timestamp, template.model_dump_json())] * size)
+                           repeat((template.timestamp, template.model_dump_json()), size))
         current = await handler.store_user_message("robotics", "a", channel="web")
         request = ContextRequest(handler, current, "a")
         then = time.perf_counter()

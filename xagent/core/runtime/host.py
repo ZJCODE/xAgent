@@ -183,6 +183,11 @@ class RuntimeHost:
             self.admin = AdminService(config_dir=str(self.config_dir), agent=self.agent,
                 device_service=self.device_service)
             self.admin.is_runtime_owner = True
+            from ...components.message.sqlite_messages import MessageStorage
+            storage = getattr(self.agent.memory_handler, "message_storage", None)
+            if isinstance(storage, MessageStorage):
+                storage.start_indexing()
+                self._index_storage = storage
             recovery = getattr(self.agent.memory_handler, "recover_pending_commit", None)
             if callable(recovery):
                 await recovery()
@@ -964,6 +969,8 @@ class RuntimeHost:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
         if self.agent is not None:
+            if getattr(self, "_index_storage", None) is not None:
+                await self._index_storage.stop_indexing()
             await self.agent.memory_handler.cancel_maintenance()
             if not self._restarting:
                 try:

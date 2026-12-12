@@ -10,7 +10,7 @@ from ..experience import storage_cursor
 async def related_judgments(handler, current, rows, query, existing):
     """Require every citation to belong to this turn's verified source set."""
     ids = {storage_cursor(row.metadata) for row in rows}
-    terms = query.direct + query.related
+    terms = query.direct
     notes = getattr(handler, "note_store", None)
     cards = getattr(handler, "relationship_store", None)
     diary = getattr(handler, "memory", None)

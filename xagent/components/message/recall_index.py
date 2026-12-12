@@ -4,6 +4,7 @@ from hashlib import blake2b
 import re
 import sqlite3
 import time
+import unicodedata
 
 from ...schemas import Message
 from ...core.context.sharing import eligible
@@ -13,55 +14,74 @@ def token(word):
     return blake2b(word.casefold().encode(), digest_size=12).hexdigest()
 
 
+# Split on script boundaries before parsing identifiers.
+HAN = r"[㐀-䶿一-鿿𠀀-𪛟]+"
+IDENT = r"[^\W_]+(?:[._-][^\W_]+)*"
+STOP = frozenset("a an the is are was were i me my you your do did what how when where why which in of on to for and it that this please remember 之前 现在 什么 怎么 哪里 还记 记得 那个 的是".split())
+
+
 def words(text):
-    for part in re.findall(r"[a-zA-Z0-9._-]+|[一-鿿]+", text[:8192]):
-        if part[0] >= "一":
+    for part in re.split(f"({HAN})", unicodedata.normalize("NFKC", text[:8192]).casefold()):
+        if re.fullmatch(HAN, part):
             for i in range(len(part) - 1):
                 yield part[i:i+2]
         else:
-            yield part
+            for word in re.findall(IDENT, part):
+                yield word
+                if re.search(r"[._-]", word):
+                    yield from re.split(r"[._-]", word)
 
 
-def backfill(source, cache, deadline):
-    cache.execute("CREATE VIRTUAL TABLE IF NOT EXISTS evidence USING fts5(audience, terms)")
-    cache.execute("CREATE TABLE IF NOT EXISTS progress(id INTEGER PRIMARY KEY, cursor INTEGER)")
+def keywords(terms):
+    return tuple(dict.fromkeys(w for term in terms for w in words(term) if w not in STOP))[:32]
+
+
+def key(msg, word):
+    namespace = msg.metadata.get("event_namespace")
+    return token(f"{msg.channel!r}/{msg.sender_id!r}/{namespace!r}/{word}")
+
+
+def backfill(source, cache):
+    if cache.execute("PRAGMA user_version").fetchone()[0] != 2:
+        cache.execute("DROP TABLE IF EXISTS evidence")
+        cache.execute("DROP TABLE IF EXISTS progress")
+        cache.execute("CREATE VIRTUAL TABLE evidence USING fts5(terms, stamp UNINDEXED)")
+        cache.execute("CREATE TABLE progress(id INTEGER PRIMARY KEY, cursor INTEGER)")
+        cache.execute("PRAGMA user_version=2")
     cache.execute("INSERT OR IGNORE INTO progress VALUES(1,0)")
     cursor = cache.execute("SELECT cursor FROM progress WHERE id=1").fetchone()[0]
-    rows = source.execute("SELECT id,message_json FROM messages WHERE id>? ORDER BY id LIMIT 256",
-                          (cursor,))
+    rows = source.execute("SELECT id,message_json FROM messages WHERE id>? ORDER BY id LIMIT 512",
+                          (cursor,)).fetchall()
+    batch = []
     for row in rows:
-        if time.monotonic() >= deadline:
-            break
         cursor = row["id"]
         try:
             msg = Message.model_validate_json(row["message_json"])
         except ValueError:
             continue
-        if not eligible(msg):
-            continue
-        audience = token(msg.channel + "\0" + msg.sender_id)
-        terms = " ".join(sorted({token(t) for t in words(msg.content or "")}))
-        cache.execute("INSERT OR REPLACE INTO evidence(rowid,audience,terms) VALUES(?,?,?)",
-                      (cursor, audience, terms))
+        if eligible(msg):
+            terms = " ".join(key(msg, w) for w in set(words(msg.content or "")))
+            batch.append((cursor, terms, msg.timestamp))
+    cache.executemany("INSERT INTO evidence(rowid,terms,stamp) VALUES(?,?,?)", batch)
     cache.execute("UPDATE progress SET cursor=? WHERE id=1", (cursor,))
+    return len(rows) == 512
 
 
-def lookup(source, path, current, terms, deadline):
-    keys = {token(word) for term in terms for word in words(term)}
-    if not keys:
-        return []
-    with closing(sqlite3.connect(path, timeout=.02)) as cache:
+def lookup(source, path, current, terms, deadline, lower, upper, limit, excluded):
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=.005)) as cache:
         cache.set_progress_handler(lambda: int(time.monotonic() > deadline), 500)
-        with cache:
-            backfill(source, cache, min(deadline, time.monotonic() + .045))
-        audience = token(current.channel + "\0" + current.sender_id)
-        match = "audience:" + audience + " AND terms:(" + " OR ".join(sorted(keys)) + ")"
-        ids = [row[0] for row in cache.execute(
-            "SELECT rowid FROM evidence WHERE evidence MATCH ? ORDER BY rowid DESC LIMIT 80", (match,))]
-    if not ids:
-        return []
+        match = " OR ".join(key(current, t) for t in terms)
+        skip = ",".join("?" for _ in excluded)
+        ids = [row[0] for row in cache.execute(f"""
+            SELECT rowid FROM evidence WHERE evidence MATCH ?
+            AND stamp >= ? AND stamp < ? AND stamp <= ? AND rowid NOT IN ({skip})
+            ORDER BY rank, stamp DESC, rowid DESC LIMIT ?
+        """, (match, lower, upper, current.timestamp, *excluded, limit))]
+        cursor = cache.execute("SELECT cursor FROM progress WHERE id=1").fetchone()
     marks = ",".join("?" for _ in ids)
-    return source.execute(f"SELECT id,message_json FROM messages WHERE id IN ({marks})", ids).fetchall()
+    rows = source.execute(f"SELECT id,message_json FROM messages WHERE id IN ({marks})", ids)
+    by_id = {r["id"]: r for r in rows}
+    return [by_id[i] for i in ids if i in by_id], cursor[0] if cursor else 0
 
 
 def rebuild(database):
@@ -80,7 +100,7 @@ def rebuild(database):
             end = source.execute("SELECT coalesce(max(id),0) FROM messages").fetchone()[0]
             while True:
                 with cache:
-                    backfill(source, cache, float("inf"))
+                    backfill(source, cache)
                 if cache.execute("SELECT cursor FROM progress WHERE id=1").fetchone()[0] >= end:
                     break
         path.replace(target)

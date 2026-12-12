@@ -7,6 +7,7 @@ import tempfile
 
 from xagent.components.message.recall_index import rebuild
 from xagent.components.message.sqlite_messages import MessageStorage
+from xagent.core.context.audience import MemoryScope
 from xagent.core.context.models import ContextRequest
 from xagent.core.context.retrieval import recall
 from xagent.core.handlers.message import MessageHandler
@@ -58,7 +59,9 @@ async def evaluate():
                        for i in range(150) for user in ("alice", "bob"))
         await storage.add_messages(history)
         rebuild(storage.path)
-        misses = leaks = hits = targets = 0
+        # Explicit tool inputs, not model-generated. Keep original automatic scores visible.
+        probes = {1: ("搬到", "moved"), 3: ("创业", "startup"), 5: ("call",), 9: ("call",)}
+        misses = leaks = hits = targets = recovered = 0
         for i, (user, text, expected, forbidden) in enumerate(CASES, 1):
             current = Message(role=RoleType.USER, sender_id=user, channel="web", content=text,
                               timestamp=datetime(2026, 1, 1).timestamp())
@@ -71,8 +74,15 @@ async def evaluate():
             leaks += len(bad)
             if expected - ids or bad:
                 misses += 1
+                if i in probes:
+                    active = await MemoryScope(storage, [current]).search(probes[i], None)
+                    active_ids = set(map(int, re.findall(r"messages:(\d+)", active)))
+                    if expected <= active_ids and not foreign & active_ids:
+                        recovered += 1
                 print(f"case={i} missing={sorted(expected - ids)} forbidden={sorted(bad)}")
-        print(f"cases={len(CASES)} failed={misses} recall@5={hits}/{targets} forbidden={leaks}")
+        print(f"cases={len(CASES)} failed={misses} recall@3={hits}/{targets} forbidden={leaks}")
+        print(f"explicit tool probes found target in {recovered}/{misses} failed cases; "
+              "dated alternatives may coexist, answer accuracy untested")
         return misses
 
 

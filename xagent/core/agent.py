@@ -1091,7 +1091,9 @@ class Agent:
                         tool_event["retry_safety"] = getattr(self.tool_manager.get_tool(tool_event["name"]), "retry_safety", "external")
                         yield tool_event
 
-                    with memory_scope(user_msg, self.message_storage, getattr(self, "relationship_store", None)):
+                    with memory_scope(user_msg, self.message_storage,
+                                      getattr(self, "relationship_store", None),
+                                      getattr(self, "memory_handler", None)):
                         tool_result = await self.tool_executor.handle_tool_calls(
                             tool_calls,
                             iteration_messages,

@@ -1,4 +1,7 @@
 """Trusted per-turn scope for built-in memory tools, inherited by tool tasks."""
+import asyncio
+import sqlite3
+from time import monotonic
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -13,9 +16,9 @@ active_scope = ContextVar("memory_tool_scope", default=None)
 
 
 @contextmanager
-def memory_scope(message, storage, relationships):
+def memory_scope(message, storage, relationships, handler=None):
     peers = [message, *linked_audiences(message, relationships)] if eligible(message) else []
-    token = active_scope.set(MemoryScope(storage, peers))
+    token = active_scope.set(MemoryScope(storage, peers, handler))
     try:
         yield
     finally:
@@ -26,6 +29,7 @@ def memory_scope(message, storage, relationships):
 class MemoryScope:
     storage: object
     peers: list
+    handler: object = None
 
     def permits(self, row):
         return any(same_audience(peer, row) for peer in self.peers)
@@ -75,18 +79,35 @@ class MemoryScope:
             start, end = (datetime.strptime(value.strip(), "%Y-%m-%d")
                           for value in (dates[0], dates[-1]))
             period = start.timestamp(), (end + timedelta(days=1)).timestamp()
+        from .budget import estimate
+        from .planner import Plan, keywords
+        from .ranking import excerpt
+        query = Plan(keywords(terms), period)
+        deadline = monotonic() + .3
         matches = []
         for peer in self.peers:
-            for row in await search(peer, tuple(terms), period):
-                if not same_audience(peer, row) or not row.content:
-                    continue
-                if period and not period[0] <= row.timestamp < period[1]:
-                    continue
-                if terms and not any(t.casefold() in row.content.casefold() for t in terms):
-                    continue
-                if storage_cursor(row.metadata) != storage_cursor(peer.metadata):
-                    matches.append(row)
-        matches.sort(key=lambda m: m.timestamp, reverse=True)
-        return "\n".join(
-            f"{datetime.fromtimestamp(m.timestamp):%Y-%m-%d} messages:{storage_cursor(m.metadata)} "
-            f"{m.channel}/{m.sender_id}: {m.content[:600]}" for m in matches[:20])[:6000]
+            if len(matches) >= 40 or monotonic() >= deadline:
+                break
+            try:
+                rows = await asyncio.wait_for(
+                    search(peer, query.direct, period, limit=40 - len(matches),
+                           excluded=[storage_cursor(peer.metadata)], deadline=deadline),
+                    deadline - monotonic())
+            except (TimeoutError, OSError, sqlite3.Error):
+                break
+            matches.extend(row for row in rows if same_audience(peer, row) and row.content)
+        lines = []
+        for m in matches[:10]:
+            line = (f"{datetime.fromtimestamp(m.timestamp):%Y-%m-%d} messages:{storage_cursor(m.metadata)} "
+                    f"{m.channel}/{m.sender_id}: {excerpt(m.content, query, 600)}")
+            if estimate("\n".join([*lines, line])) > 3000:
+                break
+            lines.append(line)
+        from .projections import enrich
+        existing = "\n".join(lines)
+        additions = await enrich(self.handler, self.peers[0], matches[:len(lines)], query,
+                                  existing, deadline - monotonic())
+        for item in additions:
+            if estimate("\n".join([*lines, item])) <= 3000:
+                lines.append(item)
+        return "\n".join(lines)
