@@ -72,6 +72,7 @@ from .providers import (
 )
 from .tooling import ChannelModalityGuard, ToolExecutor, ToolManager
 from .tooling.guards import WorkspaceShellGuard
+from .context.sharing import RoomMemoryGuard
 from .working_context import (
     WorkingContextCompactor,
     WorkingContextStore,
@@ -235,7 +236,7 @@ class Agent:
             message_storage=self.message_storage,
             client=self.client,
             observability=self.observability,
-            guards=[WorkspaceShellGuard(self.workspace_dir), ChannelModalityGuard()],
+            guards=[WorkspaceShellGuard(self.workspace_dir), ChannelModalityGuard(), RoomMemoryGuard()],
             workspace_dir=self.workspace_dir,
         )
         self._inbox = AgentInbox()

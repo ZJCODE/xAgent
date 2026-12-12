@@ -20,3 +20,37 @@ def same_audience(current, source):
     return (current.sender_id == source.sender_id and current.channel == source.channel
             and current.metadata.get("event_namespace") == source.metadata.get("event_namespace")
             and source.timestamp <= current.timestamp)
+
+
+def linked_audiences(current, store):
+    """Only follow explicit local identity bindings. Do not guess app namespaces."""
+    from ...components.memory import RelationshipStore
+    if not isinstance(store, RelationshipStore) or current.channel == "feishu":
+        return []
+    key = store.make_key(current.channel, current.sender_id)
+    primary = store.primary_key(key)
+    peers = {primary, *(k for k, v in store.bindings.items() if v == primary)}
+    result = []
+    for other in sorted(peers - {key}):
+        channel, user = store.split_key(other)
+        if channel != "feishu" and channel and user:
+            result.append(current.model_copy(update={"channel": channel, "sender_id": user}))
+    return result[:3]
+
+
+MEMORY_TOOLS = frozenset({"search_memory", "read_note", "search_note"})
+
+
+class RoomMemoryGuard:
+    """No unrestricted personal notebook or diary tools in dynamic group turns."""
+
+    async def pre_execute(self, ctx):
+        import os
+        from ..tooling.guards import ToolGuardResult
+        if (ctx.room_name and ctx.name in MEMORY_TOOLS
+                and os.getenv("XAGENT_CONTEXT_MODE") == "dynamic"):
+            return ToolGuardResult.deny("Personal memory tools are unavailable in a room.")
+        return ToolGuardResult.allow()
+
+    async def post_execute(self, ctx, result):
+        return result

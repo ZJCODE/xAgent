@@ -71,3 +71,47 @@ class RecallTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("机器人", (await recall(request, [current]))[0])
         await self.storage.clear_messages()
         self.assertFalse((await recall(request, []))[0])
+
+    async def test_link_requires_binding(self):
+        from xagent.components.memory import RelationshipStore
+        store = RelationshipStore(str(self.storage.path.parent / "relationships"))
+        await self.say("project robotics", "b", "voice")
+        current = await self.say("robotics")
+        req = ContextRequest(self.handler, current, "a")
+        self.assertFalse((await recall(req, [current], store))[0])
+        store.bindings = {"voice:b": "web:a"}
+        self.assertIn("project robotics", (await recall(req, [current], store))[0])
+
+    async def test_group_guard(self):
+        from unittest.mock import patch
+        from xagent.core.context.sharing import RoomMemoryGuard, MEMORY_TOOLS
+        from xagent.core.tooling.guards import ToolCallContext, ToolDecision
+        with patch.dict("os.environ", XAGENT_CONTEXT_MODE="dynamic"):
+            for name in MEMORY_TOOLS:
+                ctx = ToolCallContext(name, {"user_id": "a"}, room_name="r")
+                self.assertEqual((await RoomMemoryGuard().pre_execute(ctx)).decision, ToolDecision.DENY)
+
+    async def test_builder_shadow_and_dynamic(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+        from xagent.core.context.builder import ContextBuilder
+        from xagent.core.working_context import WorkingContextView
+        from xagent.core.tooling.manager import ToolManager
+        await self.say("robotics archived evidence")
+        current = await self.say("robotics")
+        request = ContextRequest(self.handler, current, "a")
+        builder = ContextBuilder(
+            AsyncMock(return_value=""), AsyncMock(return_value=""),
+            lambda: "", AsyncMock(return_value=WorkingContextView()), lambda names: "",
+            SimpleNamespace(get_recent_context=AsyncMock(return_value="")), 10, False,
+            ToolManager(), None, 1024, {})
+        self.handler.get_recent_messages = AsyncMock(return_value=[current])
+        with patch.dict("os.environ", XAGENT_CONTEXT_MODE="legacy"):
+            legacy = await builder.build(request)
+        with patch.dict("os.environ", XAGENT_CONTEXT_MODE="shadow"):
+            self.assertEqual(legacy, await builder.build(request))
+        with patch.dict("os.environ", XAGENT_CONTEXT_MODE="dynamic"):
+            result = await builder.build(request)
+            self.assertIn("archived evidence", str(result[-1]))
+            current.room_name = "group"
+            self.assertNotIn("archived evidence", str((await builder.build(request))[-1]))

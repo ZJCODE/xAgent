@@ -2,17 +2,18 @@
 import asyncio
 import html
 import logging
+from time import monotonic
 from datetime import datetime
 
 from ..experience import storage_cursor
 from .planner import plan
 from .ranking import excerpt, select
-from .sharing import eligible, same_audience
+from .sharing import eligible, same_audience, linked_audiences
 
 logger = logging.getLogger(__name__)
 
 
-async def recall(request, history):
+async def recall(request, history, store=None):
     current = request.message
     if not eligible(current) or current.sender_id != request.user_id:
         return "", {"eligible": False}
@@ -24,9 +25,20 @@ async def recall(request, history):
         return "", {}
     seen = {storage_cursor(m.metadata) for m in [*history, current]}
     try:
-        rows = await asyncio.wait_for(search(current, query.direct + query.related), 0.25)
-        candidates = [m for m in rows if same_audience(current, m)
-                      and storage_cursor(m.metadata) not in seen and m.content]
+        deadline = monotonic() + .25
+        candidates = []
+        for audience in [current, *linked_audiences(current, store)]:
+            remaining = deadline - monotonic()
+            if remaining < .02:
+                break
+            try:
+                rows = await asyncio.wait_for(search(audience, query.direct + query.related), remaining)
+            except asyncio.TimeoutError:
+                if not candidates:
+                    raise
+                break
+            candidates.extend(m for m in rows if same_audience(audience, m)
+                              and storage_cursor(m.metadata) not in seen and m.content)
         selected = select(candidates, query, current)
         lines = [
             f"messages:{storage_cursor(m.metadata)} {datetime.fromtimestamp(m.timestamp):%Y-%m-%d} "
