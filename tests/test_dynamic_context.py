@@ -17,3 +17,37 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(stats["dropped"], ["memory_context", "history"])
         with self.assertRaises(ContextOverflow):
             fit(render, ["now"], {}, "now", 1)
+
+
+import tempfile
+from pathlib import Path
+from xagent.components.message.sqlite_messages import MessageStorage
+from xagent.core.context.models import ContextRequest
+from xagent.core.context.retrieval import recall
+from xagent.core.handlers.message import MessageHandler
+
+
+class RecallTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.storage = MessageStorage(str(Path(tmp.name) / 'messages.db'))
+        self.handler = MessageHandler(self.storage)
+
+    async def say(self, text, who="a", channel="web", **kwargs):
+        return await self.handler.store_user_message(text, who, channel=channel, **kwargs)
+
+    async def test_boundaries(self):
+        old = await self.say("我正在创业 <secret>")
+        await self.say("创业 wrong-user", "b")
+        await self.say("创业 wrong-channel", channel="voice")
+        await self.say("创业 wrong-room", room_name="r")
+        await self.say("创业 wrong-policy", metadata={"memory_policy":"never"})
+        current = await self.say("终于拿到投资了")
+        req = ContextRequest(self.handler, current, "a")
+        text, _ = await recall(req, [current])
+        self.assertIn("创业 &lt;secret&gt;", text)
+        self.assertNotIn("wrong", text)
+        self.assertFalse((await recall(req, [old, current]))[0])
+        current.room_name = "r"
+        self.assertFalse((await recall(req, []))[0])

@@ -501,6 +501,26 @@ class MessageStorage:
             ).fetchall()
         return self._messages_from_rows(rows)
 
+    async def recall_history(self, current: Message, terms: tuple[str, ...]) -> List[Message]:
+        return await asyncio.to_thread(self._recall_history_sync, current, terms)
+
+    def _recall_history_sync(self, current, terms):
+        import time
+        deadline = time.monotonic() + 0.2
+        with self._connect() as db:
+            db.execute("PRAGMA busy_timeout=20")
+            db.set_progress_handler(lambda: int(time.monotonic() > deadline), 500)
+            rows = db.execute("""
+                SELECT id, message_json FROM messages
+                WHERE timestamp <= ?
+                  AND json_extract(message_json,'$.channel') = ?
+                  AND json_extract(message_json,'$.sender_id') = ?
+                  AND json_extract(message_json,'$.role') = 'user'
+                  AND json_extract(message_json,'$.room_name') IS NULL
+                ORDER BY timestamp DESC, id DESC LIMIT 128
+            """, (current.timestamp, current.channel, current.sender_id)).fetchall()
+            return self._messages_from_rows(rows)
+
     async def search_messages(
         self,
         terms: list[str],

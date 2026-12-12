@@ -8,6 +8,7 @@ from pathlib import Path
 from time import perf_counter
 
 from .diagnostics import record
+from .retrieval import recall
 
 from ..config import AgentConfig
 from ..working_context import WorkingContextView
@@ -114,14 +115,17 @@ class ContextBuilder:
         mode = os.getenv("XAGENT_CONTEXT_MODE", "legacy")
         metrics = {}
         if mode in ("dynamic", "shadow"):
+            recalled, stats = await recall(request, recent_messages)
+            proposed_layers = dict(layers, recalled=recalled)
             available = Budget.configured().available(
                 [instructions, tool_specs, self.finish_spec], self.output_tokens)
             try:
-                proposed, metrics = fit(render, recent_messages, layers, user_msg, available)
+                proposed, metrics = fit(render, recent_messages, proposed_layers, user_msg, available)
             except ContextOverflow:
                 if mode == "dynamic":
                     raise
                 metrics = {"overflow": True}
+            metrics.update(stats)
         iteration_messages = proposed if mode == "dynamic" else render(recent_messages, **layers)
         input_messages = msg_handler.sanitize_input_messages(list(iteration_messages))
         record(start, mode=mode, history=len(recent_messages), inputs=len(input_messages), **metrics)
