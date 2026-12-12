@@ -34,6 +34,19 @@ class MemoryScope:
     def permits(self, row):
         return any(same_audience(peer, row) for peer in self.peers)
 
+    async def cards(self, cards):
+        reader = getattr(self.storage, "evidence_by_ids", None)
+        if not self.peers or not callable(reader):
+            return []
+        ids = sorted({i for card in cards for c in card.claims for i in c.messages}, reverse=True)[:800]
+        valid = {storage_cursor(m.metadata) for m in await reader(ids) if self.permits(m)}
+        result = []
+        for card in cards:
+            claims = [c for c in card.claims if c.messages and set(c.messages) <= valid]
+            if claims:
+                result.append(replace(card, claims=claims))
+        return result
+
     async def notes(self, snapshot):
         reader = getattr(self.storage, "evidence_by_ids", None)
         if not self.peers or not callable(reader):

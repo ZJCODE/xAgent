@@ -68,3 +68,22 @@ def permits_delivery(source, recipient):
     if source.role == RoleType.USER:
         return source.sender_id == recipient.user_id
     return source.role == RoleType.ENVIRONMENT and source.recipient_id == recipient.user_id
+
+
+def private_history(current, rows, store):
+    """Keep attributable turns when the shared timeline has multiple audiences."""
+    peers = [current, *linked_audiences(current, store)]
+    allowed = []
+    for row in rows:
+        if row == current:
+            allowed.append(row)
+        elif row.role == RoleType.USER and any(same_audience(peer, row) for peer in peers):
+            allowed.append(row)
+        elif row.role == RoleType.ASSISTANT and not row.room_name and any(
+                row.channel == peer.channel and row.recipient_id == peer.sender_id
+                and (row.channel != "feishu" or str(row.metadata.get("event_id", "")).startswith(
+                    str(peer.metadata.get("event_namespace")) + ":")) for peer in peers):
+            allowed.append(row)
+    if current not in allowed:
+        allowed.append(current)
+    return allowed

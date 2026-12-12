@@ -228,3 +228,37 @@ class RecallTests(unittest.IsolatedAsyncioTestCase):
         text, _ = await recall(req, [current])
         self.assertIn("深圳", text)
         self.assertNotIn("杭州", text)
+
+    async def test_multi_user_prompt_does_not_leak_other_raw_messages_or_summary(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+        from xagent.core.context.builder import ContextBuilder
+        from xagent.core.working_context import WorkingContextView
+        from xagent.core.tooling.manager import ToolManager
+        await self.say("robotics mine")
+        current = await self.say("robotics")
+        self.assertFalse(await self.storage.has_other_audiences(current))
+        await self.say("robotics private-b", "b")
+        await self.say("robotics private-room", room_name="r")
+        current = await self.say("robotics update")
+        self.assertTrue(await self.storage.has_other_audiences(current))
+        builder = ContextBuilder(
+            AsyncMock(return_value=""), AsyncMock(return_value=""),
+            lambda: "", AsyncMock(return_value=WorkingContextView("private-summary", 2)), lambda names: "",
+            SimpleNamespace(get_recent_context=AsyncMock(return_value="private-diary")), 10, False,
+            ToolManager(), None, 1024, {})
+        with patch.dict("os.environ", XAGENT_CONTEXT_MODE="dynamic"):
+            output = await builder.build(ContextRequest(self.handler, current, "a"))
+        self.assertIn("robotics mine", str(output[-1]))
+        self.assertNotIn("private-", str(output[-1]))
+
+    async def test_relationship_evidence_is_per_claim(self):
+        from xagent.core.context.audience import MemoryScope
+        from xagent.components.memory import RelationshipCard, RelationshipClaim
+        await self.say("robotics")
+        await self.say("private", "b")
+        current = await self.say("today")
+        card = RelationshipCard(key="web:a", claims=[
+            RelationshipClaim("a", "robotics", (1,)), RelationshipClaim("b", "private", (2,))])
+        cards = await MemoryScope(self.storage, [current]).cards([card])
+        self.assertEqual(cards[0].body, "robotics")

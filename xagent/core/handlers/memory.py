@@ -484,6 +484,10 @@ class MemoryHandler:
 
         try:
             cards = await self.relationship_store.read_cards(ordered_keys)
+            from ..context.audience import active_scope
+            scope = active_scope.get()
+            if scope is not None:
+                cards = await scope.cards(cards)
         except Exception as exc:
             logger.warning("Failed to read relationship cards: %s", exc, exc_info=True)
             return ""

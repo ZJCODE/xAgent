@@ -8,7 +8,8 @@ from time import perf_counter
 
 from .audience import memory_scope
 from .budget import Budget, ContextOverflow, estimate, fit
-from .sharing import MEMORY_TOOLS
+from .sharing import MEMORY_TOOLS, eligible, private_history
+from ...schemas import RoleType
 from .diagnostics import record
 from .retrieval import recall
 
@@ -42,21 +43,36 @@ class ContextBuilder:
         user_id = request.user_id
         channel_instructions = request.channel_instructions
 
+        storage = getattr(msg_handler, "message_storage", None)
+        relationships_store = getattr(self.memory_handler, "relationship_store", None)
+        mixed = False
+        if mode == "dynamic" and user_msg.role == RoleType.USER and not user_msg.room_name:
+            check = getattr(storage, "has_other_audiences", None)
+            mixed = (not eligible(user_msg) or user_msg.channel == "feishu"
+                     or not callable(check) or await check(user_msg))
+
+        async def diary():
+            if mixed:
+                return ""
+            return await self.memory_handler.get_recent_context()
+
         async def notebook():
-            with memory_scope(user_msg, getattr(msg_handler, "message_storage", None),
-                              getattr(self.memory_handler, "relationship_store", None)):
+            with memory_scope(user_msg, storage, relationships_store):
                 return await self.notebook_context_for_turn(user_msg)
 
         async def history_context():
             # Read coverage before history so the snapshot cannot cover newer
             # messages than the history used to build this turn.
-            view = await self.working_context_for_turn()
+            view = WorkingContextView() if mixed else await self.working_context_for_turn()
             recent = await msg_handler.get_recent_messages(
                 limit=AgentConfig.history_fetch_depth(self.recent_messages), current_message=user_msg,
             )
-            relationships = await self.relationship_context_for_turn(
-                user_msg=user_msg, user_id=user_id, recent_messages=recent,
-            )
+            if mixed:
+                recent = private_history(user_msg, recent, relationships_store)
+            with memory_scope(user_msg, storage, relationships_store):
+                relationships = await self.relationship_context_for_turn(
+                    user_msg=user_msg, user_id=user_id, recent_messages=recent,
+                )
             return view, recent, relationships
 
         if user_msg.room_name and (mode == "dynamic" or (user_msg.metadata or {}).get("room_scoped")):
@@ -67,7 +83,7 @@ class ContextBuilder:
         else:
             reads = [
                 asyncio.create_task(history_context()),
-                asyncio.create_task(self.memory_handler.get_recent_context()),
+                asyncio.create_task(diary()),
                 asyncio.create_task(notebook()),
                 asyncio.create_task(asyncio.to_thread(self.skills_catalog_context)),
             ]

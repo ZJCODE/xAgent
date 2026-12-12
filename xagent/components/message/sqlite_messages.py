@@ -133,6 +133,13 @@ class MessageStorage:
             WHERE json_extract(message_json,'$.role')='user'
             AND json_extract(message_json,'$.room_name') IS NULL""")
 
+        connection.execute("""CREATE INDEX IF NOT EXISTS idx_mixed_input ON messages(id)
+            WHERE json_extract(message_json,'$.role')='user' AND (
+              json_extract(message_json,'$.room_name') IS NOT NULL OR
+              json_extract(message_json,'$.channel') IS NULL OR
+              json_extract(message_json,'$.sender_id') IS NULL OR
+              json_extract(message_json,'$.metadata.memory_policy')='never')""")
+
     async def record_room_message(self, key: str, message: Message) -> None:
         if not message.room_name:
             raise ValueError("Room history requires a room")
@@ -520,6 +527,28 @@ class MessageStorage:
                 (start_exclusive, end_inclusive),
             ).fetchall()
         return self._messages_from_rows(rows)
+
+    async def has_other_audiences(self, current):
+        """Two indexed existence checks avoid scanning a long single-person history."""
+        def read():
+            with self._connect() as db:
+                if db.execute("""SELECT 1 FROM messages
+                    WHERE json_extract(message_json,'$.role')='user' AND (
+                      json_extract(message_json,'$.room_name') IS NOT NULL OR
+                      json_extract(message_json,'$.channel') IS NULL OR
+                      json_extract(message_json,'$.sender_id') IS NULL OR
+                      json_extract(message_json,'$.metadata.memory_policy')='never') LIMIT 1""").fetchone():
+                    return True
+                for op in ("<", ">"):
+                    if db.execute(f"""
+                        SELECT 1 FROM messages WHERE json_extract(message_json,'$.role')='user'
+                        AND json_extract(message_json,'$.room_name') IS NULL
+                        AND (json_extract(message_json,'$.channel'),json_extract(message_json,'$.sender_id'))
+                            {op} (?,?) LIMIT 1
+                    """, (current.channel, current.sender_id)).fetchone():
+                        return True
+                return False
+        return await asyncio.to_thread(read)
 
     async def evidence_by_ids(self, ids):
         keys = tuple(ids)
