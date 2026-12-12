@@ -5,7 +5,7 @@ import re
 from ..experience import storage_cursor
 
 
-def select(rows, query, current, limit=5):
+def select(rows, query, current, limit=5, preferred=None):
     ranked = []
     seen = set()
     for row in sorted(rows, key=lambda m: (m.timestamp, storage_cursor(m.metadata)), reverse=True):
@@ -24,6 +24,8 @@ def select(rows, query, current, limit=5):
         continuity = min(1, len(related) / 2)
         recency = math.exp(-max(0, current.timestamp - row.timestamp) / (90 * 86400))
         score = .55 * match + .25 * continuity + .20 * recency
+        if preferred is not None and storage_cursor(row.metadata) == preferred:
+            score += 1
         ranked.append((score, row))
     ranked.sort(key=lambda item: item[0], reverse=True)
     return [row for score, row in ranked[:limit]]

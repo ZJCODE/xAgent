@@ -210,3 +210,21 @@ class RecallTests(unittest.IsolatedAsyncioTestCase):
                 delivery = SubconsciousDelivery("hello", recipient, datetime.now())
                 self.assertEqual(await loop._deliver_once(delivery, 1, 1), expected)
         loop._deliver_with_retries.assert_awaited_once()
+
+    async def test_current_correction_and_historical_read(self):
+        from datetime import datetime
+        from xagent.schemas import Message, RoleType
+        for year, text in [(2023, "我住在深圳"), (2024, "我已经搬到杭州了"), (2025, "我住在北京吗？")]:
+            await self.storage.add_messages(Message(content=text, role=RoleType.USER, channel="web",
+                sender_id="a", timestamp=datetime(year, 1, 2).timestamp()))
+        await self.say("我住在上海", "b")
+        current = await self.say("我现在住在哪里？")
+        req = ContextRequest(self.handler, current, "a")
+        text, stats = await recall(req, [current])
+        self.assertIn("杭州", text)
+        self.assertNotIn("深圳", text)
+        self.assertEqual(stats["superseded"], 1)
+        current.content = "2023年我住在哪里？"
+        text, _ = await recall(req, [current])
+        self.assertIn("深圳", text)
+        self.assertNotIn("杭州", text)

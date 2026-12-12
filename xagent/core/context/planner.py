@@ -5,6 +5,7 @@ from datetime import datetime
 
 from ..memory_projection import _extract_search_terms
 from .sharing import same_audience
+from .corrections import expansion
 
 
 @dataclass(frozen=True)
@@ -45,7 +46,7 @@ def terms(text):
 def plan(current, history):
     text = current.content or ""
     direct = terms(text)
-    related = []
+    related = list(expansion(text))
     if re.search(r"之前|上次|那[个件]|还记得|后来|last time|remember", text, re.I):
         for msg in reversed(history[-5:]):
             if msg != current and same_audience(current, msg):
