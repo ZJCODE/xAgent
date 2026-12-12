@@ -35,6 +35,7 @@ from ..tools import (
     create_search_note_tool,
     create_see_image_tool,
 )
+from .context.budget import Budget, ContextOverflow, estimate
 from .context.diagnostics import measured
 from .context.audience import memory_scope
 from .context.builder import ContextBuilder, ContextRequest
@@ -889,13 +890,22 @@ class Agent:
                 return payload
 
             report = {}
-            tool_specs, instructions, iteration_messages, input_messages = await self._build_turn_context(
-                metrics=report,
-                msg_handler=msg_handler,
-                user_msg=user_msg,
-                user_id=user_id,
-                channel_instructions=channel_instructions,
-            )
+            try:
+                tool_specs, instructions, iteration_messages, input_messages = await self._build_turn_context(
+                    metrics=report,
+                    msg_handler=msg_handler,
+                    user_msg=user_msg,
+                    user_id=user_id,
+                    channel_instructions=channel_instructions,
+                )
+            except ContextOverflow as exc:
+                if hasattr(self, "context_reports"):
+                    self.context_reports.appendleft(report)
+                self.inbox.close_steering()
+                yield turn_error(code=ERROR_INVALID_INPUT, cause=exc,
+                                 message="This request exceeds the estimated context budget. Shorten the input or adjust the configured window.")
+                yield {"type": "done"}
+                return
             tool_specs = [*(tool_specs or []), _FINISH_SPEC]
             if hasattr(self, "context_reports"):
                 self.context_reports.appendleft(report)
@@ -972,6 +982,18 @@ class Agent:
                 added_steers = await take_steers()
                 if added_steers or iteration_index > 0:
                     input_messages = msg_handler.sanitize_input_messages(list(iteration_messages))
+
+                if report.get("mode") == "dynamic" and (added_steers or iteration_index):
+                    budget = Budget.configured()
+                    if budget.window:
+                        available = budget.window - budget.margin - self.model_max_tokens
+                        if estimate([input_messages, instructions, tool_specs]) > available:
+                            report["overflow"] = True
+                            self.inbox.close_steering()
+                            yield turn_error(code=ERROR_INVALID_INPUT, cause=ContextOverflow(),
+                                             message="The updated turn exceeds the configured model window. Earlier tools may already have run.")
+                            yield {"type": "done"}
+                            return
 
                 message_id = self._turn_message_id(user_msg, iteration_index)
                 text_parts: list[str] = []

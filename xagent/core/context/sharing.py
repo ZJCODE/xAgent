@@ -77,6 +77,10 @@ def private_history(current, rows, store):
     for row in rows:
         if row == current:
             allowed.append(row)
+        elif (row.role == RoleType.ENVIRONMENT and row.type == MessageType.CONTEXT_EVENT
+              and row.channel == "devices" and row.metadata.get("source") == "device"
+              and not row.recipient_id and row.metadata.get("memory_policy") != "never"):
+            allowed.append(row)
         elif (not current.channel and not row.channel and not row.room_name
               and row.role == RoleType.USER and current.sender_id and row.sender_id == current.sender_id
               and not is_scheduled_work(row.metadata) and row.metadata.get("memory_policy") != "never"):

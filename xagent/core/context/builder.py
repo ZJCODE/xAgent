@@ -156,6 +156,7 @@ class ContextBuilder:
                 proposed, metrics = fit(render, recent_messages, proposed_layers, user_msg, available)
             except ContextOverflow:
                 if mode == "dynamic":
+                    record(start, request.metrics, mode=mode, overflow=True, available=available)
                     raise
                 metrics = {"overflow": True}
             metrics.update(stats)

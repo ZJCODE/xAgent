@@ -630,7 +630,7 @@ class FixedIntervalAndLedgerTests(unittest.IsolatedAsyncioTestCase):
         workspace = Path(self.tmp.name)
         agent = Agent(client=object(), workspace=workspace)
         stored = await agent.message_storage.add_messages(
-            Message(role=RoleType.ENVIRONMENT, content="Scan complete.")
+            Message(role=RoleType.ENVIRONMENT, content="Scan complete.", channel="api", recipient_id="Alice")
         )
         source_id = stored[0].metadata[AgentConfig.MESSAGE_STORAGE_CURSOR_KEY]
         reason = "Wait until Alice's meeting ends to send the scan result."
@@ -753,9 +753,12 @@ class FixedIntervalAndLedgerTests(unittest.IsolatedAsyncioTestCase):
 
         contact = ContactEntry("api", "alice", {"user_id": "alice"}, "")
         delivery = SubconsciousDelivery("result", contact, datetime.now())
-        for source, outcome in [(7, DeliveryUncertainError("ack lost")), (8, DeliveryRejectedError("offline"))]:
+        for outcome in (DeliveryUncertainError("ack lost"), DeliveryRejectedError("offline")):
             sink = AsyncMock(side_effect=outcome)
             agent = Agent(client=object(), workspace=self.tmp.name)
+            stored = await agent.message_storage.add_messages(
+                Message(role=RoleType.ENVIRONMENT, content="result", channel="api", recipient_id="alice"))
+            source = stored[0].metadata[AgentConfig.MESSAGE_STORAGE_CURSOR_KEY]
             loop = SubconsciousLoop(agent, workspace=Path(self.tmp.name), delivery_sink=sink)
             loop._source_ids.add(source)
             with self.assertRaises(type(outcome)):
@@ -768,8 +771,8 @@ class FixedIntervalAndLedgerTests(unittest.IsolatedAsyncioTestCase):
             )
             restarted._source_ids.add(source)
             status = await restarted._deliver_once(delivery, restarted._request_version(), source)
-            self.assertEqual(status, "already_attempted" if source == 7 else "sent")
-            self.assertEqual(sink.await_count, 1 if source == 7 else 2)
+            self.assertEqual(status, "already_attempted" if isinstance(outcome, DeliveryUncertainError) else "sent")
+            self.assertEqual(sink.await_count, 1 if isinstance(outcome, DeliveryUncertainError) else 2)
 
         # Spontaneous outreach (source_id=None) must not write random dead UUID rows to proactive_receipts.
         clean_dir = Path(self.tmp.name) / "spontaneous"

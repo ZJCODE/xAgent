@@ -2071,6 +2071,15 @@ class AgentChatFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("private exchange", prompt)
         agent.memory_handler.get_recent_context.assert_not_called()
 
+    async def test_dynamic_context_overflow_stops_before_provider(self):
+        client = CapturingModelClient([])
+        agent = self._build_agent(InMemoryMessageStorage(), client)
+        with patch.dict("os.environ", XAGENT_CONTEXT_MODE="dynamic", XAGENT_CONTEXT_LIMIT="1"):
+            events = [event async for event in agent.chat_events(user_message="hello", user_id="alice")]
+        self.assertEqual(client.calls, [])
+        self.assertIn("context budget", str(events))
+        self.assertEqual(events[-1]["type"], "done")
+
     async def test_chat_caps_history_before_loading_messages(self):
         storage = InMemoryMessageStorage([
             Message.create(f"old-{index:02d}", role=RoleType.USER, sender_id="alice")
