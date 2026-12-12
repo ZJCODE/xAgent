@@ -584,6 +584,29 @@ class MemoryHandlerTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await restarted.run_maintenance(force=True))
         self.assertEqual(service._model_client.call.await_count, 1)
 
+    async def test_same_day_repeats_skip_whole_entries_but_keep_changes_and_progress(self):
+        await self.memory.append_daily("约好周五见。")
+        for text in ("约好周五见。", "改到周六了。", "改到周六了。", "改到周六了。地点还没定。", "约好周五见。"):
+            self.storage.append(Message(role=RoleType.USER, sender_id="alice", content=text))
+        handler = MemoryHandler(
+            memory=self.memory, llm_service=_FakeLLMService(), message_storage=self.storage,
+            diary_write_batch=_TEST_DIARY_WRITE_BATCH, max_journal_source_chars=150,
+        )
+        handler.projector.project_messages = AsyncMock()
+        self.assertTrue(await handler.run_maintenance(force=True))
+        self.assertEqual(handler._last_processed_message_id, 5)
+        text = await self.memory.read_file(self.memory.daily_path(date.today()))
+        self.assertEqual([line for line in text.splitlines() if line and not line.startswith("#")],
+                         ["约好周五见。", "改到周六了。", "改到周六了。地点还没定。", "约好周五见。"])
+
+        # A small source budget isolates already-journaled overlap in separate batches.
+        handler.llm_service.diary_calls.clear()
+        self.storage.append(Message(role=RoleType.USER, sender_id="alice", content="地点定在书店。"))
+        self.assertTrue(await handler.run_maintenance(force=True))
+        self.assertEqual(len(handler.llm_service.diary_calls), 1)
+        self.assertEqual(handler._last_processed_message_id, 6)
+        self.assertIn("地点定在书店。", await self.memory.read_file(self.memory.daily_path(date.today())))
+
     async def test_skipped_slices_preserve_prior_diary_and_keep_meaningful_slice(self):
         await self.memory.append_daily("Earlier important experience.")
         for content in ("Routine observation.", "An important correction.", "Routine acknowledgement."):

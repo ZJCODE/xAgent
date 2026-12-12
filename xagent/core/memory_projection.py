@@ -195,7 +195,9 @@ def _edit_relationship_claims(
             raise ValueError("Each judgment must be one non-empty line.")
         body = body.strip()
         if prior is None and body in original_counts:
-            continue  # An unchanged observation needs no new record.
+            continue
+        if prior and prior.body == body and prior.messages:
+            continue  # Reconfirming a sourced fact should not replace its evidence.
         claim_id = prior.id if prior else uuid4().hex
         result[claim_id] = RelationshipClaim(claim_id, body, tuple(refs))
     claims = list(result.values())

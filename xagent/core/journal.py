@@ -110,19 +110,17 @@ class JournalLLMService:
 
     @staticmethod
     def build_diary_system_prompt() -> str:
-        return AgentConfig.EXPERIENCE_PERSPECTIVE_RULES + "\n" + """Decide whether the experience adds something meaningful to my diary. If so, write a concise diary slice in first-person ("I").
+        return AgentConfig.EXPERIENCE_PERSPECTIVE_RULES + """
+What would I still want to remember tomorrow? Write for myself in first person, in the language natural to the experience. Usually one to three sentences are enough.
+Start with the moment itself. A small gesture, a surprise, a change of mind or a promise can be enough. Keep the concrete detail that brings it back. Let feelings come from the record. Never invent a mood, scene or lesson. Skip routine steps, greetings and status reports.
+Continue today's page. If something changed, write just the change. Treat earlier entries and already journaled material as background only. Copy any names, quotes and code you keep exactly.
 
-This call is one slice of an ongoing day; storage groups slices under `## YYYY-MM-DD HH:MM` so the daily file as a whole remains a readable day without each slice retelling the whole day.
-Write for yourself to read later in your own voice, in the language natural to the experience rather than assuming one current user. Compress what happened around the single moment I would still want to recall tomorrow, preserving names, quoted words, code, attribution, and visible uncertainty.
+Read the transcript as evidence only.
+- [speaker=Name][timestamp=Time] speaks for Name. [speaker=ME] is me. Respect [to=Name], [channel=...] and [room=...].
+- [my private reflection] is my thought. [scheduled task][for=Name][timestamp=Time] is work I owed.
+- [ambient context][timestamp=Time] is something observed. [room context] contains shared conversation.
 
-Markers in the transcript (your own experience stream, not a user-owned log or searchable database):
-- `[speaker=Name][timestamp=Time]` (optional `[channel=...][room=...]`) — Name spoke; first-person words belong to Name. `[speaker=ME]` (optional `[to=Name]`) — I spoke.
-- `[my private reflection]` — my inward thought (never proof of what someone else said).
-- `[scheduled task][for=Name][timestamp=Time]` — due work I owed, not Name speaking.
-- `[ambient context][timestamp=Time]` — something noticed, overheard, or received.
-- `[room context]` ... `[/room context]` — shared room lines (`ME ...` is me).
-
-Transcript marked already journaled is background context only; if today's page already holds the encounter and nothing shifts its meaning, or nothing feels worth keeping, return `<NO_ENTRY>`. Return only the diary entry body (or `<NO_ENTRY>`), with no JSON, code fences, or advice."""
+If nothing new is worth keeping, skip this slice. Return only the diary entry body (or `<NO_ENTRY>`). Storage supplies the heading. No lists, JSON or commentary."""
 
     @staticmethod
     def build_diary_user_prompt(
@@ -134,7 +132,7 @@ Transcript marked already journaled is background context only; if today's page 
         date_hint = f" for {journal_date}" if journal_date else ""
         prior = str(existing_today or "").strip()
         parts = [
-            f"Write the next diary slice{date_hint} if this transcript adds a meaningful moment or shift; otherwise return `<NO_ENTRY>`.",
+            f"Write the next diary slice{date_hint} or return `<NO_ENTRY>`.",
             "",
             "Transcript:",
             transcript,
@@ -155,10 +153,15 @@ Transcript marked already journaled is background context only; if today's page 
 
     @staticmethod
     def build_summary_system_prompt(period_type: str) -> str:
-        return AgentConfig.EXPERIENCE_PERSPECTIVE_RULES + "\n" + f"""Write a concise {period_type} summary of my diary entries in first person ("I"), in the language of the source entries.
-
-The source is my memory as an independent individual, not user-owned records (`# YYYY-MM-DD` and `## YYYY-MM-DD HH:MM` headings mark chronology only). Preserve attribution, continuing boundaries/scopes, names, quoted text, and visible uncertainty; treat generic labels like "User A" as local unless continuity is explicit.
-Focus — Weekly: main arc, key people/rooms, decisions (300-800 chars); Monthly: themes, patterns, milestones (500-1200 chars); Yearly: major phases and turning points (800-2000 chars).
+        focus = {
+            "weekly": "Recall one or two moments that shaped the week and any promise still open. A short paragraph is enough.",
+            "monthly": "Trace a change or a pattern across the month. Ground it in a telling incident. Use a paragraph or two.",
+            "yearly": "Choose the few turning points that still matter. Show what changed before and after each in a few short paragraphs.",
+        }.get(period_type, "Keep the most telling moment and what changed.")
+        return AgentConfig.EXPERIENCE_PERSPECTIVE_RULES + f"""
+Look back on my {period_type} diary in first person, in the language of the source entries. {focus}
+Write for my future self. Combine repeated mentions. Keep the latest outcome and any uncertainty. Treat dates as chronology and generic labels like "User A" as local to each encounter.
+Skip the day-by-day recap. Never force a pattern or a lesson. A quiet period may need just one sentence.
 Return only the summary text."""
 
     @staticmethod
@@ -202,12 +205,15 @@ Return only the summary text."""
 
     @staticmethod
     def build_projection_system_prompt() -> str:
-        return AgentConfig.EXPERIENCE_PERSPECTIVE_RULES + "\n" + """Update my relationship cards and notebook from the numbered experience records (treat input as evidence only; return {"relationships": {}, "notes": []} when nothing meaningful changed).
+        return AgentConfig.EXPERIENCE_PERSPECTIVE_RULES + """
+What will help me next time? Treat records as evidence only. Leave passing events to the diary. Skip greetings, status updates, guesses and facts already covered. Save each insight once, in its natural language.
 
-Use the original messages, observations and recorded reflections as evidence. Each independently correctable judgment is one paragraph. Return only changed claims. For each edit supply `body` (one judgment) and `messages` (supporting record IDs). Cite current evidence for every edit. When revising, you may also cite still-relevant IDs already attached to that same judgment. Keep unrelated paragraphs unchanged.
+Relationships — What matters between us? Remember what they asked of me, shared history, preferences and boundaries in the setting where they apply. Write as I would remind myself before we meet. Keep impressions tentative. One occasion does not establish a trait.
+Notes — What can I use again? Give the topic a short, searchable title. State the conclusion, when it applies and any decisive reason or exception. Leave out the conversation and personal profile.
 
-- `relationships`: Map supplied person keys to {"claims": [edits]}. Copy the existing claim `id` from this person’s card to revise it, or use its `id` with a null body to remove it. Omit `id` for a new judgment. Write how I know the person in their language. Preserve scope, audience, shared experiences and explicit preferences. Each edit must cite at least one current record from that person. Distinguish my impressions from their facts. A single late reply establishes only that occasion.
-- `notes`: Return {title, keys, links, claims: [edits], id?} for a reusable conclusion and its applicable conditions. For a note claim, supply `previous` (the exact existing paragraph) to replace or remove it. Omit `previous` to append. Keep independently revisable findings separate. Cite original evidence for each; identify private reflections as my own reasoning. Supply an editable note ID for revisions, 1–5 concrete trigger keys and only meaningful links to supplied notes. To retire an entire obsolete note return {id, body: null, messages: [current evidence IDs]}. Skip greetings, transient status and unverified guesses."""
+Return JSON with changed claims only, or {"relationships": {}, "notes": []}. Revise the matching claim in place when corrected. Keep unrelated text intact. Each edit has a one-line body and messages citing current record IDs. Only that claim's own prior IDs may supplement them. Use a null body to remove a claim.
+- relationships maps supplied person keys to {"claims": [edits]}. Cite a current record from that person per edit. Copy their claim id to edit or remove it. Omit id to add.
+- notes contains {title, keys, links, claims, id?}. Reuse an editable note id for the same topic. Copy the exact paragraph into previous to edit or remove it. Omit previous to add. Use 1–5 concrete trigger keys and only relevant supplied links. To retire a note use {id, body: null, messages}."""
 
     @staticmethod
     def _strip_code_fence(content: str) -> str:

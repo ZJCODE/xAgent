@@ -9,10 +9,24 @@ attributed experience records. Each serves a different purpose.
 | Relationships | How do I understand and interact with this person? | Relevant background, preferences, boundaries, important shared experience |
 | Notes | What conclusion can I reuse about this topic? | Project constraints, decisions and reasons, verified methods, grounded understanding |
 
-Personal information belongs on the person's card. Temporary device status,
-greetings, tests and ordinary explanations normally stay in the diary. Executable
-commitments use the existing task system. Storing a recollection never grants
-permission to disclose it to another person.
+A quiet exchange can leave all three unchanged. Skip routine checks, greetings
+and passing status updates. A diary entry usually needs only one to three sentences.
+The writer skips consecutive identical entries and keeps later reversals.
+Weekly reflections recall a moment or an open promise. Monthly reflections look
+for changes across several encounters. Yearly reflections keep the turning points.
+There is no minimum length.
+
+For example, suppose Lin asks for one instruction at a time while scanning family
+photos. The first scan that includes the handwritten date on the back makes her
+laugh. The scanner needs duplex mode to capture both sides.
+
+- Diary — “Lin laughed when the date on the back finally showed up. I’d only seen the portrait until then.”
+- Relationship — “When we scan photos, Lin wants me to give her one step at a time.”
+- Note — “For photos with writing on the back, turn on duplex scanning to capture both sides.”
+
+Each detail needs its own support. Keep ordinary commitments in the task system
+when they require execution. Storing a recollection never grants permission to
+disclose it to another person.
 
 ## Updating memory from original experiences
 

@@ -10,48 +10,36 @@ class JournalLLMServicePromptTests(unittest.IsolatedAsyncioTestCase):
     def test_diary_system_prompt_preserves_core_behavior_constraints(self):
         prompt = JournalLLMService.build_diary_system_prompt()
 
-        self.assertIn('first-person ("I")', prompt)
-        self.assertIn("something noticed, overheard, or received", prompt)
-        self.assertIn("your own experience stream", prompt)
-        self.assertIn("not a user-owned log or searchable database", prompt)
-        self.assertIn("[speaker=Name][timestamp=Time]", prompt)
-        self.assertIn("[speaker=ME]", prompt)
-        self.assertIn("[scheduled task][for=Name][timestamp=Time]", prompt)
-        self.assertIn("[ambient context][timestamp=Time]", prompt)
-        self.assertNotIn("[internal_monologue]", prompt)
-        self.assertIn("in the language natural to the experience", prompt)
-        self.assertIn("rather than assuming one current user", prompt)
-        self.assertIn("preserving names, quoted words, code, attribution, and visible uncertainty", prompt)
-        self.assertIn("first-person words belong to Name", prompt)
-        self.assertIn("due work I owed, not Name speaking", prompt)
-        self.assertIn("one slice of an ongoing day", prompt)
-        self.assertIn("daily file as a whole remains a readable day", prompt)
-        self.assertIn("already journaled is background context only", prompt)
-        self.assertIn("Return only the diary entry body (or `<NO_ENTRY>`)", prompt)
-        self.assertNotIn("Tell today's story", prompt)
-        self.assertNotIn("diary must remain sufficient", prompt)
-        self.assertIn("single moment I would still want to recall tomorrow", prompt)
-        self.assertNotIn("Preserve durable details and uncertainty", prompt)
-        self.assertIn("with no JSON, code fences, or advice", prompt)
-        self.assertNotIn("Return JSON only", prompt)
+        for phrase in (
+            "in first person", "in the language natural to the experience", "one to three sentences",
+            "Never invent a mood", "write just the change", "already journaled material as background only",
+            "names, quotes and code you keep exactly", "[speaker=Name][timestamp=Time] speaks for Name",
+            "[speaker=ME] is me", "[my private reflection] is my thought", "[room context]",
+            "[scheduled task][for=Name][timestamp=Time] is work I owed", "[ambient context][timestamp=Time]",
+            "Return only the diary entry body (or `<NO_ENTRY>`)",
+        ):
+            self.assertIn(phrase, prompt)
 
-    def test_summary_system_prompt_preserves_core_behavior_constraints(self):
-        prompt = JournalLLMService.build_summary_system_prompt(period_type="weekly")
+    def test_summary_only_requests_the_relevant_time_scale(self):
+        focuses = {"weekly": "promise still open", "monthly": "pattern across the month",
+                   "yearly": "turning points"}
+        for period, focus in focuses.items():
+            with self.subTest(period=period):
+                prompt = JournalLLMService.build_summary_system_prompt(period)
+                self.assertEqual([f for f in focuses.values() if f in prompt], [focus])
+                self.assertIn("in first person, in the language of the source entries", prompt)
+                self.assertIn('generic labels like "User A" as local', prompt)
+                self.assertIn("latest outcome and any uncertainty", prompt)
+                self.assertIn("just one sentence", prompt)
+                self.assertIn("Return only the summary text", prompt)
 
-        self.assertIn("in first person", prompt)
-        self.assertIn("my memory as an independent individual", prompt)
-        self.assertIn("not user-owned records", prompt)
-        self.assertIn("in the language of the source entries", prompt)
-        self.assertIn("# YYYY-MM-DD", prompt)
-        self.assertIn("## YYYY-MM-DD HH:MM", prompt)
-        self.assertIn("Preserve attribution", prompt)
-        self.assertIn('generic labels like "User A"', prompt)
-        self.assertIn("visible uncertainty", prompt)
-        self.assertIn("Weekly: main arc, key people/rooms, decisions", prompt)
-        self.assertIn("Monthly: themes, patterns, milestones", prompt)
-        self.assertIn("Yearly: major phases and turning points", prompt)
-        self.assertIn("Return only the summary text", prompt)
-        self.assertNotIn("Return JSON only", prompt)
+    def test_projection_separates_shared_history_from_reusable_knowledge(self):
+        prompt = JournalLLMService.build_projection_system_prompt()
+        for phrase in ("Leave passing events to the diary", "Save each insight once",
+                       "One occasion does not establish a trait", "when it applies",
+                       "Revise the matching claim in place", "current record from that person",
+                       "Copy the exact paragraph", '{"relationships": {}, "notes": []}'):
+            self.assertIn(phrase, prompt)
 
     def test_format_transcript_distinguishes_context_events(self):
         transcript = JournalLLMService._format_transcript([

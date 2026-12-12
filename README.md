@@ -9,6 +9,12 @@ An Agent remains the same individual across conversations with one or many peopl
 
 Interact with your agents through the terminal, Web UI, voice, Weixin, or Feishu, and manage them from a unified interactive launcher.
 
+## What changed in 0.5.4
+
+Diary entries focus on memorable moments and skip consecutive repeats. Notes keep reusable conclusions, and relationship cards preserve preferences in context. Weekly, monthly and yearly reflections can be brief.
+
+Context estimates now account for differences between ASCII and Chinese text. A restricted paragraph no longer hides a whole notebook card. Group replies can recall facts supported by the same speaker’s earlier messages in that room and app.
+
 ## What changed in 0.5.3
 
 Private conversations can now search, open and recall notes backed only by diary entries. These notes are shared across eligible private conversations. Each cited paragraph requires access to all its sources. Other readable paragraphs stay available. No migration is needed.

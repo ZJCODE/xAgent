@@ -421,22 +421,24 @@ class MemoryHandler:
             )
             return False
 
-        batches = self._split_records_for_source_budget(new_records)
-        if not batches:
-            return False
+        batches = [batch for batch in self._split_records_for_source_budget(new_records)
+                   if any(not record.get("already_journaled") for record in batch)]
 
         # All model slices belong to one cursor window. Stage them in memory
         # so a failure in a later slice never leaves an uncheckpointed append.
+        page = old_content.decode("utf-8", errors="replace")
+        # A return to an earlier decision after a change is worth recording.
+        entries = self._split_diary_entries(page)
+        previous = self._DIARY_ENTRY_HEADING_RE.sub("", entries[-1], count=1).strip() if entries else ""
         staged_bodies: list[str] = []
         staged_content = ""
         for batch in batches:
-            body = await self._prepare_journal_entry(
-                batch, today, old_content.decode("utf-8", errors="replace") + staged_content,
-            )
+            body = await self._prepare_journal_entry(batch, today, page + staged_content)
             if body is None:
                 self._last_maintenance["status"] = "failed"
                 return False
-            if body:
+            if body and body != previous:
+                previous = body
                 staged_bodies.append(body)
                 staged_content = self.memory.daily_entry_block("\n\n".join(staged_bodies), today)
 

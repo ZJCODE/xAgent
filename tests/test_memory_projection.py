@@ -324,6 +324,15 @@ class ProjectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([(p.read_bytes(), p.stat().st_mtime_ns) for p in (note_path, card_path)], before)
         self.assertEqual(await self.handler.note_store.count(), 1)
 
+        # Naming the existing claim explicitly must also leave the original evidence intact.
+        card = await self.handler.relationship_store.read_card("api:alice")
+        self.llm.update_memory_projections.return_value = {"relationships": {"api:alice": {"claims": [
+            {"id": card.claims[0].id, "body": card.claims[0].body, "messages": [3]},
+        ]}}}
+        await self.message("Yes, conclusions first.")
+        await self.handler.run_maintenance(force=True)
+        self.assertEqual((card_path.read_bytes(), card_path.stat().st_mtime_ns), before[1])
+
     async def test_topic_candidates_keep_different_conclusions_and_include_one_hop(self):
         original = await self.handler.note_store.create(Note(
             id="", title="Offline storage", body="SQLite needs no server.", keys=("SQLite",)))
