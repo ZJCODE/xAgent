@@ -1,3 +1,4 @@
+import { ContextInspector } from "./ContextInspector";
 import { Play, RefreshCw, Square } from "lucide-react";
 import { type ReactNode } from "react";
 import { useAgentRuntime, type RuntimeAction } from "../context/AgentRuntimeContext";
@@ -128,6 +129,7 @@ export function AgentRuntimeOverview({ children }: { children?: ReactNode }) {
         </div>
       ) : null}
 
+      <ContextInspector reports={runtime?.context_reports ?? []} />
       {children}
     </Panel>
   );

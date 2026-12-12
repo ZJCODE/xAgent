@@ -1,4 +1,5 @@
 import asyncio
+from collections import deque
 import hashlib
 import json
 import logging
@@ -34,6 +35,7 @@ from ..tools import (
     create_search_note_tool,
     create_see_image_tool,
 )
+from .context.diagnostics import measured
 from .context.builder import ContextBuilder, ContextRequest
 from .config import AgentConfig, ReplyType
 from .errors import (
@@ -149,6 +151,7 @@ class Agent:
         self.reasoning = reasoning
         self.maintenance_reasoning = maintenance_reasoning_config(reasoning, provider_name=self.provider_name, model=self.model)
         self.supports_vision = bool(supports_vision)
+        self.context_reports = deque(maxlen=12)
         self.recent_messages = recent_messages
         self.max_agent_loops = max_agent_loops
         self.max_concurrent_tools = max_concurrent_tools
@@ -451,6 +454,7 @@ class Agent:
         user_msg: Message,
         user_id: str,
         channel_instructions: str = "",
+        metrics: dict | None = None,
     ):
         builder = ContextBuilder(
             output_tokens=getattr(self, "model_max_tokens", 0) or 0,
@@ -467,7 +471,7 @@ class Agent:
             workspace_dir=getattr(self, "workspace_dir", None),
         )
         return await builder.build(ContextRequest(
-            msg_handler, user_msg, user_id, channel_instructions,
+            msg_handler, user_msg, user_id, channel_instructions, metrics,
         ))
 
     async def _notebook_context_for_turn(self, user_msg: Message) -> str:
@@ -883,13 +887,17 @@ class Agent:
                 )
                 return payload
 
+            report = {}
             tool_specs, instructions, iteration_messages, input_messages = await self._build_turn_context(
+                metrics=report,
                 msg_handler=msg_handler,
                 user_msg=user_msg,
                 user_id=user_id,
                 channel_instructions=channel_instructions,
             )
             tool_specs = [*(tool_specs or []), _FINISH_SPEC]
+            if hasattr(self, "context_reports"):
+                self.context_reports.appendleft(report)
             turn_obs.set_input(input_messages)
             begin_see_image_turn = getattr(self.tool_executor, "begin_see_image_turn", None)
             if callable(begin_see_image_turn):
@@ -975,12 +983,13 @@ class Agent:
                     trace_metadata.get("turn_id"), iteration_index + 1,
                     MessageHandler.count_current_task_images(input_messages),
                 )
-                async for model_event in self.model_client.model_turn_events(
+                events = self.model_client.model_turn_events(
                     messages=input_messages,
                     tool_specs=tool_specs,
                     instructions=instructions,
                     stream=stream,
-                ):
+                )
+                async for model_event in measured(events, report if iteration_index == 0 else None):
                     if model_event.type in {"delta", "text"} and model_event.delta:
                         delta = model_event.delta
                         text_parts.append(delta)

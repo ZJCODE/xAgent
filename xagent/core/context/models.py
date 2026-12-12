@@ -10,3 +10,4 @@ class ContextRequest:
     message: Message
     user_id: str
     channel_instructions: str = ""
+    metrics: dict | None = None

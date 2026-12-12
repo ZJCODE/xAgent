@@ -142,6 +142,7 @@ class RuntimeHost:
         result = self.status()
         if self.agent is not None:
             result["turns"] = await self.agent.turn_store.get_status()
+            result["context_reports"] = [dict(row) for row in getattr(self.agent, "context_reports", ())]
             get_maintenance = getattr(self.agent.memory_handler, "get_maintenance_status", None)
             if callable(get_maintenance):
                 result["journal"] = await get_maintenance()

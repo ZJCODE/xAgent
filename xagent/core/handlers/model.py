@@ -1,4 +1,5 @@
 import asyncio
+from ..context.diagnostics import provider_usage
 import copy
 import inspect
 import json
@@ -413,6 +414,7 @@ class ModelClient:
                     ),
                     timeout=self.request_timeout,
                 )
+                provider_usage(_field(response, "usage"))
                 if self.model_api == MODEL_API_OPENAI_CHAT_COMPLETIONS:
                     choice = self._first_choice(response)
                     message = _field(choice, "message")
@@ -1108,6 +1110,7 @@ class ModelClient:
         finish = None
         refused = False
         async for chunk in response:
+            provider_usage(_field(chunk, "usage"))
             choice = self._first_choice(chunk)
             if choice is None:  # Final usage chunk, or a different choice.
                 continue
@@ -1142,6 +1145,7 @@ class ModelClient:
         refused = False
         async for event in response:
             kind = _field(event, "type")
+            provider_usage(_field(_field(event, "response"), "usage"))
             index = _field(event, "output_index")
             if kind in {"response.output_item.added", "response.output_item.done"}:
                 item = _field(event, "item")
@@ -1208,6 +1212,8 @@ class ModelClient:
         finish = None
         async for event in response:
             kind = _field(event, "type")
+            provider_usage(_field(_field(event, "message"), "usage"))
+            provider_usage(_field(event, "usage"))
             index = _field(event, "index")
             if finish and kind.startswith("content_block_"):
                 raise _TurnOutputError("content_after_finish")

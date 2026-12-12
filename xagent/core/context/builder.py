@@ -6,7 +6,7 @@ from typing import Callable, Any
 from pathlib import Path
 from time import perf_counter
 
-from .budget import Budget, ContextOverflow, fit
+from .budget import Budget, ContextOverflow, estimate, fit
 from .sharing import MEMORY_TOOLS
 from .diagnostics import record
 from .retrieval import recall
@@ -139,5 +139,6 @@ class ContextBuilder:
             metrics.update(stats)
         iteration_messages = proposed if mode == "dynamic" else render(recent_messages, **layers)
         input_messages = msg_handler.sanitize_input_messages(list(iteration_messages))
-        record(start, mode=mode, history=len(recent_messages), inputs=len(input_messages), **metrics)
+        record(start, request.metrics, mode=mode, history=len(recent_messages),
+               sent_estimate=estimate(input_messages), inputs=len(input_messages), **metrics)
         return tool_specs, instructions, iteration_messages, input_messages

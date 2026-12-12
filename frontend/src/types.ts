@@ -234,6 +234,7 @@ export type ChannelId = "api" | "weixin" | "feishu";
 export type ChannelRuntimeStatus = "running" | "connected" | "starting" | "connecting" | "reconnecting" | "disconnecting" | "disconnected" | "stopped" | "disabled" | "error" | "failed";
 
 export interface AgentRuntimeStatus {
+  context_reports?: ContextReport[];
   status: string;
   state?: string;
   runtime_running: boolean;
@@ -683,4 +684,21 @@ export interface SkillApiErrorDetail {
   message?: string;
   issues?: SkillValidationIssue[];
   current?: FileReadResult | null;
+}
+
+export interface ContextReport {
+  at: number;
+  mode: "legacy" | "shadow" | "dynamic";
+  build_ms: number;
+  provider_input?: number;
+  provider_output?: number;
+  available?: number;
+  estimated_tokens?: number;
+  layers?: Record<string, number>;
+  dropped?: string[];
+  overflow?: boolean;
+  unavailable?: boolean;
+  eligible?: boolean;
+  candidates?: number;
+  selected?: number;
 }
