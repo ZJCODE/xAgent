@@ -1093,7 +1093,7 @@ class Agent:
 
                     with memory_scope(user_msg, self.message_storage,
                                       getattr(self, "relationship_store", None),
-                                      getattr(self, "memory_handler", None)):
+                                      getattr(self, "memory_handler", None), report):
                         tool_result = await self.tool_executor.handle_tool_calls(
                             tool_calls,
                             iteration_messages,

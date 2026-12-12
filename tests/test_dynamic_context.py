@@ -21,9 +21,22 @@ class BudgetTests(unittest.TestCase):
 
         result, stats = fit(render, ["x" * 100, "now"], {"memory_context": "y" * 100}, "now", 12)
         self.assertEqual(result, ["now", ""])
-        self.assertEqual(stats["dropped"], ["memory_context", "history"])
+        self.assertEqual(stats["dropped"], ["history", "memory_context"])
         with self.assertRaises(ContextOverflow):
             fit(render, ["now"], {}, "now", 1)
+
+
+    def test_resident_priority_and_limits(self):
+        from xagent.core.context.budget import bound_layer, LAYER_LIMITS
+        for name, cap in LAYER_LIMITS.items():
+            text = bound_layer(name, "start" + "中" * 6000 + "end")
+            self.assertLessEqual(estimate(text), cap)
+            self.assertIn("end" if name == "memory_context" else "start", text)
+        layers = dict(memory_context="diary", relationship_context="card",
+                      notebook_context="note" * 50, recalled="quote" * 50)
+        _, metrics = fit(lambda history, **parts: history + list(parts.values()),
+                         ["now"], layers, "now", 40)
+        self.assertEqual(metrics["dropped"], ["recalled", "notebook_context"])
 
 
 class RecallTests(unittest.IsolatedAsyncioTestCase):
@@ -99,6 +112,63 @@ class RecallTests(unittest.IsolatedAsyncioTestCase):
         with self.storage._connect() as db:
             db.execute("DELETE FROM messages WHERE id=1")
         self.assertNotIn("银杏六号", await scope.search(["星云计划"], None))
+
+    async def test_resident_layers_and_covered_evidence(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        from xagent.core.context.builder import ContextBuilder
+        from xagent.core.working_context import WorkingContextView
+        from xagent.core.tooling.manager import ToolManager
+        await self.say("山谷手册 unique-806")
+        await self.say("山谷手册 fresh-123")
+        current = await self.say("山谷手册")
+        report = {}
+        builder = ContextBuilder(
+            AsyncMock(return_value=""), AsyncMock(return_value="speaker-card"),
+            lambda: "", AsyncMock(return_value=WorkingContextView("work-state", 1)), lambda names: "",
+            SimpleNamespace(get_recent_context=AsyncMock(return_value="daily-entry")), 12, False,
+            ToolManager(), None, 1024, {})
+        request = ContextRequest(self.handler, current, "a", metrics=report)
+        result = str((await builder.build(request))[-1])
+        for value in ("unique-806", "fresh-123", "daily-entry", "speaker-card", "work-state"):
+            self.assertEqual(result.count(value), 1)
+        self.assertEqual(report["selected"], 1)
+        current.room_name = "group"
+        result = str((await builder.build(request))[-1])
+        for value in ("daily-entry", "speaker-card", "work-state", "unique-806"):
+            self.assertNotIn(value, result)
+
+    async def test_recent_cache_and_scoped_paragraphs(self):
+        from datetime import date, timedelta
+        from xagent.components.memory import MarkdownMemory
+        from xagent.core.context.sharing import attributed_diary
+        diary = MarkdownMemory(str(self.storage.path.parent / "diary"))
+        today = date.today()
+        old = await self.say("山谷手册的校验码是青竹806")
+        other = await self.say("另一人专属的资料不能出现在这里", "b")
+        current = await self.say("hello")
+        await diary.append_daily(old.content, today - timedelta(days=1))
+        self.assertEqual(len(await diary.read_recent_dailies(2)), 1)
+        await diary.append_daily(other.content, today)
+        entries = await diary.read_recent_dailies(2)
+        self.assertEqual(len(entries), 2)
+        visible = attributed_diary("\n\n".join(v for _, v in entries), current, [old, other])
+        self.assertIn(old.content, visible)
+        self.assertNotIn(other.content, visible)
+        diary.daily_path(today).write_text("changed", encoding="utf8")
+        self.assertEqual((await diary.read_recent_dailies(2))[-1][1], "changed")
+        diary.daily_path(today).unlink()
+        self.assertEqual(len(await diary.read_recent_dailies(2)), 1)
+
+    async def test_search_metrics(self):
+        from xagent.core.context.audience import MemoryScope
+        await self.say("unique archive")
+        current = await self.say("hello")
+        report = {}
+        scope = MemoryScope(self.storage, [current], report=report)
+        await scope.search(["archive"], None)
+        await scope.search(["absent"], None)
+        self.assertEqual(report, {"searches": 2, "search_hits": 1})
 
     async def test_link_requires_binding(self):
         from xagent.components.memory import RelationshipStore

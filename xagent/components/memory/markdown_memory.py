@@ -29,6 +29,7 @@ class MarkdownMemory:
     def __init__(self, memory_dir: str) -> None:
         self.root = Path(memory_dir).expanduser()
         self._write_lock = asyncio.Lock()
+        self._recent_cache = {}
         self._ensure_dirs_sync()
 
     # ------------------------------------------------------------------
@@ -103,15 +104,27 @@ class MarkdownMemory:
     async def read_recent_dailies(self, days: int = 3) -> List[Tuple[str, str]]:
         """Return ``[(date_str, content), ...]`` for the last *days* days,
         in chronological order (oldest first)."""
+        return await asyncio.to_thread(self._recent_sync, days)
+
+    def _recent_sync(self, days):
         today = date.today()
-        results: List[Tuple[str, str]] = []
-        for offset in range(days):
+        previous, updated = self._recent_cache, {}
+        results = []
+        for offset in reversed(range(days)):
             entry_date = today - timedelta(days=offset)
             path = self.daily_path(entry_date)
-            text = await self.read_file(path)
+            try:
+                info = path.stat()
+            except FileNotFoundError:
+                continue
+            stamp = (info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size)
+            cached = previous.get(path)
+            text = cached[1] if cached and cached[0] == stamp else self._read_text_sync(path)
+            if offset < 2:
+                updated[path] = stamp, text
             if text.strip():
                 results.append((entry_date.isoformat(), text))
-        results.reverse()
+        self._recent_cache = updated
         return results
 
     # ------------------------------------------------------------------

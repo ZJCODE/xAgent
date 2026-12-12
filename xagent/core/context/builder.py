@@ -13,6 +13,7 @@ from .diagnostics import record
 from .retrieval import recall
 
 from ..config import AgentConfig
+from ..handlers.message import MessageHandler
 from ..tooling.manager import ToolManager
 from ..working_context import WorkingContextView
 from .models import ContextRequest
@@ -49,7 +50,7 @@ class ContextBuilder:
                      or not callable(check) or await check(user_msg))
 
         async def diary():
-            if mixed:
+            if mixed and not eligible(user_msg):
                 return ""
             return await self.memory_handler.get_recent_context()
 
@@ -92,6 +93,9 @@ class ContextBuilder:
                 await asyncio.gather(*reads, return_exceptions=True)
                 raise
             working_context, recent_messages, relationship_context = history
+            if mixed:
+                from .sharing import attributed_diary
+                memory_context = attributed_diary(memory_context, user_msg, recent_messages)
         tool_names = self.tool_manager.select_tool_names(channel=user_msg.channel)
         tool_specs = self.tool_manager.select_tool_specs(channel=user_msg.channel)
         if user_msg.room_name:
@@ -128,8 +132,13 @@ class ContextBuilder:
 
         layers = dict(memory_context=memory_context, relationship_context=relationship_context,
                       notebook_context=notebook_context, working_summary=working_context.summary)
+        # Use the renderer’s cursor coverage and safety cap, not the prefetch depth.
+        transcript, _ = MessageHandler._budget_transcript_entries(
+            MessageHandler.filter_conversation_messages(recent_messages),
+            self.recent_messages, working_context.covers_through_cursor,
+        )
         layers["recalled"], stats = await recall(
-            request, recent_messages, relationships_store,
+            request, [row for row, _ in transcript], relationships_store,
             handler=self.memory_handler, existing="\n".join(str(v or "") for v in layers.values()),
         )
         available = Budget.configured().available(
@@ -140,6 +149,6 @@ class ContextBuilder:
             record(start, request.metrics, overflow=True, available=available)
             raise
         input_messages = msg_handler.sanitize_input_messages(list(iteration_messages))
-        record(start, request.metrics, history=len(recent_messages), sent_estimate=estimate(input_messages),
+        record(start, request.metrics, restricted=mixed, room=bool(user_msg.room_name), history=len(recent_messages), sent_estimate=estimate(input_messages),
                inputs=len(input_messages), **metrics, **stats)
         return tool_specs, instructions, iteration_messages, input_messages

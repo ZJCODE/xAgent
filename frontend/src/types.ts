@@ -687,6 +687,11 @@ export interface SkillApiErrorDetail {
 }
 
 export interface ContextReport {
+  bounded?: string[];
+  restricted?: boolean;
+  room?: boolean;
+  searches?: number;
+  search_hits?: number;
   at: number;
   build_ms: number;
   provider_input?: number;

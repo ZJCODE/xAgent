@@ -202,6 +202,7 @@ class RelationshipStore:
 
     def __init__(self, relationships_dir: str) -> None:
         self.root = Path(relationships_dir).expanduser()
+        self._last_card = None
         binding_file = self.root / "bindings.yaml"
         self.bindings = yaml.safe_load(binding_file.read_text(encoding="utf-8")) if binding_file.exists() else {}
         if not isinstance(self.bindings, dict) or any(
@@ -246,11 +247,23 @@ class RelationshipStore:
         return self.root / folder / f"~{digest}.md"
 
     def _owned_text(self, path: Path, primary: str) -> str:
+        try:
+            stat = path.stat()
+        except FileNotFoundError:
+            return ""
+        stamp = (path, primary, stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size)
+        cached = self._last_card
+        if cached and cached[0] == stamp:
+            return cached[1]
         text = self._read_text_sync(path)
         if not text:
             return ""
         meta, _ = split_frontmatter(text, "Relationship")
-        return text if meta.get("key") == primary else ""
+        if meta.get("key") != primary:
+            return ""
+        # Only cache the source text. The turn still validates each claim against live evidence.
+        self._last_card = stamp, text
+        return text
 
     async def read_card(self, key: str) -> Optional[RelationshipCard]:
         primary = self.primary_key(key)

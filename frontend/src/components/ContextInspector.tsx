@@ -18,6 +18,23 @@ export function ContextInspector({ reports }: { reports: ContextReport[] }) {
     history: t("近期消息", "Recent messages"),
   };
   const dropped = new Set(report.dropped);
+  function layerStatus(key: string, value: number) {
+    if (dropped.has(key)) return t("预算已裁剪", "Removed for budget");
+    if (value) return number(value) + (report?.bounded?.includes(key) ? t(" · 已缩短", " · shortened") : "");
+    if (report?.room) return t("群聊不加载", "Excluded in rooms");
+    if (report?.restricted && (key === "memory_context" || key === "working_summary"))
+      return t("受共享范围限制", "Limited by audience");
+    if (key === "recalled" && report?.unavailable) return t("检索不可用", "Unavailable");
+    if (key === "recalled" && report?.eligible === false) return t("本轮跳过", "Skipped");
+    const reason: Record<string, string> = {
+      memory_context: t("近期无可用日记", "No recent diary available"),
+      relationship_context: t("无可用人物卡", "No eligible card"),
+      working_summary: t("暂无可用摘要", "No summary available"),
+      notebook_context: t("无可用匹配", "No eligible match"),
+      recalled: t("无额外证据", "No additional evidence"),
+    };
+    return reason[key] ?? "0";
+  }
   const metrics = [
     [t("构建耗时", "Build time"), report.build_ms + " ms"],
     [t("服务端输入", "Provider input"), number(report.provider_input)],
@@ -38,6 +55,10 @@ export function ContextInspector({ reports }: { reports: ContextReport[] }) {
         </label>
         <dl>{metrics.map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{value}</dd></div>)}</dl>
         <small>{t("仅统计首轮模型请求。— 表示服务未返回用量。", "First model request only. A dash means usage is unavailable.")}</small>
+        {!!report.searches && <small>{t(
+          `后续主动搜索 ${report.searches} 次，返回 ${report.search_hits ?? 0} 条原文`,
+          `Follow-up searches: ${report.searches}, quotes returned: ${report.search_hits ?? 0}`,
+        )}</small>}
         {report.overflow && <strong>{t("预计超出上下文预算", "Estimated budget exceeded")}</strong>}
         {report.available != null && report.estimated_tokens != null && <>
           <div className="context-line"><strong>{t("动态上下文预估", "Dynamic estimate")}</strong>
@@ -45,7 +66,7 @@ export function ContextInspector({ reports }: { reports: ContextReport[] }) {
           <progress value={report.estimated_tokens} max={Math.max(1, report.available)} />
           {Object.entries(report.layers ?? {}).map(([key, value]) =>
             <div className="context-line" key={key}><span>{labels[key] ?? key}</span>
-              <span>{dropped.has(key) ? t("已裁剪", "Removed") : number(value)}</span></div>)}
+              <span>{layerStatus(key, value)}</span></div>)}
           {dropped.has("history") && <small>{t("已缩短近期消息", "Recent history shortened")}</small>}
           <small>{report.unavailable ? t("检索已降级", "Recall unavailable")
             : report.eligible === false ? t("本轮未启用历史召回", "Recall skipped for this turn")

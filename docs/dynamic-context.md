@@ -14,9 +14,23 @@ Set these optional environment variables before starting the Agent.
 
 The estimator uses UTF-8 bytes and a fixed image allowance. It cannot guarantee model-specific token counts. If the initial input cannot fit, the turn ends with an explicit input error. With a configured window, a later oversized tool or steering update stops before the next provider call. Earlier actions are not rolled back. No tool pairs are truncated. Debug logging for xagent.core.context.diagnostics shows timing, estimates, candidate counts and removed layers without prompt bodies. Selected is measured before budget pruning.
 
+## Persistent context
+
+Eligible private turns load today’s and yesterday’s diary by default, the current speaker’s verified relationship card and any available working summary independently of query terms. The local diary window still respects the configured number of days. Changes to daily files and the last card invalidate their cached text. Citation checks run on every turn.
+
+| Layer | Estimated token limit |
+| --- | ---: |
+| Recent diary, newest end first when shortened | 2000 |
+| Speaker relationship | 1000 |
+| Working summary | 1500 |
+| Matching notes | 800 |
+| Historical evidence | 800 |
+
+When space runs out the builder removes recall and matching notes first, then shortens older history. Only then can it remove the summary, diary or card. The current request must fit. Recall excludes the raw transcript selected by the renderer before budget pruning. The default 12-message target may be exceeded until compaction catches up.
+
 ## Inspect a turn
 
-Open the runtime overview after a chat and expand **Context inspector**. The latest 12 chat turns live in memory on each Agent. Use the selector to pin a turn while status refreshes. Restarting clears this view. It contains aggregate numbers and layer names only.
+Open the runtime overview after a chat and expand **Context inspector**. The latest 12 chat turns live in memory on each Agent. Use the selector to pin a turn while status refreshes. Restarting clears this view. The inspector explains empty layers and reports follow-up memory searches and returned quote counts separately. It contains no prompt text.
 
 The budget meter covers dynamic turn messages, while the provider input also includes fixed instructions and tools. The layer rows are estimates before formatting and do not sum to the total. Actual usage is recorded for the first model iteration when Chat Completions, Responses or Anthropic return it. A dash indicates missing data. Retries and later tool iterations are not a billing ledger.
 
@@ -42,7 +56,7 @@ The offline regression suite checks 13 English and Chinese synthetic queries aga
 - Private recall uses user statements. Rooms use the channel transcript and current message. The executor rejects search_memory, search_note and read_note in rooms.
 - Diary corroboration checks exact quotes on the source date without exposing surrounding entries. Daily writing and corrections remain in the existing maintenance path.
 - Memory stays unified. The cache is disposable and stores no alternative narrative.
-- The Agent decides what to express from eligible evidence. Mixed-audience turns skip global summaries and diary text, keep matching direct exchanges and shared device observations, and require live evidence for added relationship claims. A device observation stays an observation. A cited proactive delivery requires an original record matching the recipient before reserving a receipt.
+- The Agent decides what to express from eligible evidence. Mixed-audience turns skip global summaries, restrict diary paragraphs to exact verified quotes from the current speaker, keep matching direct exchanges and shared device observations, and require live evidence for added relationship claims. A device observation stays an observation. A cited proactive delivery requires an original record matching the recipient before reserving a receipt.
 - Built-in notebook tools require every paragraph of a visible note to have matching sources. A missing or mixed citation hides the card. Source checks cover at most 800 references per snapshot. Uncited spontaneous messages, custom tools and arbitrary generated text are outside these provenance checks.
 - Added judgments require all citations in the verified selection. Source IDs, date and speaker accompany historical evidence. Statements are dated, not automatically treated as current facts.
 - Calendar filters use local dates. Queries use the current message alone. The index has no domain synonym or fact replacement rules. Search again with alternate wording or translations and check dates, questions and later corrections before drawing conclusions. The evaluation keeps the original strict current-fact checks and reports scripted follow-up searches separately.

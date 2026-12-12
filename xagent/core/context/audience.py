@@ -16,9 +16,9 @@ active_scope = ContextVar("memory_tool_scope", default=None)
 
 
 @contextmanager
-def memory_scope(message, storage, relationships, handler=None):
+def memory_scope(message, storage, relationships, handler=None, report=None):
     peers = [message, *linked_audiences(message, relationships)] if eligible(message) else []
-    token = active_scope.set(MemoryScope(storage, peers, handler))
+    token = active_scope.set(MemoryScope(storage, peers, handler, report))
     try:
         yield
     finally:
@@ -30,6 +30,7 @@ class MemoryScope:
     storage: object
     peers: list
     handler: object = None
+    report: dict | None = None
 
     def permits(self, row):
         return any(same_audience(peer, row) for peer in self.peers)
@@ -70,6 +71,8 @@ class MemoryScope:
         return NoteSnapshot(tuple(visible))
 
     async def search(self, terms, date):
+        if self.report is not None:
+            self.report["searches"] = self.report.get("searches", 0) + 1
         search = getattr(self.storage, "recall_history", None)
         if not callable(search) or not self.peers or not (terms or date):
             return ""
@@ -104,6 +107,8 @@ class MemoryScope:
                 break
             lines.append(line)
         from .projections import enrich
+        if self.report is not None:
+            self.report["search_hits"] = self.report.get("search_hits", 0) + len(lines)
         existing = "\n".join(lines)
         additions = await enrich(self.handler, self.peers[0], matches[:len(lines)], query,
                                   existing, deadline - monotonic())

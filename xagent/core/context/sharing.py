@@ -94,3 +94,13 @@ def private_history(current, rows, store):
     if current not in allowed:
         allowed.append(current)
     return allowed
+
+
+def attributed_diary(text, current, rows):
+    """In shared histories only repeat complete diary paragraphs verified as own quotes."""
+    from ..experience import storage_cursor
+    quotes = {row.content.strip(): storage_cursor(row.metadata) for row in rows
+              if row != current and same_audience(current, row) and row.content
+              and len(row.content.strip()) >= 10 and storage_cursor(row.metadata)}
+    return "\n".join(f"messages:{quotes[part]} — {part}"
+                     for part in (p.strip() for p in text.split("\n\n")) if part in quotes)
