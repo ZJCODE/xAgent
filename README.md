@@ -9,6 +9,12 @@ An Agent remains the same individual across conversations with one or many peopl
 
 Interact with your agents through the terminal, Web UI, voice, Weixin, or Feishu, and manage them from a unified interactive launcher.
 
+## What changed in 0.5.2
+
+Private conversations with an identified speaker now load that person’s relationship card directly, including older entries without citations. Explicit identity bindings resolve to the primary card. Feishu identities are scoped to the app, so older cards without an app ID need an explicit binding.
+
+Feishu group replies use the speaker’s group display name, recent messages in that room and [explicitly shared facts](docs/dynamic-context.md#group-speaker-cards). The Context inspector distinguishes group profiles from private cards.
+
 ## What changed in 0.5.1
 
 The Context inspector now shows estimated token usage when collapsed. Expand it to see a responsive breakdown, including **Prior context summary**, the condensed record of earlier conversations and observations.
