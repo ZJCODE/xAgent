@@ -3,7 +3,6 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
-import os
 
 from ...components.memory.markdown_files import claim_paragraphs
 from ...components.memory.note_memory import NoteSnapshot
@@ -15,11 +14,8 @@ active_scope = ContextVar("memory_tool_scope", default=None)
 
 @contextmanager
 def memory_scope(message, storage, relationships):
-    scope = None
-    if os.getenv("XAGENT_CONTEXT_MODE") == "dynamic":
-        peers = [message, *linked_audiences(message, relationships)] if eligible(message) else []
-        scope = MemoryScope(storage, peers)
-    token = active_scope.set(scope)
+    peers = [message, *linked_audiences(message, relationships)] if eligible(message) else []
+    token = active_scope.set(MemoryScope(storage, peers))
     try:
         yield
     finally:

@@ -82,17 +82,15 @@ class RecallTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("project robotics", (await recall(req, [current], store))[0])
 
     async def test_group_guard(self):
-        from unittest.mock import patch
         from xagent.core.context.sharing import RoomMemoryGuard, MEMORY_TOOLS
         from xagent.core.tooling.guards import ToolCallContext, ToolDecision
-        with patch.dict("os.environ", XAGENT_CONTEXT_MODE="dynamic"):
-            for name in MEMORY_TOOLS:
-                ctx = ToolCallContext(name, {"user_id": "a"}, room_name="r")
-                self.assertEqual((await RoomMemoryGuard().pre_execute(ctx)).decision, ToolDecision.DENY)
+        for name in MEMORY_TOOLS:
+            ctx = ToolCallContext(name, {"user_id": "a"}, room_name="r")
+            self.assertEqual((await RoomMemoryGuard().pre_execute(ctx)).decision, ToolDecision.DENY)
 
-    async def test_builder_shadow_and_dynamic(self):
+    async def test_builder_recalls_only_in_private_turns(self):
         from types import SimpleNamespace
-        from unittest.mock import AsyncMock, patch
+        from unittest.mock import AsyncMock
         from xagent.core.context.builder import ContextBuilder
         from xagent.core.working_context import WorkingContextView
         from xagent.core.tooling.manager import ToolManager
@@ -105,15 +103,10 @@ class RecallTests(unittest.IsolatedAsyncioTestCase):
             SimpleNamespace(get_recent_context=AsyncMock(return_value="")), 10, False,
             ToolManager(), None, 1024, {})
         self.handler.get_recent_messages = AsyncMock(return_value=[current])
-        with patch.dict("os.environ", XAGENT_CONTEXT_MODE="legacy"):
-            legacy = await builder.build(request)
-        with patch.dict("os.environ", XAGENT_CONTEXT_MODE="shadow"):
-            self.assertEqual(legacy, await builder.build(request))
-        with patch.dict("os.environ", XAGENT_CONTEXT_MODE="dynamic"):
-            result = await builder.build(request)
-            self.assertIn("archived evidence", str(result[-1]))
-            current.room_name = "group"
-            self.assertNotIn("archived evidence", str((await builder.build(request))[-1]))
+        result = await builder.build(request)
+        self.assertIn("archived evidence", str(result[-1]))
+        current.room_name = "group"
+        self.assertNotIn("archived evidence", str((await builder.build(request))[-1]))
 
     async def test_only_fully_attributed_judgments(self):
         from types import SimpleNamespace
@@ -167,7 +160,6 @@ class RecallTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await recall(request, [current]))[1], {"unavailable": True})
 
     async def test_tools_require_live_complete_sources(self):
-        from unittest.mock import patch
         from xagent.components.memory import NoteStore, Note
         from xagent.tools.note_tool import create_search_note_tool, create_read_note_tool
         from xagent.tools.memory_tool import create_search_memory_tool
@@ -183,19 +175,18 @@ class RecallTests(unittest.IsolatedAsyncioTestCase):
         search = create_search_note_tool(notes)
         read = create_read_note_tool(notes)
         history = create_search_memory_tool(None, message_storage=self.storage)
-        with patch.dict("os.environ", XAGENT_CONTEXT_MODE="dynamic"):
-            with memory_scope(current, self.storage, None):
-                self.assertEqual((await search())["total"], 1)
-                self.assertEqual((await read("202601010002"))["status"], "not_found")
-                text = (await history(["robotics"]))["results"]
-                self.assertIn("mine", text)
-                self.assertNotIn("private", text)
-                await self.storage.clear_messages()
-                self.assertEqual((await search())["total"], 0)
-            self.assertIsNone(active_scope.get())
+        with memory_scope(current, self.storage, None):
+            self.assertEqual((await search())["total"], 1)
+            self.assertEqual((await read("202601010002"))["status"], "not_found")
+            text = (await history(["robotics"]))["results"]
+            self.assertIn("mine", text)
+            self.assertNotIn("private", text)
+            await self.storage.clear_messages()
+            self.assertEqual((await search())["total"], 0)
+        self.assertIsNone(active_scope.get())
 
     async def test_proactive_receipt_checked_before_delivery(self):
-        from unittest.mock import AsyncMock, patch
+        from unittest.mock import AsyncMock
         from datetime import datetime
         from types import SimpleNamespace
         from xagent.core.runtime.subconscious import ContactEntry, SubconsciousDelivery, SubconsciousLoop
@@ -204,11 +195,10 @@ class RecallTests(unittest.IsolatedAsyncioTestCase):
         loop._source_ids = {1}
         loop._agent = SimpleNamespace(message_storage=self.storage)
         loop._deliver_with_retries = AsyncMock()
-        with patch.dict("os.environ", XAGENT_CONTEXT_MODE="dynamic"):
-            for user, expected in [("b", "restricted"), ("a", "sent")]:
-                recipient = ContactEntry("web", user, {}, "")
-                delivery = SubconsciousDelivery("hello", recipient, datetime.now())
-                self.assertEqual(await loop._deliver_once(delivery, 1, 1), expected)
+        for user, expected in [("b", "restricted"), ("a", "sent")]:
+            recipient = ContactEntry("web", user, {}, "")
+            delivery = SubconsciousDelivery("hello", recipient, datetime.now())
+            self.assertEqual(await loop._deliver_once(delivery, 1, 1), expected)
         loop._deliver_with_retries.assert_awaited_once()
 
     async def test_current_correction_and_historical_read(self):
@@ -231,7 +221,7 @@ class RecallTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_multi_user_prompt_does_not_leak_other_raw_messages_or_summary(self):
         from types import SimpleNamespace
-        from unittest.mock import AsyncMock, patch
+        from unittest.mock import AsyncMock
         from xagent.core.context.builder import ContextBuilder
         from xagent.core.working_context import WorkingContextView
         from xagent.core.tooling.manager import ToolManager
@@ -247,8 +237,7 @@ class RecallTests(unittest.IsolatedAsyncioTestCase):
             lambda: "", AsyncMock(return_value=WorkingContextView("private-summary", 2)), lambda names: "",
             SimpleNamespace(get_recent_context=AsyncMock(return_value="private-diary")), 10, False,
             ToolManager(), None, 1024, {})
-        with patch.dict("os.environ", XAGENT_CONTEXT_MODE="dynamic"):
-            output = await builder.build(ContextRequest(self.handler, current, "a"))
+        output = await builder.build(ContextRequest(self.handler, current, "a"))
         self.assertIn("robotics mine", str(output[-1]))
         self.assertNotIn("private-", str(output[-1]))
 

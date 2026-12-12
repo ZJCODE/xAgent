@@ -18,7 +18,6 @@ export function ContextInspector({ reports }: { reports: ContextReport[] }) {
     history: t("近期消息", "Recent messages"),
   };
   const dropped = new Set(report.dropped);
-  const shadow = report.mode === "shadow";
   const metrics = [
     [t("构建耗时", "Build time"), report.build_ms + " ms"],
     [t("服务端输入", "Provider input"), number(report.provider_input)],
@@ -26,14 +25,14 @@ export function ContextInspector({ reports }: { reports: ContextReport[] }) {
   ];
   return (
     <details className="context-inspector">
-      <summary>{t("上下文检查", "Context inspector")} · {report.mode}</summary>
+      <summary>{t("上下文检查", "Context inspector")}</summary>
       <div className="context-body">
         <label>{t("对话轮次", "Turn")}
           <select value={selected === report.at ? selected : 0}
             onChange={e => setSelected(Number(e.target.value))}>
             <option value={0}>{t("跟随最新", "Follow latest")}</option>
             {reports.map(row => <option key={row.at} value={row.at}>
-              {new Date(row.at).toLocaleString()} · {row.mode}
+              {new Date(row.at).toLocaleString()}
             </option>)}
           </select>
         </label>
@@ -41,10 +40,9 @@ export function ContextInspector({ reports }: { reports: ContextReport[] }) {
         <small>{t("仅统计首轮模型请求。— 表示服务未返回用量。", "First model request only. A dash means usage is unavailable.")}</small>
         {report.overflow && <strong>{t("预计超出上下文预算", "Estimated budget exceeded")}</strong>}
         {report.available != null && report.estimated_tokens != null && <>
-          <div className="context-line"><strong>{shadow ? t("影子方案预估", "Shadow estimate") : t("动态上下文预估", "Dynamic estimate")}</strong>
+          <div className="context-line"><strong>{t("动态上下文预估", "Dynamic estimate")}</strong>
             <span>{number(report.estimated_tokens)} / {number(report.available)} tokens</span></div>
           <progress value={report.estimated_tokens} max={Math.max(1, report.available)} />
-          {shadow && <small>{t("实际仍发送旧版上下文。", "The legacy context was sent.")}</small>}
           {Object.entries(report.layers ?? {}).map(([key, value]) =>
             <div className="context-line" key={key}><span>{labels[key] ?? key}</span>
               <span>{dropped.has(key) ? t("已裁剪", "Removed") : number(value)}</span></div>)}

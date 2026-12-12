@@ -983,7 +983,7 @@ class Agent:
                 if added_steers or iteration_index > 0:
                     input_messages = msg_handler.sanitize_input_messages(list(iteration_messages))
 
-                if report.get("mode") == "dynamic" and (added_steers or iteration_index):
+                if added_steers or iteration_index:
                     budget = Budget.configured()
                     if budget.window:
                         available = budget.window - budget.margin - self.model_max_tokens

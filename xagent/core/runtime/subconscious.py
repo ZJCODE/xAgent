@@ -1470,7 +1470,7 @@ class SubconsciousLoop:
         if source_id is not None and source_id not in self._source_ids:
             raise SubconsciousOutputError("Result record is outside the current context")
         storage = getattr(self._agent, "message_storage", None)
-        if source_id is not None and os.getenv("XAGENT_CONTEXT_MODE") == "dynamic":
+        if source_id is not None:
             from ..context.sharing import permits_delivery
             reader = getattr(storage, "evidence_by_ids", None)
             rows = await reader([source_id]) if callable(reader) else []

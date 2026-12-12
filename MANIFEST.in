@@ -1,0 +1,4 @@
+include docs/dynamic-context.md
+include scripts/benchmark_context.py
+include scripts/evaluate_recall.py
+include scripts/check_installed_ui.py

@@ -42,13 +42,11 @@ MEMORY_TOOLS = frozenset({"search_memory", "read_note", "search_note"})
 
 
 class RoomMemoryGuard:
-    """No unrestricted personal notebook or diary tools in dynamic group turns."""
+    """No unrestricted personal notebook or diary tools in group turns."""
 
     async def pre_execute(self, ctx):
-        import os
         from ..tooling.guards import ToolGuardResult
-        if (ctx.room_name and ctx.name in MEMORY_TOOLS
-                and os.getenv("XAGENT_CONTEXT_MODE") == "dynamic"):
+        if ctx.room_name and ctx.name in MEMORY_TOOLS:
             return ToolGuardResult.deny("Personal memory tools are unavailable in a room.")
         return ToolGuardResult.allow()
 
@@ -84,7 +82,7 @@ def private_history(current, rows, store):
         elif (not current.channel and not row.channel and not row.room_name
               and row.role == RoleType.USER and current.sender_id and row.sender_id == current.sender_id
               and not is_scheduled_work(row.metadata) and row.metadata.get("memory_policy") != "never"):
-            # Legacy local rows predate channel attribution. Keep them local.
+            # Local turns stay within the same local speaker.
             allowed.append(row)
         elif row.role == RoleType.USER and any(same_audience(peer, row) for peer in peers):
             allowed.append(row)

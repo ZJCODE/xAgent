@@ -688,7 +688,6 @@ export interface SkillApiErrorDetail {
 
 export interface ContextReport {
   at: number;
-  mode: "legacy" | "shadow" | "dynamic";
   build_ms: number;
   provider_input?: number;
   provider_output?: number;

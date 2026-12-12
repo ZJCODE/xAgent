@@ -64,6 +64,12 @@ class FakeToolManager:
         self._tools = dict(tools or {})
         self.cached_tool_specs = None
 
+    def select_tool_names(self, *, channel=None):
+        return list(self._tools)
+
+    def select_tool_specs(self, *, channel=None):
+        return self.cached_tool_specs
+
     def get_tool(self, name):
         return self._tools.get(name)
 
@@ -2074,7 +2080,7 @@ class AgentChatFlowTests(unittest.IsolatedAsyncioTestCase):
     async def test_dynamic_context_overflow_stops_before_provider(self):
         client = CapturingModelClient([])
         agent = self._build_agent(InMemoryMessageStorage(), client)
-        with patch.dict("os.environ", XAGENT_CONTEXT_MODE="dynamic", XAGENT_CONTEXT_LIMIT="1"):
+        with patch.dict("os.environ", XAGENT_CONTEXT_LIMIT="1"):
             events = [event async for event in agent.chat_events(user_message="hello", user_id="alice")]
         self.assertEqual(client.calls, [])
         self.assertIn("context budget", str(events))

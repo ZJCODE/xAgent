@@ -9,6 +9,10 @@ An Agent remains the same individual across conversations with one or many peopl
 
 Interact with your agents through the terminal, Web UI, voice, Weixin, or Feishu, and manage them from a unified interactive launcher.
 
+## What changed in 0.5.0
+
+Every conversation now uses [dynamic context](docs/dynamic-context.md). The Agent can recall relevant historical statements, distinguish current facts from dated recollections, and check the audience before drawing on private evidence. Open **Context inspector** in the Web UI runtime overview to review token estimates, reported model usage and memory selection for recent turns.
+
 ## Features
 
 - **Local-first** — Agent data is stored on your own machine.

@@ -1,6 +1,5 @@
 """Build a single initial prompt, without owning Agent or writing memory."""
 import asyncio
-import os
 from dataclasses import dataclass
 from typing import Callable, Any
 from pathlib import Path
@@ -14,6 +13,7 @@ from .diagnostics import record
 from .retrieval import recall
 
 from ..config import AgentConfig
+from ..tooling.manager import ToolManager
 from ..working_context import WorkingContextView
 from .models import ContextRequest
 
@@ -28,25 +28,22 @@ class ContextBuilder:
     memory_handler: Any
     recent_messages: int
     supports_vision: bool
-    tool_manager: Any
+    tool_manager: ToolManager
     workspace_dir: Path | None
     output_tokens: int
     finish_spec: dict
 
     async def build(self, request: ContextRequest):
         start = perf_counter()
-        mode = os.getenv("XAGENT_CONTEXT_MODE", "legacy")
-        if mode not in {"legacy", "shadow", "dynamic"}:
-            mode = "legacy"
         msg_handler = request.handler
         user_msg = request.message
         user_id = request.user_id
         channel_instructions = request.channel_instructions
 
-        storage = getattr(msg_handler, "message_storage", None)
+        storage = msg_handler.message_storage
         relationships_store = getattr(self.memory_handler, "relationship_store", None)
         mixed = False
-        if mode == "dynamic" and user_msg.role == RoleType.USER and not user_msg.room_name:
+        if user_msg.role == RoleType.USER and not user_msg.room_name:
             check = getattr(storage, "has_other_audiences", None)
             mixed = (not eligible(user_msg) or user_msg.channel == "feishu"
                      or not callable(check) or await check(user_msg))
@@ -75,7 +72,7 @@ class ContextBuilder:
                 )
             return view, recent, relationships
 
-        if user_msg.room_name and (mode == "dynamic" or (user_msg.metadata or {}).get("room_scoped")):
+        if user_msg.room_name:
             working_context = WorkingContextView()
             recent_messages = [user_msg]
             relationship_context = memory_context = notebook_context = ""
@@ -95,21 +92,9 @@ class ContextBuilder:
                 await asyncio.gather(*reads, return_exceptions=True)
                 raise
             working_context, recent_messages, relationship_context = history
-        turn_channel = getattr(user_msg, "channel", None)
-        select_names = getattr(self.tool_manager, "select_tool_names", None)
-        select_specs = getattr(self.tool_manager, "select_tool_specs", None)
-        tool_names = (
-            select_names(channel=turn_channel)
-            if callable(select_names)
-            else list(self.tool_manager._tools)
-        )
-        tool_specs = (
-            select_specs(channel=turn_channel)
-            if callable(select_specs)
-            else self.tool_manager.cached_tool_specs
-        )
-        if mode == "dynamic" and user_msg.room_name:
-            from ..tooling.manager import ToolManager
+        tool_names = self.tool_manager.select_tool_names(channel=user_msg.channel)
+        tool_specs = self.tool_manager.select_tool_specs(channel=user_msg.channel)
+        if user_msg.room_name:
             tool_names = [name for name in tool_names if name not in MEMORY_TOOLS]
             tool_specs = [spec for spec in tool_specs or []
                           if ToolManager._tool_spec_name(spec) not in MEMORY_TOOLS] or None
@@ -143,25 +128,18 @@ class ContextBuilder:
 
         layers = dict(memory_context=memory_context, relationship_context=relationship_context,
                       notebook_context=notebook_context, working_summary=working_context.summary)
-        metrics = {}
-        if mode in ("dynamic", "shadow"):
-            recalled, stats = await recall(
-                request, recent_messages, getattr(self.memory_handler, "relationship_store", None),
-                handler=self.memory_handler, existing="\n".join(str(v or "") for v in layers.values()),
-            )
-            proposed_layers = dict(layers, recalled=recalled)
-            available = Budget.configured().available(
-                [instructions, tool_specs, self.finish_spec], self.output_tokens)
-            try:
-                proposed, metrics = fit(render, recent_messages, proposed_layers, user_msg, available)
-            except ContextOverflow:
-                if mode == "dynamic":
-                    record(start, request.metrics, mode=mode, overflow=True, available=available)
-                    raise
-                metrics = {"overflow": True}
-            metrics.update(stats)
-        iteration_messages = proposed if mode == "dynamic" else render(recent_messages, **layers)
+        layers["recalled"], stats = await recall(
+            request, recent_messages, relationships_store,
+            handler=self.memory_handler, existing="\n".join(str(v or "") for v in layers.values()),
+        )
+        available = Budget.configured().available(
+            [instructions, tool_specs, self.finish_spec], self.output_tokens)
+        try:
+            iteration_messages, metrics = fit(render, recent_messages, layers, user_msg, available)
+        except ContextOverflow:
+            record(start, request.metrics, overflow=True, available=available)
+            raise
         input_messages = msg_handler.sanitize_input_messages(list(iteration_messages))
-        record(start, request.metrics, mode=mode, history=len(recent_messages),
-               sent_estimate=estimate(input_messages), inputs=len(input_messages), **metrics)
+        record(start, request.metrics, history=len(recent_messages), sent_estimate=estimate(input_messages),
+               inputs=len(input_messages), **metrics, **stats)
         return tool_specs, instructions, iteration_messages, input_messages
