@@ -24,9 +24,7 @@ from ..integrations.langfuse import (
 from ..schemas import (
     AgentTurnResult,
     Message,
-    MessageType,
     ParticipationDecision,
-    RoleType,
 )
 from ..schemas.attachment import dedupe_attachments
 from ..tools import (
@@ -54,7 +52,6 @@ from .inbox import (
     InboxItem,
     InboxKind,
     TurnTicket,
-    is_scheduled_work,
     normalize_inbox_kind,
     InboxCapacityError,
     InboxQueueTimeout,
@@ -77,6 +74,7 @@ from .providers import (
 from .tooling import ChannelModalityGuard, ToolExecutor, ToolManager
 from .tooling.guards import WorkspaceShellGuard
 from .context.sharing import RoomMemoryGuard
+from .context.audience import active_scope
 from .working_context import (
     WorkingContextCompactor,
     WorkingContextStore,
@@ -495,51 +493,13 @@ class Agent:
             logger.warning("Failed to assemble notebook context: %s", exc)
             return ""
 
-    async def _relationship_context_for_turn(
-        self,
-        user_msg: Message,
-        user_id: str,
-        recent_messages: List[Message],
-    ) -> str:
-        """Assemble relationship cards for the current speaker and room peers."""
-        memory_handler = getattr(self, "memory_handler", None)
-        if memory_handler is None or not callable(
-            getattr(memory_handler, "get_relationship_context", None)
-        ):
+    async def _relationship_context_for_turn(self) -> str:
+        scope = active_scope.get()
+        read = getattr(self.memory_handler, "get_relationship_context", None)
+        if scope is None or not scope.speaker or not callable(read):
             return ""
-
-        channel = getattr(user_msg, "channel", None) or ""
-        speaker_key = RelationshipStore.make_key(channel, user_id)
-
-        participant_keys: list[str] = []
-        seen = {speaker_key}
-        max_peers = max(0, AgentConfig.RELATIONSHIP_MAX_CARDS_PER_TURN - 1)
-        if channel == "weixin":
-            return await memory_handler.get_relationship_context(
-                speaker_keys=[speaker_key], participant_keys=[], include_routing_id=True,
-            )
-        for message in reversed(recent_messages):
-            if len(participant_keys) >= max_peers:
-                break
-            if message.type != MessageType.MESSAGE or message.role != RoleType.USER:
-                continue
-            peer_id = (message.sender_id or "").strip()
-            if not peer_id:
-                continue
-            if is_scheduled_work(getattr(message, "metadata", None)):
-                continue
-            peer_key = RelationshipStore.make_key(
-                (message.channel or "").strip(), peer_id
-            )
-            if peer_key in seen:
-                continue
-            seen.add(peer_key)
-            participant_keys.append(peer_key)
-
-        return await memory_handler.get_relationship_context(
-            speaker_keys=[speaker_key],
-            participant_keys=participant_keys,
-            include_routing_id=True,
+        return await read(
+            speaker_keys=[scope.speaker], include_routing_id=True,
         )
 
     async def __call__(

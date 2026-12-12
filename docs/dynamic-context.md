@@ -16,9 +16,11 @@ The estimator uses UTF-8 bytes and a fixed image allowance. It cannot guarantee 
 
 ## Persistent context
 
-In eligible Weixin direct messages the exact sender’s own card is read in full before budget trimming, including uncited claims and claims with unavailable or out-of-scope sources. Its contents may include information from other conversations. This exception does not apply to other participants, cross-channel aliases or group conversations.
+A private turn reads only the current speaker’s card, including uncited statements, before budget trimming. An explicit identity binding resolves to the primary card. Other participants in recent history never add cards. Group turns, scheduled work, missing identities and memory-disabled messages cannot load private cards. Information on a card may come from other conversations.
 
-Eligible private turns load today’s and yesterday’s diary by default, the current speaker’s verified relationship card and any available prior context summary independently of query terms. The local diary window still respects the configured number of days. Changes to daily files and the last card invalidate their cached text. Citation checks run on every turn.
+The local operator Web UI uses the API identity namespace. Trusted runtime integrations can set identity_verified in message metadata after authenticating the speaker. Public chat requests cannot set this flag or unlock a whole card with a user ID alone. Feishu uses feishu:APP_ID:SENDER_ID for both new projections and private reads. Older unscoped cards require an explicit binding after the operator confirms ownership.
+
+Eligible private turns load today’s and yesterday’s diary by default, the current speaker’s relationship card and any available prior context summary independently of query terms. The local diary window still respects the configured number of days. Changes to daily files and the last card invalidate their cached text. Diary, notebook and history evidence retain their own checks.
 
 | Layer | Estimated token target |
 | --- | ---: |
@@ -58,7 +60,7 @@ The offline regression suite checks 13 English and Chinese synthetic queries aga
 - Private recall uses user statements. Rooms use the channel transcript and current message. The executor rejects search_memory, search_note and read_note in rooms.
 - Diary corroboration checks exact quotes on the source date without exposing surrounding entries. Daily writing and corrections remain in the existing maintenance path.
 - Memory stays unified. The cache is disposable and stores no alternative narrative.
-- The Agent decides what to express from eligible evidence. Mixed-audience turns skip global summaries, restrict diary paragraphs to exact verified quotes from the current speaker, keep matching direct exchanges and shared device observations, and require live evidence for added relationship claims except the direct Weixin card described above. A device observation stays an observation. A cited proactive delivery requires an original record matching the recipient before reserving a receipt.
+- The Agent decides what to express from eligible evidence. Mixed-audience turns skip global summaries, restrict diary paragraphs to exact verified quotes from the current speaker, keep matching direct exchanges and shared device observations, and load only the resolved speaker’s card. A device observation stays an observation. A cited proactive delivery requires an original record matching the recipient before reserving a receipt.
 - Built-in notebook tools require every paragraph of a visible note to have matching sources. A missing or mixed citation hides the card. Source checks cover at most 800 references per snapshot. Uncited spontaneous messages, custom tools and arbitrary generated text are outside these provenance checks.
 - Added judgments require all citations in the verified selection. Source IDs, date and speaker accompany historical evidence. Statements are dated, not automatically treated as current facts.
 - Calendar filters use local dates. Queries use the current message alone. The index has no domain synonym or fact replacement rules. Search again with alternate wording or translations and check dates, questions and later corrections before drawing conclusions. The evaluation keeps the original strict current-fact checks and reports scripted follow-up searches separately.

@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 
 from ...components.memory.markdown_files import claim_paragraphs
 from ...components.memory.note_memory import NoteSnapshot
-from ..experience import storage_cursor
+from ..experience import relationship_key, storage_cursor
 from .sharing import eligible, linked_audiences, same_audience
 
 active_scope = ContextVar("memory_tool_scope", default=None)
@@ -18,7 +18,12 @@ active_scope = ContextVar("memory_tool_scope", default=None)
 @contextmanager
 def memory_scope(message, storage, relationships, handler=None, report=None):
     peers = [message, *linked_audiences(message, relationships)] if eligible(message) else []
-    token = active_scope.set(MemoryScope(storage, peers, handler, report))
+    speaker = ""
+    if peers and (message.channel != "api" or message.metadata.get("identity_verified") is True):
+        speaker = relationship_key(message, message.sender_id.strip())
+        if speaker and callable(getattr(relationships, "primary_key", None)):
+            speaker = relationships.primary_key(speaker)
+    token = active_scope.set(MemoryScope(storage, peers, handler, report, speaker))
     try:
         yield
     finally:
@@ -31,38 +36,19 @@ class MemoryScope:
     peers: list
     handler: object = None
     report: dict | None = None
+    speaker: str = ""
 
     def permits(self, row):
         return any(same_audience(peer, row) for peer in self.peers)
 
     async def cards(self, cards):
-        # Only the exact private Weixin speaker owns this shortcut. Bound aliases
-        # and every other channel still require evidence for each claim.
-        if self.peers and self.peers[0].channel == "weixin":
-            current = self.peers[0]
-            if not eligible(current):
-                return []
-            own = [card for card in cards if card.key == f"weixin:{current.sender_id}"]
-            if own:
-                if self.report is not None:
-                    self.report["direct_card_claims"] = len(own[0].claims)
-                return own
-            cards = [card for card in cards if card.key in {
-                f"{p.channel}:{p.sender_id}" for p in self.peers[1:]
-            }]
-            if not cards:
-                return []
-        reader = getattr(self.storage, "evidence_by_ids", None)
-        if not self.peers or not callable(reader):
-            return []
-        ids = sorted({i for card in cards for c in card.claims for i in c.messages}, reverse=True)[:800]
-        valid = {storage_cursor(m.metadata) for m in await reader(ids) if self.permits(m)}
-        result = []
+        """A private turn can use only the resolved speaker's own card."""
         for card in cards:
-            claims = [c for c in card.claims if c.messages and set(c.messages) <= valid]
-            if claims:
-                result.append(replace(card, claims=claims))
-        return result
+            if self.speaker and card.key == self.speaker:
+                if self.report is not None:
+                    self.report["direct_card_claims"] = len(card.claims)
+                return [card]
+        return []
 
     async def notes(self, snapshot):
         reader = getattr(self.storage, "evidence_by_ids", None)

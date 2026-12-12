@@ -111,7 +111,10 @@ def register_api_proxy(
 def _chat_kwargs(payload: dict) -> dict:
     from ..server.models import AgentInput
     data = AgentInput.model_validate(payload)
-    return {**chat_arguments(data), **turn_arguments(data)}
+    # This path belongs to the local operator UI. Public ChatInput cannot
+    # supply metadata or grant itself a trusted speaker identity.
+    return {**chat_arguments(data), **turn_arguments(data),
+            "extra_message_metadata": {"identity_verified": True}}
 
 
 

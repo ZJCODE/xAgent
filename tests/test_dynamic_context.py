@@ -382,16 +382,43 @@ class RecallTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("robotics mine", str(output[-1]))
         self.assertNotIn("private-", str(output[-1]))
 
-    async def test_relationship_evidence_is_per_claim(self):
-        from xagent.core.context.audience import MemoryScope
-        from xagent.components.memory import RelationshipCard, RelationshipClaim
-        await self.say("robotics")
-        await self.say("private", "b")
-        current = await self.say("today")
-        card = RelationshipCard(key="web:a", claims=[
-            RelationshipClaim("a", "robotics", (1,)), RelationshipClaim("b", "private", (2,))])
-        cards = await MemoryScope(self.storage, [current]).cards([card])
-        self.assertEqual(cards[0].body, "robotics")
+    async def test_private_card_follows_speaker_and_explicit_binding(self):
+        from xagent.components.memory import RelationshipCard, RelationshipStore
+        from xagent.core.agent import Agent
+        from xagent.core.context.audience import memory_scope
+        from xagent.core.experience import participant
+        from xagent.core.handlers.memory import MemoryHandler
+        from xagent.interfaces.web.proxy import _chat_kwargs
+        from types import SimpleNamespace
+        store = RelationshipStore(str(self.storage.path.parent / "people"))
+        handler = SimpleNamespace(relationship_store=store)
+        handler.get_relationship_context = MemoryHandler.get_relationship_context.__get__(handler)
+        agent = SimpleNamespace(memory_handler=handler)
+
+        async def render(msg):
+            with memory_scope(msg, self.storage, store):
+                return await Agent._relationship_context_for_turn(agent)
+
+        local = _chat_kwargs({"user_id": "a", "user_message": "hi"})
+        with self.assertRaises(ValueError):
+            _chat_kwargs({"user_id": "a", "user_message": "hi", "extra_message_metadata": {"identity_verified": True}})
+        for channel in ("web", "weixin", "cli", "voice", "api", "feishu"):
+            meta = {"event_namespace": "feishu:one"} if channel == "feishu" else {}
+            if channel == "api":
+                meta = local["extra_message_metadata"]
+            msg = await self.say("hi", channel=channel, metadata=meta)
+            key = participant(msg)["key"]
+            await store.write_card(RelationshipCard(key=key, body="private-" + channel))
+            self.assertIn("private-" + channel, await render(msg))
+            self.assertFalse(await render(msg.model_copy(update={"sender_id": "b"})))
+            self.assertFalse(await render(msg.model_copy(update={"room_name": "group"})))
+            if channel in ("feishu", "api"):
+                self.assertFalse(await render(msg.model_copy(update={"metadata": {}})))
+        self.assertEqual(key, "feishu:one:a")
+        self.assertFalse(await render(msg.model_copy(update={"metadata": {"event_namespace": "feishu:two"}})))
+        store.bindings = {"voice:b": "weixin:a"}
+        self.assertIn("private-weixin", await render(await self.say("hi", "b", "voice")))
+        self.assertFalse(await render(await self.say("hi", "b", "web")))
 
     async def test_weixin_direct_card_is_scoped_to_exact_sender(self):
         from unittest.mock import AsyncMock

@@ -80,8 +80,8 @@ export function ContextInspector({ reports }: { reports: ContextReport[] }) {
               </div>)}
           </div>
           {report.direct_card_claims != null && !dropped.has("relationship_context") &&
-            <small>{t(`微信私聊 · 直接读取本人卡片，共 ${report.direct_card_claims} 条（裁剪前）`,
-              `Weixin DM · Read speaker card directly, ${report.direct_card_claims} claims before trimming`)}</small>}
+            <small>{t(`私聊 · 已读取说话人的人物卡，共 ${report.direct_card_claims} 条（裁剪前）`,
+              `Direct message · Read speaker card directly, ${report.direct_card_claims} claims before trimming`)}</small>}
           {dropped.has("history") && <small>{t("已缩短近期消息", "Recent history shortened")}</small>}
           <small>{report.unavailable ? t("检索已降级", "Recall unavailable")
             : report.eligible === false ? t("本轮未启用历史召回", "Recall skipped for this turn")

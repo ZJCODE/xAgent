@@ -40,6 +40,22 @@ def is_memory_worthy(message: Message) -> bool:
     return not is_routine_event(metadata) and bool(message.content.strip())
 
 
+def relationship_key(message: Message, user_id: str) -> str:
+    """Use the same person key for writing a card and reading it back."""
+    channel = (message.channel or "").strip()
+    if not channel or not user_id or not user_id.strip():
+        return ""
+    if channel == "feishu":
+        namespace = (message.metadata or {}).get("event_namespace")
+        if not isinstance(namespace, str) or not namespace.startswith("feishu:"):
+            return ""
+        app = namespace.removeprefix("feishu:").strip()
+        if not app or ":" in app:
+            return ""
+        user_id = f"{app}:{user_id}"
+    return RelationshipStore.make_key(channel, user_id)
+
+
 def participant(message: Message) -> dict | None:
     metadata = message.metadata or {}
     channel = (message.channel or "").strip()
@@ -57,7 +73,9 @@ def participant(message: Message) -> dict | None:
         return None
     if not user_id:
         return None
-    key = RelationshipStore.make_key(channel, user_id)
+    key = relationship_key(message, user_id)
+    if not key:
+        return None
     return {
         "key": key,
         "display_name": human_display_name(name, user_id=user_id, key=key),

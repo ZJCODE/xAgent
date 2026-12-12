@@ -68,9 +68,7 @@ class ContextBuilder:
             if mixed:
                 recent = private_history(user_msg, recent, relationships_store)
             with memory_scope(user_msg, storage, relationships_store, report=request.metrics):
-                relationships = await self.relationship_context_for_turn(
-                    user_msg=user_msg, user_id=user_id, recent_messages=recent,
-                )
+                relationships = await self.relationship_context_for_turn() if user_msg.sender_id == user_id else ""
             return view, recent, relationships
 
         if user_msg.room_name:

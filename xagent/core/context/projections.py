@@ -4,7 +4,7 @@ from datetime import datetime
 from html import escape
 
 from ...components.memory import MarkdownMemory, NoteStore, RelationshipStore
-from ..experience import storage_cursor
+from ..experience import relationship_key, storage_cursor
 
 
 async def related_judgments(handler, current, rows, query, existing):
@@ -26,8 +26,9 @@ async def related_judgments(handler, current, rows, query, existing):
         citations = ", ".join(f"messages:{source}" for source in refs)
         results.append(f"{kind} ({citations}): {escape(body)}")
 
-    if isinstance(cards, RelationshipStore):
-        card = await cards.read_card(cards.make_key(current.channel, current.sender_id))
+    key = relationship_key(current, current.sender_id)
+    if key and isinstance(cards, RelationshipStore):
+        card = await cards.read_card(key)
         if card:
             for claim in card.claims:
                 add("Relationship", claim.body, claim.messages)
