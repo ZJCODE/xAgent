@@ -6,8 +6,10 @@ import asyncio
 import logging
 import re
 import sqlite3
+import threading
+import time
 from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional, Union
@@ -50,6 +52,8 @@ class MessageStorage:
         self.path = Path(path).expanduser()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.logger = logging.getLogger(self.__class__.__name__)
+        self._recall_lock = threading.Lock()
+        self._recall_path = self.path.with_name(self.path.name + ".recall.db")
         self._initialize_database()
 
     @contextmanager
@@ -121,6 +125,13 @@ class MessageStorage:
             event_key TEXT NOT NULL UNIQUE, timestamp REAL NOT NULL, message_json TEXT NOT NULL)""")
         connection.execute("CREATE INDEX IF NOT EXISTS idx_room_history_time ON room_history(timestamp)")
         connection.execute("CREATE INDEX IF NOT EXISTS idx_messages_time ON messages(timestamp)")
+
+        connection.execute("""CREATE INDEX IF NOT EXISTS idx_room_history_assistant_time
+            ON room_history(timestamp) WHERE json_extract(message_json,'$.role')='assistant'""")
+        connection.execute("""CREATE INDEX IF NOT EXISTS idx_private_history
+            ON messages(json_extract(message_json,'$.channel'), json_extract(message_json,'$.sender_id'), timestamp)
+            WHERE json_extract(message_json,'$.role')='user'
+            AND json_extract(message_json,'$.room_name') IS NULL""")
 
     async def record_room_message(self, key: str, message: Message) -> None:
         if not message.room_name:
@@ -420,6 +431,15 @@ class MessageStorage:
             connection.execute("DELETE FROM room_history")
             connection.commit()
 
+        with self._recall_lock:
+            if self._recall_path.exists():
+                try:
+                    with closing(sqlite3.connect(self._recall_path, timeout=.1)) as cache, cache:
+                        cache.execute("DELETE FROM evidence")
+                        cache.execute("DELETE FROM progress")
+                except sqlite3.Error:
+                    self.logger.warning("Could not clear derived recall index")
+
     async def get_message_count(self) -> int:
         return await asyncio.to_thread(self._get_message_count_sync)
 
@@ -505,7 +525,16 @@ class MessageStorage:
         return await asyncio.to_thread(self._recall_history_sync, current, terms)
 
     def _recall_history_sync(self, current, terms):
-        import time
+        if not self._recall_lock.acquire(blocking=False):
+            return []
+        try:
+            return self._search_evidence(current, terms)
+        finally:
+            self._recall_lock.release()
+
+    def _search_evidence(self, current, terms):
+        from .recall_index import lookup
+
         deadline = time.monotonic() + 0.2
         with self._connect() as db:
             db.execute("PRAGMA busy_timeout=20")
@@ -519,7 +548,12 @@ class MessageStorage:
                   AND json_extract(message_json,'$.room_name') IS NULL
                 ORDER BY timestamp DESC, id DESC LIMIT 128
             """, (current.timestamp, current.channel, current.sender_id)).fetchall()
-            return self._messages_from_rows(rows)
+            try:
+                extra = lookup(db, self._recall_path, current, terms, deadline)
+            except sqlite3.Error:
+                self.logger.debug("Recall index unavailable, using bounded history")
+                extra = []
+            return self._messages_from_rows({r["id"]: r for r in [*rows, *extra]}.values())
 
     async def search_messages(
         self,

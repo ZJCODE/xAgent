@@ -61,3 +61,13 @@ class RecallTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stats["selected"], 2)
         self.assertNotIn("messages:1 ", result)
         self.assertIn("robotics financing", result)
+
+    async def test_deep_fts_and_clear(self):
+        await self.say("机器人创业")
+        for i in range(135):
+            await self.say(f"unrelated {i}")
+        current = await self.say("创业")
+        request = ContextRequest(self.handler, current, "a")
+        self.assertIn("机器人", (await recall(request, [current]))[0])
+        await self.storage.clear_messages()
+        self.assertFalse((await recall(request, []))[0])
