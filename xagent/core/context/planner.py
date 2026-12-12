@@ -31,5 +31,5 @@ def plan(current, history):
                 related.extend(terms(msg.content or ""))
     if "投资" in text or "融资" in text:
         related.extend(("创业", "融资", "合伙人", "合伙"))
-    year = re.search(r"\b(20\d\d)(?:年|\b)", text)
+    year = re.search(r"(?<!\d)(20\d\d)(?:年|\b)", text)
     return Plan(direct, tuple(dict.fromkeys(related))[:16], int(year[1]) if year else None)

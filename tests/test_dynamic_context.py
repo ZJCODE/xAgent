@@ -51,3 +51,13 @@ class RecallTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((await recall(req, [old, current]))[0])
         current.room_name = "r"
         self.assertFalse((await recall(req, []))[0])
+
+    async def test_newest_duplicate_and_long_excerpt(self):
+        await self.say("robotics funding")
+        await self.say("robotics funding")
+        await self.say("x" * 900 + " robotics financing")
+        current = await self.say("robotics")
+        result, stats = await recall(ContextRequest(self.handler, current, "a"), [current])
+        self.assertEqual(stats["selected"], 2)
+        self.assertNotIn("messages:1 ", result)
+        self.assertIn("robotics financing", result)
