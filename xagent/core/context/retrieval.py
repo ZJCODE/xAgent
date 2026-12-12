@@ -22,7 +22,7 @@ async def recall(request, history, store=None, *, handler=None, existing=""):
     if not callable(search):
         return "", {}
     query = plan(current, history)
-    if not (query.direct or query.related or query.year):
+    if not (query.direct or query.related or query.period):
         return "", {}
     seen = {storage_cursor(m.metadata) for m in [*history, current]}
     try:
@@ -33,7 +33,7 @@ async def recall(request, history, store=None, *, handler=None, existing=""):
             if remaining < .02:
                 break
             try:
-                rows = await asyncio.wait_for(search(audience, query.direct + query.related), remaining)
+                rows = await asyncio.wait_for(search(audience, query.direct + query.related, query.period), remaining)
             except asyncio.TimeoutError:
                 if not candidates:
                     raise

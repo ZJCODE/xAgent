@@ -145,3 +145,24 @@ class RecallTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("funding", (await recall(request, [current]))[0])
         self.assertEqual(rebuild(self.storage.path), 2)
         self.assertIn("funding", (await recall(request, [current]))[0])
+
+    async def test_previous_december_and_dated_facts(self):
+        from datetime import datetime
+        from xagent.schemas import Message, RoleType
+        for month, text in [(11, "深圳"), (12, "杭州")]:
+            await self.storage.add_messages(Message(content=text, role=RoleType.USER, channel="web",
+                sender_id="a", timestamp=datetime(2025, month, 10).timestamp()))
+        current = await self.say("上个月住在哪里")
+        current.timestamp = datetime(2026, 1, 2).timestamp()
+        text, _ = await recall(ContextRequest(self.handler, current, "a"), [current])
+        self.assertIn("杭州", text)
+        self.assertNotIn("深圳", text)
+
+    async def test_feishu_binding_and_timeout(self):
+        from unittest.mock import AsyncMock
+        await self.say("robotics other app", channel="feishu", metadata={"event_namespace":"feishu:b"})
+        current = await self.say("robotics", channel="feishu", metadata={"event_namespace":"feishu:a"})
+        request = ContextRequest(self.handler, current, "a")
+        self.assertFalse((await recall(request, [current]))[0])
+        self.storage.recall_history = AsyncMock(side_effect=TimeoutError)
+        self.assertEqual((await recall(request, [current]))[1], {"unavailable": True})

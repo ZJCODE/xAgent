@@ -1,7 +1,6 @@
 """Deterministic ranking of historical evidence. Never infer facts on read."""
 import math
 import re
-from datetime import datetime
 
 from ..experience import storage_cursor
 
@@ -13,11 +12,11 @@ def select(rows, query, current, limit=5):
         text = " ".join(row.content.casefold().split())
         if not text or text in seen:
             continue
-        if query.year and datetime.fromtimestamp(row.timestamp).year != query.year:
+        if query.period and not query.period[0] <= row.timestamp < query.period[1]:
             continue
         direct = [word for word in query.direct if word in text]
         related = [word for word in query.related if word in text]
-        if not direct and not related and not query.year:
+        if not direct and not related and not query.period:
             continue
         seen.add(text)
         # Specific phrases outrank overlapping two-character matches.

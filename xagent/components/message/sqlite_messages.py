@@ -521,33 +521,34 @@ class MessageStorage:
             ).fetchall()
         return self._messages_from_rows(rows)
 
-    async def recall_history(self, current: Message, terms: tuple[str, ...]) -> List[Message]:
-        return await asyncio.to_thread(self._recall_history_sync, current, terms)
+    async def recall_history(self, current: Message, terms: tuple[str, ...], period=None) -> List[Message]:
+        return await asyncio.to_thread(self._recall_history_sync, current, terms, period)
 
-    def _recall_history_sync(self, current, terms):
+    def _recall_history_sync(self, current, terms, period):
         if not self._recall_lock.acquire(blocking=False):
             return []
         try:
-            return self._search_evidence(current, terms)
+            return self._search_evidence(current, terms, period)
         finally:
             self._recall_lock.release()
 
-    def _search_evidence(self, current, terms):
+    def _search_evidence(self, current, terms, period):
         from .recall_index import lookup
 
         deadline = time.monotonic() + 0.2
         with self._connect() as db:
             db.execute("PRAGMA busy_timeout=20")
             db.set_progress_handler(lambda: int(time.monotonic() > deadline), 500)
+            lower, upper = period or (float("-inf"), float("inf"))
             rows = db.execute("""
                 SELECT id, message_json FROM messages
-                WHERE timestamp <= ?
+                WHERE timestamp <= ? AND timestamp >= ? AND timestamp < ?
                   AND json_extract(message_json,'$.channel') = ?
                   AND json_extract(message_json,'$.sender_id') = ?
                   AND json_extract(message_json,'$.role') = 'user'
                   AND json_extract(message_json,'$.room_name') IS NULL
                 ORDER BY timestamp DESC, id DESC LIMIT 128
-            """, (current.timestamp, current.channel, current.sender_id)).fetchall()
+            """, (current.timestamp, lower, upper, current.channel, current.sender_id)).fetchall()
             try:
                 extra = lookup(db, self._recall_path, current, terms, deadline)
             except sqlite3.Error:

@@ -1,6 +1,7 @@
 """Bounded mixed-language terms shared with memory projection."""
 import re
 from dataclasses import dataclass
+from datetime import datetime
 
 from ..memory_projection import _extract_search_terms
 from .sharing import same_audience
@@ -10,7 +11,27 @@ from .sharing import same_audience
 class Plan:
     direct: tuple[str, ...]
     related: tuple[str, ...]
-    year: int | None
+    period: tuple[float, float] | None
+
+
+def period(text, timestamp):
+    now = datetime.fromtimestamp(timestamp)
+    match = re.search(r"(?<!\d)(20\d\d)(?:年|\b)", text)
+    year = int(match[1]) if match else now.year
+    month = None
+    if "去年" in text:
+        year -= 1
+    elif "上个月" in text or "上月" in text:
+        year -= int(now.month == 1)
+        month = now.month - 1 or 12
+    elif not match and "今年" not in text:
+        return None
+    explicit = re.search(r"(?<!\d)(1[0-2]|0?[1-9])月", text)
+    if explicit:
+        month = int(explicit[1])
+    start = datetime(year, month or 1, 1)
+    end = datetime(year + 1, 1, 1) if month in (None, 12) else datetime(year, month + 1, 1)
+    return start.timestamp(), end.timestamp()
 
 
 def terms(text):
@@ -31,5 +52,4 @@ def plan(current, history):
                 related.extend(terms(msg.content or ""))
     if "投资" in text or "融资" in text:
         related.extend(("创业", "融资", "合伙人", "合伙"))
-    year = re.search(r"(?<!\d)(20\d\d)(?:年|\b)", text)
-    return Plan(direct, tuple(dict.fromkeys(related))[:16], int(year[1]) if year else None)
+    return Plan(direct, tuple(dict.fromkeys(related))[:16], period(text, current.timestamp))
