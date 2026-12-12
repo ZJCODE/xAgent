@@ -254,6 +254,33 @@ class JournalLLMServicePromptTests(unittest.IsolatedAsyncioTestCase):
                     result = await service.format_diary_entry(messages, "2026-05-17")
                 self.assertEqual(result, expected)
 
+    async def test_long_entry_gets_one_revision_without_truncation(self):
+        service = JournalLLMService(client=object())
+        draft = "安装了一个模型。" * 30
+        for revision, expected in (
+            ("## 2026-05-17 09:10\n我把树认成了椅子。", "我把树认成了椅子。"),
+            ("<NO_ENTRY>", ""),
+            (draft + "还有更多。", draft),
+        ):
+            with patch.object(service, "_call_text", AsyncMock(side_effect=[draft, revision])) as call:
+                result = await service.format_diary_entry([{"content": "原始对话"}], "2026-05-17")
+                self.assertEqual(result, expected)
+                self.assertEqual(call.await_count, 2)
+                self.assertNotIn("原始对话", call.await_args.kwargs["user_prompt"])
+
+    async def test_diary_and_summary_filter_credentials_on_input_and_output(self):
+        service = JournalLLMService(client=object())
+        secret = "fakeValue12345"
+        with patch.object(service, "_call_text", AsyncMock(return_value="密码是" + secret)) as call:
+            diary = await service.format_diary_entry(
+                [{"content": "api_key=" + secret}], "2026-05-17", existing_today="密码 " + secret,
+                earlier_entry="Bearer " + secret,
+            )
+            summary = await service.generate_summary('{"password": "' + secret + '"}', "weekly", "W20")
+            for args in call.await_args_list:
+                self.assertNotIn(secret, args.kwargs["user_prompt"])
+            self.assertNotIn(secret, diary + summary)
+
     async def test_blank_diary_response_is_failure_not_no_entry(self):
         service = JournalLLMService(client=object())
         for output in ("", " \n\t "):

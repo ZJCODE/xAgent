@@ -38,16 +38,12 @@ def _shared_facts(store, namespace, room, key):
     return [s.strip() for s in data if isinstance(s, str) and 0 < len(s.strip()) <= 240][:6]
 
 
-async def _remembered_facts(current, key, store, notes, storage):
+async def _remembered_facts(current, notes, storage):
     """Require live citations from this speaker in this exact room and application."""
     reader = getattr(storage, "evidence_by_ids", None)
     if not callable(reader):
         return []
     candidates = []
-    if isinstance(store, RelationshipStore):
-        card = await store.read_card(key)
-        if card:
-            candidates.extend((claim.body, claim.messages) for claim in card.claims)
     if isinstance(notes, NoteStore) and current.content:
         for note in await notes.recall(current.content, limit=4):
             candidates.extend(paragraph_citations(note.body, note.source).items())
@@ -93,7 +89,7 @@ async def room_profile(current, store, *, storage=None, recent=None, notes=None)
         if shared:
             profile["shared_in_this_room"] = shared
     try:
-        facts = await _remembered_facts(current, key, store, notes, storage)
+        facts = await _remembered_facts(current, notes, storage)
         if facts:
             profile["remembered_in_this_room"] = facts
     except (OSError, sqlite3.Error, ValueError):

@@ -97,7 +97,6 @@ class RelationshipStoreTests(unittest.IsolatedAsyncioTestCase):
             channel="weixin",
             user_id="wx_1",
             updated="2026-06-27",
-            source={"messages": [1, 2]},
         )
         await self.store.write_card(card)
 
@@ -108,7 +107,7 @@ class RelationshipStoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(loaded.channel, "weixin")
         self.assertEqual(loaded.user_id, "wx_1")
         self.assertEqual(loaded.updated, "2026-06-27")
-        self.assertEqual(loaded.source, {"messages": [1, 2]})
+        self.assertNotIn("messages:", self.store.card_path(card.key).read_text())
         self.assertIn("we trust each other", loaded.body)
         rendered = self.store.card_path("weixin:wx_1").read_text(encoding="utf-8")
         self.assertTrue(rendered.startswith("---\n"))
@@ -121,7 +120,7 @@ class RelationshipStoreTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_card_without_sources_does_not_invent_any(self):
         await self.store.write_card(RelationshipCard(key="api:alice", body="An older impression."))
-        self.assertEqual((await self.store.read_card("api:alice")).source, {})
+        self.assertNotIn("source:", self.store.card_path("api:alice").read_text())
         self.assertNotIn("source_diary_dates", self.store.card_path("api:alice").read_text())
 
     async def test_header_omits_name_when_only_platform_id_is_known(self):
@@ -165,35 +164,24 @@ class RelationshipStoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(loaded.channel, "weixin")
         self.assertEqual(loaded.user_id, "wx_legacy")
 
-    async def test_legacy_card_upgrades_lazily_and_manual_rewording_preserves_id_and_refs(self):
+    async def test_legacy_card_reads_without_writing_and_converts_to_editable_markdown(self):
         from xagent.components.memory.markdown_files import split_frontmatter
 
-        key = "api:alice"
-        path = self.store.card_path(key)
+        path = self.store.card_path("api:alice")
         path.parent.mkdir(parents=True)
-        old = ("---\nkey: api:alice\nsource:\n  claims:\n    Prefers tea.: [1, 4]\n"
-               "  messages: [1, 2, 4]\n  legacy_messages: [2]\n---\n\nPrefers tea.\n\nSpeaks softly.\n")
+        old = ("---\nkey: api:alice\nname: Alice\nupdated: '2026-01-01'\nclaims:\n"
+               "- id: tea\n  body: Prefers tea.\n  messages: [1, 4]\n"
+               "- id: voice\n  body: Speaks softly.\n  messages: []\n---\n")
         path.write_text(old)
-        first = await self.store.read_card(key)
-        again = await RelationshipStore(str(self.store.root)).read_card(key)
-        self.assertEqual(first.claims, again.claims)
+        first = await self.store.read_card("api:alice")
+        self.assertEqual(first.body, "Prefers tea.\n\nSpeaks softly.")
         self.assertEqual(path.read_text(), old)
-        tea, voice = first.claims
-        self.assertNotEqual(tea.id, voice.id)
-        self.assertEqual(tea.messages, (1, 4))
-        self.assertEqual(voice.messages, ())
         await self.store.write_card(first)
-        raw = path.read_text()
-        meta, prose = split_frontmatter(raw, "Relationship")
-        self.assertEqual(prose, "")
-        self.assertEqual(meta["claims"], [tea.to_dict(), voice.to_dict()])
-        self.assertEqual(meta["legacy_source"], {"messages": [2]})
-        self.assertEqual(raw.count(tea.body), 1)
-        path.write_text(raw.replace(tea.body, "Prefers tea!"))
-        changed = await self.store.read_card(key)
-        self.assertEqual(changed.claims[0].to_dict(), {**tea.to_dict(), "body": "Prefers tea!"})
-        self.assertEqual(changed.claims[1], voice)
-        self.assertEqual(changed.body, "Prefers tea!\n\nSpeaks softly.")
+        meta, prose = split_frontmatter(path.read_text(), "Relationship")
+        self.assertEqual(meta, {"key": "api:alice", "name": "Alice", "updated": "2026-01-01"})
+        self.assertEqual(prose, first.body)
+        path.write_text(path.read_text().replace("Prefers tea.", "Prefers tea!"))
+        self.assertEqual((await self.store.read_card("api:alice")).body, "Prefers tea!\n\nSpeaks softly.")
 
     async def test_metadata_escaping_handles_quotes(self):
         card = RelationshipCard(
@@ -255,13 +243,7 @@ class _FakeDiaryLLMService:
         changes = {}
         for key, body in self.cards.items():
             refs = [row["id"] for row in kwargs["messages"] if row.get("person") == key]
-            edit = {"body": body, "messages": refs}
-            existing = kwargs["existing_cards"].get(key)
-            if existing:
-                previous, = existing["claims"]
-                edit["id"] = previous["id"]
-                edit["messages"] = [*previous["messages"], *refs]
-            changes[key] = {"claims": [edit]}
+            changes[key] = {"body": body, "messages": refs}
         return {"relationships": changes, "notes": []}
 
 
@@ -467,7 +449,7 @@ class MemoryHandlerRelationshipTests(unittest.IsolatedAsyncioTestCase):
         card = await self.store.read_card("weixin:alice")
         self.assertIsNotNone(card)
         self.assertIn("Alice and I talk often.", card.body)
-        self.assertEqual(card.source["messages"], list(range(1, 21)))
+        self.assertNotIn("messages:", self.store.card_path(card.key).read_text())
 
     async def test_preferences_remain_attributed_and_correctable_across_restarts(self):
         first_date, next_date = date(2026, 10, 18), date(2026, 10, 19)
@@ -502,13 +484,12 @@ class MemoryHandlerRelationshipTests(unittest.IsolatedAsyncioTestCase):
             clock.today.return_value = next_date
             self.assertTrue(await handler.run_maintenance(force=True))
 
-        self.assertIn("in the daytime", llm.relationship_calls[-1]["existing_cards"]["api:Alice"]["claims"][0]["body"])
+        self.assertIn("in the daytime", llm.relationship_calls[-1]["existing_cards"]["api:Alice"])
         self.assertIn("changed to night shifts", llm.relationship_calls[-1]["messages"][0]["content"])
         alice_card = await self.store.read_card("api:Alice")
         bob_card = await self.store.read_card("api:Bob")
         self.assertIn("old daytime preference changed", alice_card.body)
-        self.assertEqual(alice_card.source["messages"], [1, 3])
-        self.assertEqual(bob_card.source["messages"], [2])
+        self.assertEqual(bob_card.body, "Bob works nights and welcomes late contact.")
         context = await handler.get_relationship_context(
             speaker_keys=["api:Alice", "api:Bob"], include_routing_id=True,
         )

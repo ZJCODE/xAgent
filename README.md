@@ -9,6 +9,12 @@ An Agent remains the same individual across conversations with one or many peopl
 
 Interact with your agents through the terminal, Web UI, voice, Weixin, or Feishu, and manage them from a unified interactive launcher.
 
+## What changed in 0.5.6
+
+Diary entries focus on one memorable moment and get a second editing pass when they exceed 180 characters. Diaries and periodic summaries filter common credential formats. This filter cannot catch every secret.
+
+Relationship cards now keep a short private portrait. The Agent checks the speaker against original messages during updates and leaves message IDs out of the portrait. Room conversations use explicitly shared facts and eligible room notebook entries.
+
 ## What changed in 0.5.5
 
 Private turns now read and refresh the working summary even when several people or rooms share the Agent. Recent messages retain their source labels while waiting for summary coverage.

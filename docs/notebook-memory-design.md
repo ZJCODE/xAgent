@@ -36,61 +36,66 @@ advances the window. The model sees numbered records with speaker, setting and t
 the relevant cards, editable notes and bounded one-hop note summaries. Existing memory
 context has a 6000-character budget. Only notes supplied in full are editable.
 
-A relationship card records how the Agent knows one person. Each proposed judgment
-must cite a current record from that person; surrounding messages can supply context.
-The notebook holds reusable conclusions, conditions and reasons. A recorded private
-reflection can support the Agent's own reasoning. The writer distinguishes a person's
-statements from observations and inferences, and retains temporary scope and audience.
-Citation validation checks record IDs and attribution; the model evaluates their meaning.
+The model sees the previous private portrait as prose. It returns a complete replacement
+only when its understanding changes. A person key must match an eligible participant.
+The runtime checks the proposed change against current records, including at least one
+from that person, then discards the references. Only a null body can delete the card.
+No change leaves the original file and date untouched. The writer is responsible for
+preserving unaffected details and boundaries.
 
-The writer sees the person's current claims and proposes edits only for the judgments
-affected by the new experience. For example, if Alice clarifies when she prefers short
-instructions, the writer copies the ID of that judgment from her card.
+For example, when Alice clarifies a preference, the model can propose this update.
 
 ```json
 {
   "relationships": {
-    "api:alice": {
-      "claims": [{
-        "id": "d27f5ef4635940da9c451252ffc8e7f1",
-        "body": "Alice prefers short instructions when operating the scanner.",
-        "messages": [42]
-      }]
-    }
+    "api:alice": {"body": "When we scan photos, Alice likes one instruction at a time.", "messages": [42]}
   },
   "notes": []
 }
 ```
-
-Omit the claim ID to add a judgment. The runtime allocates its ID. Supply an existing
-ID with a null body to remove that judgment. Each revision cites the current evidence
-and may retain relevant evidence previously attached to that ID. The runtime applies
-the edits for one card together and preserves the order and evidence of untouched
-claims. Removing its final claim removes the card.
 
 Notebook edits still identify a paragraph by its exact `previous` text. Note changes
 carry a title, optional existing note ID, keys, links and claim edits. To retire a
 whole note, return its ID, a null body and current evidence. An empty changes object
 leaves the files alone.
 
+## Reviewing a relationship card
+
+Ask whether the encounter changed how to understand or relate to this person.
+Keep chosen names, explicit preferences, boundaries and meaningful shared history.
+A single errand gives little evidence of a habit. Silence grants no permission.
+Dates, quotations and operational details usually belong in the underlying records.
+A brief card can be a sentence. For familiar people, aim for 100–300 characters.
+
+When a participant's portrait exceeds 600 characters or 10 paragraphs, the writer
+reviews it separately, even when no change was proposed. This pass sees one person's
+prose. It merges related ideas and removes passing events. Runtime validation checks
+format and length. The model decides which impressions are meaningful.
+
+An invalid review gets one correction attempt. If it still fails, validated drafts
+up to 1,000 characters can be saved and reviewed on a later encounter. Above that
+limit the original card and projection cursor stay intact for a retry. The diary
+checkpoint is independent. Existing cards are never truncated on read.
+
 ## Files
 
-Cards live under `memory/relationships/<channel>/`. Each card's YAML frontmatter
-stores an ordered list of claims. The ID, prose and original message IDs belong to
-the same record. Conversation context renders the prose in list order.
+Cards live under `memory/relationships/<channel>/`. Each is editable Markdown.
 
-```yaml
-claims:
-  - id: d27f5ef4635940da9c451252ffc8e7f1
-    body: Alice prefers short instructions when operating the scanner.
-    messages: [42]
+```markdown
+---
+key: api:alice
+name: Alice
+updated: '2026-12-12'
+---
+
+When we scan photos, Alice likes one instruction at a time.
 ```
 
-Older cards still load from Markdown paragraphs and their optional text-keyed
-`source.claims`. Reading assigns each paragraph a repeatable ID in memory. The
-next write stores those IDs in the file. Old whole-card message references and
-diary dates stay at document scope in `legacy_source`. A paragraph without
-attributable evidence carries an empty message list until a supported revision.
+The reader also understands older prose, structured claims and pending writes.
+Reading leaves existing files untouched. The next write stores just the identity,
+optional display name, update date and prose. Back up older files before conversion
+if their citation history is needed. Private portraits are excluded from rooms.
+Use `room_profiles.json` to share specific details with a room.
 
 Notes live under `memory/notes/`. Their Markdown paragraphs remain the keys in
 `source.claims`, and `source.messages` indexes the document's evidence. Older
@@ -124,7 +129,7 @@ a graph, generate a category hub, or connect orphans.
   to follow a reference. No recursive expansion or extra tool is needed.
 - Automatic recall: match declared topic/project keys to the current text and
   inject at most four title/snippet rows within 1500 characters. It does not
-  expand the graph. Relationship cards follow the current speaker and room peers.
+  expand the graph. Private turns use only the current speaker’s portrait.
 
 Subconscious turns use the same notebook index and the same unified diary.
 Neither an internal thought nor an existing note proves that a message was sent.
@@ -155,5 +160,5 @@ raw journal outputs for human review.
 - **Memory/journal perspective:** the diary preserves first-person experiences and evidence.
 - **Unified memory:** one diary and one topic notebook, not per-user memory silos.
 - **Agent-governed sharing:** retrieval is not consent; disclosure remains contextual.
-- **Evidence:** each new relationship and notebook judgment cites original experience records.
+- **Evidence:** portrait updates validate the speaker at write time. Notebook judgments retain their original record IDs.
 - **Attribution and continuity:** stable note ids, explicit subjects, scoped preferences and corrections.

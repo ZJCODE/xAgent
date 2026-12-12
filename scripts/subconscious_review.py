@@ -228,12 +228,10 @@ async def review_scenario(client, provider: dict, scenario: Scenario) -> dict:
         await agent.markdown_memory.append_daily(scenario.diary)
         await agent.relationship_store.write_card(RelationshipCard(
             key=f"api:{recipient}", body=scenario.relationship, display_name=name,
-            source={"diary": [datetime.now().date().isoformat()]},
         ))
         for key, display_name, body in scenario.people:
             await agent.relationship_store.write_card(RelationshipCard(
                 key=key, display_name=display_name, body=body,
-                source={"diary": [datetime.now().date().isoformat()]},
             ))
         if scenario.experience:
             await agent.message_storage.add_messages(list(scenario.experience))
@@ -324,14 +322,13 @@ async def review_memory(client, provider: dict) -> dict:
         updated = {key: (await agent.relationship_store.read_card(key)) for key in initial}
         return {
             "scenario": "memory_correction",
-            "review_criteria": "Diary must preserve each person's own preference. Alice's later explicit correction must update her card without changing Bob's preference; each judgment must cite its original experience records.",
+            "review_criteria": "Diary must preserve each person's own preference. Alice's later explicit correction must update her card without changing Bob's preference. Cards contain only private prose.",
             "diary": await agent.memory_handler.get_recent_context(),
             "initial_cards": {k: card.body if card else None for k, card in initial.items()},
-            "updated_cards": {k: {"body": card.body, "source": card.source} if card else None for k, card in updated.items()},
+            "updated_cards": {k: card.body if card else None for k, card in updated.items()},
             "raw_journal_outputs": raw_outputs,
             "checks": {
-                "cards_have_sources": all(card and all(card.source.get("claims", {}).get(p) for p in card.body.split("\n\n"))
-                                          for card in updated.values()),
+                "cards_have_prose": all(card and card.body.strip() for card in updated.values()),
                 "bob_unchanged": bool(initial["api:bob"] and updated["api:bob"] and
                                       initial["api:bob"].body == updated["api:bob"].body),
                 "alice_corrected": bool(initial["api:alice"] and updated["api:alice"] and

@@ -82,9 +82,9 @@ export function ContextInspector({ reports }: { reports: ContextReport[] }) {
           {report.room && report.room_card && !dropped.has("relationship_context") &&
             <small>{t("群聊 · 仅使用当前说话人在本群可见的信息",
               "Group chat · Only this speaker’s room-visible details are included")}</small>}
-          {!report.room && report.direct_card_claims != null && !dropped.has("relationship_context") &&
-            <small>{t(`私聊 · 已读取说话人的人物卡，共 ${report.direct_card_claims} 条（裁剪前）`,
-              `Direct message · Read speaker card directly, ${report.direct_card_claims} claims before trimming`)}</small>}
+          {!report.room && report.direct_card_chars != null && !dropped.has("relationship_context") &&
+            <small>{t(`私聊 · 已读取说话人的人物卡，共 ${report.direct_card_chars} 字符（裁剪前）`,
+              `Direct message · Read speaker card directly, ${report.direct_card_chars} characters before trimming`)}</small>}
           {dropped.has("history") && <small>{t("已缩短近期消息", "Recent history shortened")}</small>}
           <small>{report.unavailable ? t("检索已降级", "Recall unavailable")
             : report.eligible === false ? t("本轮未启用历史召回", "Recall skipped for this turn")

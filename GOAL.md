@@ -64,7 +64,7 @@ When adding new requirements, always check the following:
 - Does it work in both 1:1 and group/multi-user scenarios?
 - Does it preserve first-person memory/journal integrity?
 - Does it keep one unified memory stream instead of per-user memory isolation?
-- Can each new relationship or notebook judgment be traced to original experiences while the diary remains a coherent first-person narrative?
+- Are portrait updates grounded in the right person’s words, notebook conclusions traceable and diary entries coherent first-person recollections?
 - Does it preserve agent-controlled sharing decisions?
 - Does it keep event attribution clear (who said what, where, and in which context)?
 - Does it support long-term continuity rather than single-session behavior only?
@@ -76,7 +76,7 @@ If a proposal conflicts with these checks, revise it before implementation.
 The Agent remembers from one shared stream of experience.
 
 - Keep one continuous first-person diary across conversations and observations.
-- Use attributed original records to update relationship cards by person and notebook entries by topic. Each judgment keeps its supporting record IDs, even when the concurrent diary window has no entry.
+- Use attributed original records to update relationship cards by person and notebook entries by topic. Validate the speaker before updating private prose. Keep supporting record IDs on notebook judgments, even when the concurrent diary window has no entry.
 - The agent decides what can be disclosed from memory in each interaction context.
 
 At minimum, stored records should be able to answer:

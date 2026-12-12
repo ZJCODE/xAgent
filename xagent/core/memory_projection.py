@@ -1,4 +1,4 @@
-"""Single-track incremental memory projections from committed experience records.
+"""Update private portraits and notebook claims from committed experience records.
 
 Operational state in ``.memory_projection.json`` holds only ``cursor`` (int) and
 ``pending`` (crash-safe staged writes). The caller holds the maintenance lock.
@@ -10,18 +10,17 @@ import asyncio
 import json
 import logging
 import re
-from collections import Counter
 from datetime import datetime, timedelta
 from pathlib import Path
-from uuid import uuid4
 
-from xagent.components.memory import Note, NoteStore, RelationshipCard, RelationshipClaim, RelationshipStore
+from xagent.components.memory import Note, NoteStore, RelationshipCard, RelationshipStore
 from xagent.components.memory.markdown_files import claim_paragraphs, paragraph_citations, read_source
 from xagent.components.memory.note_memory import MAX_BODY_CHARS, MIN_KEY_CHARS
 from xagent.utils.file_lock import finish_write
 from xagent.core.experience import is_memory_worthy, participant
 from xagent.core.config import AgentConfig
 from xagent.core.inbox import is_scheduled_work
+from xagent.core.relationship_review import is_portrait, needs_review, review_relationship
 from xagent.core.journal_commits import atomic_write_bytes, read_bytes
 
 logger = logging.getLogger(__name__)
@@ -106,7 +105,7 @@ def _validate_refs(refs: object, current_ids: set[int], prior_ids=(), person_ids
     if cited - current_ids - set(prior_ids) or cited.isdisjoint(current_ids):
         raise ValueError("Cite current records and only relevant prior evidence of this same judgment.")
     if person_ids is not None and cited.isdisjoint(person_ids):
-        raise ValueError("Each relationship judgment must cite a current record from that person.")
+        raise ValueError("Each portrait update must cite a current record from that person.")
     return sorted(cited)
 
 
@@ -160,54 +159,6 @@ def _apply_note_claim_edits(
         legacy_key = "legacy_messages" if "claims" in source else "messages"
         provenance.update(legacy_messages=source.get(legacy_key, []), diary=source.get("diary", []))
     return body, read_source(provenance, body)
-
-
-def _edit_relationship_claims(
-    existing: RelationshipCard | None, edits: object, current_ids: set[int], person_ids: set[int],
-) -> list[RelationshipClaim]:
-    """Apply one atomic batch against the original ordered claims."""
-    if not isinstance(edits, list) or not edits:
-        raise ValueError("Supply a non-empty claims array.")
-    original = {claim.id: claim for claim in existing.claims} if existing else {}
-    result = original.copy()
-    original_counts = Counter(claim.body for claim in original.values())
-    edited = set()
-    for edit in edits:
-        if not isinstance(edit, dict) or not {"body", "messages"} <= edit.keys() <= {"body", "messages", "id"}:
-            raise ValueError("Relationship claim edits require body, messages and optionally an existing id.")
-        claim_id = edit.get("id")
-        prior = None
-        if "id" in edit:
-            if not isinstance(claim_id, str) or claim_id not in original:
-                raise ValueError("Use a claim id supplied for this person.")
-            if claim_id in edited:
-                raise ValueError("Update each claim id only once per batch.")
-            prior = original[claim_id]
-            edited.add(claim_id)
-        refs = _validate_refs(edit["messages"], current_ids, prior.messages if prior else (), person_ids)
-        body = edit["body"]
-        if body is None:
-            if prior is None:
-                raise ValueError("Removing a relationship claim requires its id.")
-            del result[claim_id]
-            continue
-        if not isinstance(body, str) or not body.strip() or len(body.strip().splitlines()) != 1:
-            raise ValueError("Each judgment must be one non-empty line.")
-        body = body.strip()
-        if prior is None and body in original_counts:
-            continue
-        if prior and prior.body == body and prior.messages:
-            continue  # Reconfirming a sourced fact should not replace its evidence.
-        claim_id = prior.id if prior else uuid4().hex
-        result[claim_id] = RelationshipClaim(claim_id, body, tuple(refs))
-    claims = list(result.values())
-    bodies = [claim.body for claim in claims]
-    # Legacy prose can contain repeated paragraphs; reject only newly introduced duplicates.
-    if any(n > max(1, original_counts[text]) for text, n in Counter(bodies).items()):
-        raise ValueError("Duplicate relationship judgment text.")
-    if len("\n\n".join(bodies)) > MAX_BODY_CHARS:
-        raise ValueError(f"Body exceeds {MAX_BODY_CHARS} chars; condense the changed judgment.")
-    return claims
 
 
 class MemoryProjector:
@@ -269,17 +220,13 @@ class MemoryProjector:
             cursor = 0
         await self._save({"cursor": cursor, "pending": None})
 
-    async def _context(self, text: str, people: list[dict]):
-        cards: dict[str, dict] = {}
+    async def _context(self, text: str, people: list[dict], existing_cards: dict):
+        cards: dict[str, str] = {}
         kept_people: list[dict] = []
         used = 0
-        existing_cards = {
-            card.key: card
-            for card in await self.relationships.read_cards([person["key"] for person in people])
-        }
         for person in people:
             card = existing_cards.get(person["key"])
-            record = {"claims": [c.to_dict() for c in card.claims]} if card else None
+            record = card.body if card else None
             size = len(json.dumps(record, ensure_ascii=False)) if record else 0
             if used + size > _CONTEXT_CHARS:
                 continue
@@ -406,7 +353,8 @@ class MemoryProjector:
         pending = {"cursor": end, "relationships": [], "notes": []}
         issues: list[str] = []
         for attempt in range(2):
-            persons, cards, notes, related, allowed = await self._context(text, list(people.values()))
+            existing = {c.key: c for c in await self.relationships.read_cards(list(people))}
+            persons, cards, notes, related, allowed = await self._context(text, list(people.values()), existing)
             editable = {n["id"] for n in notes}
             inputs = dict(
                 messages=records,
@@ -428,10 +376,31 @@ class MemoryProjector:
                 logger.warning("Dropped invalid projection items after retry: %s", summary)
                 status["projection_error"] = summary
 
+        await self._review_relationships(pending, existing, day)
         state["pending"] = pending
         await self._save(state)
         await finish_write(self._apply_pending(state))
         return end < processed
+
+    async def _review_relationships(self, pending: dict, existing: dict, day: str) -> None:
+        """Review final drafts once, including large cards omitted from the shared prompt."""
+        writes = pending["relationships"]
+        changed = {record["key"] for record in writes}
+        for key, card in existing.items():
+            if key not in changed and needs_review(card.body):
+                writes.append({"key": key, "body": card.body, "display_name": card.display_name, "updated": day})
+        for record in list(writes):
+            if not record["body"] or not needs_review(record["body"]):
+                continue
+            key = record["key"]
+            body = await review_relationship(self.llm, record["body"])
+            previous = existing.get(key)
+            if await self.relationships.read_card(key) != previous:
+                raise ValueError("Relationship changed during compaction. Retry with the current card.")
+            if previous and previous.body == body:
+                writes.remove(record)
+            else:
+                record["body"] = body
 
     async def _prepare(
         self,
@@ -460,38 +429,33 @@ class MemoryProjector:
             if key not in people_by_key:
                 issues.append(f"Unknown relationship key `{key}` (allowed: {sorted(people_by_key)}).")
                 continue
-            if not isinstance(change, dict) or set(change) != {"claims"}:
-                issues.append(f"Relationship {key} requires a claims array.")
+            if not isinstance(change, dict) or set(change) != {"body", "messages"}:
+                issues.append(f"Relationship {key} requires a complete body and current messages.")
                 continue
             existing_card = await self.relationships.read_card(key)
-            current_claims = [c.to_dict() for c in existing_card.claims] if existing_card else []
-            if current_claims != supplied_cards.get(key, {}).get("claims", []):
-                issues.append(f"Relationship {key} changed during review. Reconsider the current claims.")
+            if (existing_card.body if existing_card else None) != supplied_cards.get(key):
+                issues.append(f"Relationship {key} changed during review. Reconsider the current portrait.")
                 continue
             try:
-                claims = _edit_relationship_claims(
-                    existing_card, change["claims"], all_record_ids,
-                    person_ids={r["id"] for r in records if r.get("person") == key},
-                )
+                # Check attribution before discarding these transient input references.
+                _validate_refs(change["messages"], all_record_ids,
+                               person_ids={r["id"] for r in records if r.get("person") == key})
             except ValueError as exc:
                 issues.append(f"Relationship {key}: {exc}")
                 continue
-            if not claims:
-                writes["relationships"].append({"key": key, "body": None})
+            body = change["body"]
+            if body is None:
+                if existing_card:
+                    writes["relationships"].append({"key": key, "body": None})
                 continue
-            if existing_card and existing_card.claims == tuple(claims):
+            if not is_portrait(body):
+                issues.append(f"Relationship {key} requires plain nonempty prose without metadata.")
                 continue
-            person = people_by_key[key]
-            display_name = person.get("display_name") or (existing_card.display_name if existing_card else "")
-            writes["relationships"].append({
-                "key": key,
-                "claims": [claim.to_dict() for claim in claims],
-                "display_name": display_name,
-                "channel": person["channel"],
-                "user_id": person["user_id"],
-                "updated": journal_date,
-                "legacy_source": existing_card.legacy_source if existing_card else {},
-            })
+            body = body.strip()
+            if existing_card and body == existing_card.body:
+                continue
+            name = people_by_key[key].get("display_name") or (existing_card.display_name if existing_card else "")
+            writes["relationships"].append({"key": key, "body": body, "display_name": name, "updated": journal_date})
 
         all_notes = {note.id: note for note in await self.notes.list_notes()}
         reserved = set(all_notes)
@@ -604,7 +568,7 @@ class MemoryProjector:
             if "claims" not in record and record["body"] is None:
                 await self.relationships.delete_card(record["key"])
             else:
-                await self.relationships.write_card(RelationshipCard(**record))
+                await self.relationships.write_card(RelationshipCard.from_record(record))
         for record in pending["notes"]:
             if record["body"] is None:
                 await self.notes.delete(record["id"])

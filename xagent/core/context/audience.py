@@ -46,7 +46,7 @@ class MemoryScope:
         for card in cards:
             if self.speaker and card.key == self.speaker:
                 if self.report is not None:
-                    self.report["direct_card_claims"] = len(card.claims)
+                    self.report["direct_card_chars"] = len(card.body)
                 return [card]
         return []
 

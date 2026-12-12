@@ -169,6 +169,10 @@ class AgentConfig:
     # ------------------------------------------------------------------
     # Relationship memory (per-person judgments grounded in original experiences)
     # ------------------------------------------------------------------
+    # Review the whole portrait before a long card can crowd out newer impressions.
+    RELATIONSHIP_REVIEW_CHARS = 600
+    RELATIONSHIP_REVIEW_PARAGRAPHS = 10
+    RELATIONSHIP_MAX_CHARS = 1000
     # Max relationship cards injected into a single turn (speaker + others).
     RELATIONSHIP_MAX_CARDS_PER_TURN = 4
     # Max cards summarised for the subconscious thinking layer.

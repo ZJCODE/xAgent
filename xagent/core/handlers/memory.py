@@ -32,7 +32,7 @@ class MemoryHandler:
     RECENT_DAYS = AgentConfig.DIARY_CONTEXT_DAYS
     RECENT_MAX_CHARS = AgentConfig.MEMORY_RECENT_MAX_CHARS
     DEFAULT_JOURNAL_SOURCE_CHARS = 24000  # Soft per-batch source budget; records remain intact.
-    EXISTING_TODAY_MAX_CHARS = 4000  # Newest-first trim of today's page for the diary writer.
+    EXISTING_TODAY_MAX_CHARS = 1200  # Recent context for detecting repeats.
     DIARY_OMITTED_NOTICE = "earlier diary omitted within recent window"
     _DIARY_HR_RE = re.compile(r"(?m)^---\s*$")
     _DIARY_ENTRY_HEADING_RE = re.compile(r"(?m)^## \d{4}-\d{2}-\d{2} \d{2}:\d{2}\s*$")
@@ -437,7 +437,7 @@ class MemoryHandler:
             if body is None:
                 self._last_maintenance["status"] = "failed"
                 return False
-            if body and body != previous:
+            if body and " ".join(body.split()) != " ".join(previous.split()):
                 previous = body
                 staged_bodies.append(body)
                 staged_content = self.memory.daily_entry_block("\n\n".join(staged_bodies), today)
@@ -514,10 +514,8 @@ class MemoryHandler:
                 header = f"## {name} [user_id: {card.user_id}] [person: {card.key}]"
             else:
                 header = f"## {name}"
-            facts = [claim.body.strip() for claim in card.claims if claim.body.strip()]
-            if facts:
-                facts[0] = f"{header}\n{facts[0]}"
-                blocks.extend(facts)
+            if card.body.strip():
+                blocks.append(f"{header}\n{card.body.strip()}")
         return Entries(blocks, "\n\n")
 
     # ------------------------------------------------------------------
@@ -603,12 +601,17 @@ class MemoryHandler:
         for days_back in range(1, 8):
             path = self.memory.daily_path(target_date - timedelta(days=days_back))
             for entry in reversed(self._split_diary_entries(await self.memory.read_file(path))):
-                excerpt = entry[:1200]
+                excerpt = self._diary_excerpt(entry)
                 folded = excerpt.casefold()
                 score = sum(len(term) for term in terms if term in folded)
                 if score > best_score:
                     best, best_score = excerpt, score
         return best
+
+    @staticmethod
+    def _diary_excerpt(entry: str) -> str:
+        """Keep the setup and outcome of verbose legacy entries for continuity."""
+        return entry if len(entry) <= 320 else entry[:150] + "\n…\n" + entry[-150:]
 
     def _existing_diary_context(self, text: str) -> str:
         """Trim original and staged slices with the same prompt budget."""
@@ -617,7 +620,8 @@ class MemoryHandler:
         entries = self._split_diary_entries(text)
         if not entries:
             return ""
-        trimmed = self._trim_recent_diary_entries(entries, self.EXISTING_TODAY_MAX_CHARS)
+        excerpts = [self._diary_excerpt(entry) for entry in entries]
+        trimmed = self._trim_recent_diary_entries(excerpts, self.EXISTING_TODAY_MAX_CHARS)
         # Drop the prompt-budget notice; the writer should see diary prose only.
         if trimmed.startswith(self.DIARY_OMITTED_NOTICE):
             trimmed = trimmed[len(self.DIARY_OMITTED_NOTICE):].lstrip("\n")

@@ -687,7 +687,7 @@ export interface SkillApiErrorDetail {
 }
 
 export interface ContextReport {
-  direct_card_claims?: number;
+  direct_card_chars?: number;
   room_card?: boolean;
   bounded?: string[];
   room?: boolean;

@@ -355,6 +355,7 @@ class RecallTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await store.read(note.id), note)
 
     async def test_room_recalls_only_live_same_speaker_facts(self):
+        from unittest.mock import patch
         from xagent.components.memory import NoteStore, Note, RelationshipCard, RelationshipStore
         from xagent.core.context.room import room_profile
 
@@ -371,13 +372,12 @@ class RecallTests(unittest.IsolatedAsyncioTestCase):
         current = await self.say("SQLite", **room)
         claims = {"known fact": [1], "mixed": [1, 2], "elsewhere": [3], "wrong app": [4],
                   "other speaker": [5], "never": [6], "missing": [999]}
-        await store.write_card(RelationshipCard(key="feishu:app:a", body="\n\n".join(claims),
-                                                source={"claims": claims}))
+        await store.write_card(RelationshipCard(key="feishu:app:a", body="Private impression"))
         await notes.create(Note(id="", title="private title", keys=("SQLite",),
-                                body="SQLite fact\n\nprivate note",
-                                source={"claims": {"SQLite fact": [1], "private note": [2]}}))
-        profile = await room_profile(current, store, storage=self.storage, notes=notes, recent=[])
-        self.assertEqual(profile, {"remembered_in_this_room": ["known fact", "SQLite fact"]})
+                                body="\n\n".join(claims), source={"claims": claims}))
+        with patch.object(store, "read_card", side_effect=AssertionError("opened private portrait")):
+            profile = await room_profile(current, store, storage=self.storage, notes=notes, recent=[])
+        self.assertEqual(profile, {"remembered_in_this_room": ["known fact"]})
         await self.storage.clear_messages()
         self.assertFalse(await room_profile(current, store, storage=self.storage, notes=notes, recent=[]))
 
@@ -503,12 +503,10 @@ class RecallTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_weixin_direct_card_is_scoped_to_exact_sender(self):
         from unittest.mock import AsyncMock
-        from xagent.components.memory import RelationshipCard, RelationshipClaim
+        from xagent.components.memory import RelationshipCard
         from xagent.core.context.audience import MemoryScope, active_scope, memory_scope
         current = await self.say("我是谁", channel="weixin")
-        card = RelationshipCard(key="weixin:a", claims=[
-            *(RelationshipClaim(str(i), f"旧事实 {i}", ()) for i in range(11)),
-            RelationshipClaim("last", "来源不可用", (999,))])
+        card = RelationshipCard(key="weixin:a", body="A private impression.")
         other = RelationshipCard(key="weixin:b", body="other speaker")
         storage = AsyncMock()
         report = {}
@@ -516,7 +514,7 @@ class RecallTests(unittest.IsolatedAsyncioTestCase):
             scope = active_scope.get()
             self.assertEqual(await scope.cards([other, card]), [card])
             self.assertEqual(await scope.cards([other]), [])
-        self.assertEqual(report, {"direct_card_claims": 12})
+        self.assertEqual(report, {"direct_card_chars": len(card.body)})
         storage.evidence_by_ids.assert_not_called()
         for change in [{"room_name": "room"}, {"metadata": {"memory_policy": "never"}},
                        {"metadata": {"room_scoped": True}}]:

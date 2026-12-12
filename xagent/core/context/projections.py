@@ -3,8 +3,8 @@ import asyncio
 from datetime import datetime
 from html import escape
 
-from ...components.memory import MarkdownMemory, NoteStore, RelationshipStore
-from ..experience import relationship_key, storage_cursor
+from ...components.memory import MarkdownMemory, NoteStore
+from ..experience import storage_cursor
 
 
 async def related_judgments(handler, current, rows, query, existing):
@@ -12,7 +12,6 @@ async def related_judgments(handler, current, rows, query, existing):
     ids = {storage_cursor(row.metadata) for row in rows}
     terms = query.direct
     notes = getattr(handler, "note_store", None)
-    cards = getattr(handler, "relationship_store", None)
     diary = getattr(handler, "memory", None)
     results = []
     seen = set()
@@ -26,12 +25,6 @@ async def related_judgments(handler, current, rows, query, existing):
         citations = ", ".join(f"messages:{source}" for source in refs)
         results.append(f"{kind} ({citations}): {escape(body)}")
 
-    key = relationship_key(current, current.sender_id)
-    if key and isinstance(cards, RelationshipStore):
-        card = await cards.read_card(key)
-        if card:
-            for claim in card.claims:
-                add("Relationship", claim.body, claim.messages)
     if isinstance(notes, NoteStore) and terms:
         for note in await notes.search(terms, limit=5):
             for body, refs in note.source.get("claims", {}).items():

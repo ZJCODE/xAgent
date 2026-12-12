@@ -265,7 +265,7 @@ class WorkspaceApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(traversal_resp.status_code, 403)
             self.assertEqual(missing_resp.status_code, 404)
 
-    async def test_relationship_file_returns_prose_for_display_and_raw_claims_for_inspection(self):
+    async def test_relationship_file_returns_markdown_and_display_prose(self):
         from xagent.components.memory import RelationshipCard, RelationshipStore
 
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -273,10 +273,8 @@ class WorkspaceApiTests(unittest.IsolatedAsyncioTestCase):
             server = self._server(root)
             memory_root = root / "memory"
             store = RelationshipStore(str(memory_root / "relationships"))
-            path = await store.write_card(RelationshipCard(key="api:alice", claims=[
-                {"id": "name", "body": "Call her Alice.", "messages": [1]},
-                {"id": "tea", "body": "Prefers tea.", "messages": [2]},
-            ]))
+            path = await store.write_card(RelationshipCard(
+                key="api:alice", body="Call her Alice.\n\nPrefers tea."))
             async with await self._client(server) as client:
                 response = await client.get("/api/memory/read", params={"path": str(path.relative_to(memory_root))})
             self.assertEqual(response.status_code, 200)
