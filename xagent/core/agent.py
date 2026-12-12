@@ -452,6 +452,8 @@ class Agent:
         channel_instructions: str = "",
     ):
         builder = ContextBuilder(
+            output_tokens=getattr(self, "model_max_tokens", 0) or 0,
+            finish_spec=_FINISH_SPEC,
             notebook_context_for_turn=self._notebook_context_for_turn,
             relationship_context_for_turn=self._relationship_context_for_turn,
             skills_catalog_context=self._skills_catalog_context,

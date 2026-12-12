@@ -1,5 +1,7 @@
 """Build a single initial prompt, without owning Agent or writing memory."""
 import asyncio
+import os
+from .budget import Budget, ContextOverflow, fit
 from dataclasses import dataclass
 from typing import Callable, Any
 from pathlib import Path
@@ -24,6 +26,8 @@ class ContextBuilder:
     supports_vision: bool
     tool_manager: Any
     workspace_dir: Path | None
+    output_tokens: int
+    finish_spec: dict
 
     async def build(self, request: ContextRequest):
         start = perf_counter()
@@ -84,21 +88,41 @@ class ContextBuilder:
             supports_vision=self.supports_vision,
             workspace_context=workspace_context,
         )
-        iteration_messages = msg_handler.build_turn_context_messages(
-            recent_messages,
-            current_user_id=user_id,
-            memory_context=memory_context,
-            relationship_context=relationship_context,
-            notebook_context=notebook_context,
-            max_messages=self.recent_messages,
-            include_images=self.supports_vision,
-            workspace_dir=self.workspace_dir,
-            current_message=user_msg,
-            channel_instructions=channel_instructions,
-            working_summary=working_context.summary,
-            covers_through_cursor=working_context.covers_through_cursor,
-            prompt_registry=getattr(msg_handler, "prompt_registry", None),
-        )
+
+        def render(history, **parts):
+            recalled = parts.pop("recalled", "")
+            if recalled:
+                parts["memory_context"] = (parts["memory_context"] + "\n" + recalled).strip()
+            if working_context.summary and not parts["working_summary"]:
+                coverage = 0
+            else:
+                coverage = working_context.covers_through_cursor
+            return msg_handler.build_turn_context_messages(
+                history, **parts,
+                current_user_id=user_id,
+                max_messages=self.recent_messages,
+                include_images=self.supports_vision,
+                workspace_dir=self.workspace_dir,
+                current_message=user_msg,
+                channel_instructions=channel_instructions,
+                covers_through_cursor=coverage,
+                prompt_registry=getattr(msg_handler, "prompt_registry", None),
+            )
+
+        layers = dict(memory_context=memory_context, relationship_context=relationship_context,
+                      notebook_context=notebook_context, working_summary=working_context.summary)
+        mode = os.getenv("XAGENT_CONTEXT_MODE", "legacy")
+        metrics = {}
+        if mode in ("dynamic", "shadow"):
+            available = Budget.configured().available(
+                [instructions, tool_specs, self.finish_spec], self.output_tokens)
+            try:
+                proposed, metrics = fit(render, recent_messages, layers, user_msg, available)
+            except ContextOverflow:
+                if mode == "dynamic":
+                    raise
+                metrics = {"overflow": True}
+        iteration_messages = proposed if mode == "dynamic" else render(recent_messages, **layers)
         input_messages = msg_handler.sanitize_input_messages(list(iteration_messages))
-        record(start, history=len(recent_messages), inputs=len(input_messages))
+        record(start, mode=mode, history=len(recent_messages), inputs=len(input_messages), **metrics)
         return tool_specs, instructions, iteration_messages, input_messages
