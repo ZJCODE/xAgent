@@ -484,7 +484,7 @@ class MemoryHandlerNotebookTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(context.count("- ("), AgentConfig.NOTEBOOK_RECALL_MAX)
 
-    async def test_notebook_context_stays_within_the_prompt_budget(self):
+    async def test_notebook_context_shares_the_prompt_budget(self):
         notes = [
             NoteStore.normalize(
                 Note(
@@ -497,8 +497,14 @@ class MemoryHandlerNotebookTests(unittest.IsolatedAsyncioTestCase):
             for index in range(20)
         ]
         rendered = MemoryHandler._render_notebook_index(notes)
-        self.assertLessEqual(len(rendered), AgentConfig.NOTEBOOK_CONTEXT_MAX_CHARS)
-        self.assertIn("notes omitted from index due to budget", rendered)
+        from xagent.core.context.budget import fit
+        self.assertEqual(rendered.count("- ("), len(notes))
+        out, metrics = fit(lambda history, **parts: history + list(parts.values()),
+                           ["now"], {"notebook_context": rendered}, "now", 400)
+        self.assertLessEqual(metrics["estimated_tokens"], 400)
+        self.assertEqual(metrics["bounded"], ["notebook_context"])
+        self.assertEqual(out[-1], "\n".join(MemoryHandler._format_notebook_row(n)
+                                             for n in notes[:out[-1].count("- (")]))
 
     async def test_notebook_rows_truncate_long_bodies(self):
         note = _note(self.notes, "Long", "b" * 900, keys=("long",))

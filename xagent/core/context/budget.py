@@ -15,23 +15,33 @@ def estimate(value):
     return (len(text.encode("utf-8")) + 1) // 2
 
 
-LAYER_LIMITS = dict(memory_context=2000, relationship_context=1000,
+SOFT_TARGETS = dict(memory_context=2000, relationship_context=1000,
                     working_summary=1500, notebook_context=800, recalled=800)
 
 
-def bound_layer(name, text):
-    """Prefer whole lines, retaining the newest end of a chronological diary."""
-    limit = LAYER_LIMITS[name]
-    if estimate(text) <= limit:
-        return text
-    raw = text.encode("utf-8")
-    size = limit * 2 - 4
-    if name == "memory_context":
-        part = raw[-size:].decode("utf-8", "ignore")
-        return "…\n" + (part.partition("\n")[2].strip() or part)
-    part = raw[:size].decode("utf-8", "ignore")
-    complete = part.rpartition("\n")[0].strip()
-    return (complete if len(complete) >= len(part) // 2 else part) + "\n…"
+class Entries(str):
+    """Rendered text with trusted boundaries supplied by the producer, never inferred from user text."""
+
+    def __new__(cls, parts, separator="\n", *, newest_last=False):
+        parts = tuple(parts)
+        value = super().__new__(cls, separator.join(parts))
+        value.parts = parts
+        value.separator = separator
+        value.newest_last = newest_last
+        return value
+
+    def shrink(self, target, minimum):
+        # One pass over entries, even for very long diaries.
+        size = len(self.encode())
+        count = len(self.parts)
+        while count > minimum and size > target * 2:
+            part = self.parts[-count if self.newest_last else count - 1]
+            size -= len(part.encode()) + len(self.separator.encode())
+            count -= 1
+        if not count:
+            return ""
+        parts = self.parts[-count:] if self.newest_last else self.parts[:count]
+        return Entries(parts, self.separator, newest_last=self.newest_last)
 
 
 def setting(key, default):
@@ -62,31 +72,64 @@ class ContextOverflow(ValueError):
 
 
 def fit(render, history, layers, current, available):
-    """Drop optional matches, then older history, then resident layers as a last resort."""
-    bounded = [k for k, v in layers.items() if estimate(v) > LAYER_LIMITS[k]]
-    layers = {k: bound_layer(k, v) for k, v in layers.items()}
+    """Render first. Only reclaim space if the combined prompt is too large."""
+    layers = dict(layers)
     history = list(history)
     dropped = []
+    bounded = set()
+    priority = ("recalled", "notebook_context", "working_summary", "memory_context", "relationship_context")
     while True:
         messages = render(history, **layers)
         cost = estimate(messages)
         if cost <= available:
-            return messages, dict(estimated_tokens=cost, available=available, dropped=dropped, bounded=bounded,
-                                  layers={k: estimate(v) for k, v in layers.items()})
-        # Spend the remaining budget on persistent context before optional matches.
-        order = ["recalled", "notebook_context"]
-        if len(history) <= 1:
-            order.extend(["working_summary", "memory_context", "relationship_context"])
+            return messages, dict(estimated_tokens=cost, available=available, dropped=dropped,
+                                  bounded=sorted(bounded), layers={k: estimate(v) for k, v in layers.items()})
+
+        # A single impossible entry must not evict all other context.
+        impossible = next((key for key in priority
+                           if (value := layers.get(key)) and estimate(value) > available
+                           and (not isinstance(value, Entries) or len(value.parts) == 1)), None)
+        if impossible:
+            layers[impossible] = ""
+            bounded.discard(impossible)
+            dropped.append(impossible)
+            continue
+
+        # Reclaim borrowed space before sacrificing layers within their targets.
+        order = ("recalled", "notebook_context", "memory_context", "relationship_context")
+        excess = cost - available
         for name in order:
-            if layers.get(name):
-                layers[name] = ""
-                dropped.append(name)
+            text = layers.get(name)
+            if not isinstance(text, Entries) or estimate(text) <= SOFT_TARGETS[name]:
+                continue
+            target = max(SOFT_TARGETS[name], estimate(text) - excess)
+            if len(text.parts) < 2:
+                continue
+            smaller = text.shrink(target, minimum=1)
+            if smaller != text:
+                layers[name] = smaller
+                bounded.add(name)
                 break
         else:
-            if history == [current]:
-                raise ContextOverflow("Current turn exceeds estimated context budget")
-            history = history[max(1, len(history) // 4):]
-            if current not in history:
-                history.append(current)
-            if "history" not in dropped:
-                dropped.append("history")
+            # Discard lower-ranked matches, then older turns. Keep the summary atomic.
+            choices = priority if len(history) <= 1 else priority[:2]
+            for name in choices:
+                text = layers.get(name)
+                if not text:
+                    continue
+                smaller = text.shrink(estimate(text) - excess, 0) if isinstance(text, Entries) else ""
+                layers[name] = smaller
+                if smaller:
+                    bounded.add(name)
+                else:
+                    bounded.discard(name)
+                    dropped.append(name)
+                break
+            else:
+                if history == [current]:
+                    raise ContextOverflow("Current turn exceeds estimated context budget")
+                history = history[max(1, len(history) // 4):]
+                if current not in history:
+                    history.append(current)
+                if "history" not in dropped:
+                    dropped.append("history")

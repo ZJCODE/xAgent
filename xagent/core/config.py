@@ -181,7 +181,6 @@ class AgentConfig:
     # The notebook injects an index, not note contents: key-recalled notes
     # carry a title and one snippet line so the model can decide whether to
     # open them with read_note.
-    NOTEBOOK_CONTEXT_MAX_CHARS = 1500
     NOTEBOOK_RECALL_MAX = 3
     NOTEBOOK_SNIPPET_MAX_CHARS = 140
 

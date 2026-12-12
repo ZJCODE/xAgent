@@ -18,7 +18,7 @@ The estimator uses UTF-8 bytes and a fixed image allowance. It cannot guarantee 
 
 Eligible private turns load today’s and yesterday’s diary by default, the current speaker’s verified relationship card and any available working summary independently of query terms. The local diary window still respects the configured number of days. Changes to daily files and the last card invalidate their cached text. Citation checks run on every turn.
 
-| Layer | Estimated token limit |
+| Layer | Estimated token target |
 | --- | ---: |
 | Recent diary, newest end first when shortened | 2000 |
 | Speaker relationship | 1000 |
@@ -26,7 +26,7 @@ Eligible private turns load today’s and yesterday’s diary by default, the cu
 | Matching notes | 800 |
 | Historical evidence | 800 |
 
-When space runs out the builder removes recall and matching notes first, then shortens older history. Only then can it remove the summary, diary or card. The current request must fit. Recall excludes the raw transcript selected by the renderer before budget pruning. The default 12-message target may be exceeded until compaction catches up.
+The 16,000-token default is shared. The builder first estimates the rendered prompt with all selected entries intact. If it fits, individual targets do not truncate anything. Otherwise the builder reclaims borrowed space from complete entries, dropping the oldest diary entries and lower-ranked matches first within each layer. Speaker headers travel with their first claim and note titles with their snippets. Single entries larger than the entire budget are omitted immediately. The builder then reduces recall, notes and older history before sacrificing the working summary, diary or card. The background summarizer controls summary length at generation time. During prompt assembly the summary stays whole. The current request must fit. Recall excludes the raw transcript selected by the renderer before budget pruning. The default 12-message target may be exceeded until compaction catches up.
 
 ## Inspect a turn
 
@@ -38,7 +38,7 @@ The budget meter covers dynamic turn messages, while the provider input also inc
 
 Runtime startup schedules background indexing. Writes wake the same worker. Each transaction processes up to 512 messages. Queries never advance the cursor. Until catch-up finishes, an older record may be missing. Reads can inspect up to 128 recent unindexed rows. Date-only reads use the same bounded window. The adjacent .recall.db contains sensitive hashed terms and timestamps. It is disposable and unencrypted. Stop the Agent before rebuilding after manual edits or corruption.
 
-Automatic recall considers up to 12 candidates and returns at most three quotes within 800 estimated tokens, with a 50 ms time budget. Active search considers up to 40 candidates, ten quotes and 3,000 estimated tokens in 300 ms. Both check live originals and may include supporting cited judgments and diary confirmations. They use Unicode normalization, Han bigrams and identifier components. Audience is part of each key. FTS5 ranks indexed evidence by BM25 before limiting, breaking ties by timestamp then ID. Very common terms may exhaust the budget. An empty result does not imply the event never happened.
+Automatic recall considers up to 12 candidates and returns at most three quotes with a soft target of 800 estimated tokens, with a 50 ms time budget. Active search considers up to 40 candidates, ten quotes and 3,000 estimated tokens in 300 ms. Both check live originals and may include supporting cited judgments and diary confirmations. They use Unicode normalization, Han bigrams and identifier components. Audience is part of each key. FTS5 ranks indexed evidence by BM25 before limiting, breaking ties by timestamp then ID. Very common terms may exhaust the budget. An empty result does not imply the event never happened.
 
 ```sh
 python -m xagent.components.message.recall_index /absolute/path/to/messages.db

@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, List, Optional
 
 from ...utils.file_lock import acquire_file_lock, finish_write, hold_file_lock
 from ..config import AgentConfig
+from ..context.budget import Entries
 from ..experience import is_memory_worthy, storage_cursor
 from ..journal_commits import JournalCommitStore, atomic_write_bytes, read_bytes
 from ...schemas import Message
@@ -37,7 +38,6 @@ class MemoryHandler:
     _DIARY_ENTRY_HEADING_RE = re.compile(r"(?m)^## \d{4}-\d{2}-\d{2} \d{2}:\d{2}\s*$")
     SUBCONSCIOUS_SUMMARY_SCOPES = ("yearly", "monthly", "weekly")
     SUBCONSCIOUS_SUMMARY_CHARS_PER_SCOPE = 2000
-    NOTEBOOK_OMITTED_NOTICE = "[notes omitted from index due to budget: {count}]"
 
     def __init__(
         self,
@@ -68,6 +68,7 @@ class MemoryHandler:
         )
         self.diary_context_days = self._non_negative_int(diary_context_days, self.RECENT_DAYS)
         self.recent_max_chars = self._non_negative_int(recent_max_chars, self.RECENT_MAX_CHARS)
+        self._explicit_recent_limit = recent_max_chars is not None
         self.window_overlap = min(
             max(1, int(self.diary_write_batch * AgentConfig.MEMORY_WINDOW_OVERLAP_RATIO)),
             self.diary_write_batch - 1,
@@ -102,6 +103,7 @@ class MemoryHandler:
         This is injected verbatim into the system prompt so the model always
         has recent diary context without needing a tool call.
         """
+        shared_budget = days is None and not self._explicit_recent_limit
         days = self.diary_context_days if days is None else self._non_negative_int(days, self.diary_context_days)
         if days <= 0:
             return ""
@@ -122,6 +124,8 @@ class MemoryHandler:
             for _, content in sections
             for entry in self._split_diary_entries(content)
         ]
+        if shared_budget:
+            return Entries(diary_entries, "\n\n", newest_last=True)
         if self.recent_max_chars <= 0:
             return self._join_diary_entries(diary_entries)
         return self._trim_recent_diary_entries(diary_entries, self.recent_max_chars)
@@ -201,7 +205,7 @@ class MemoryHandler:
         if summary_sections:
             sections.append("Longer-range diary summaries:\n" + "\n\n".join(summary_sections))
 
-        recent = await self.get_recent_context(days=days)
+        recent = await self.get_recent_context(days=self.diary_context_days if days is None else days)
         if recent.strip():
             sections.append("Recent daily diary:\n" + recent.strip())
 
@@ -504,13 +508,15 @@ class MemoryHandler:
                 user_id=card.user_id,
                 key=card.key,
             ) or anonymous_contact_label(card.channel)
-            body = card.body.strip()
             if include_routing_id and card.user_id:
                 header = f"## {name} [user_id: {card.user_id}] [person: {card.key}]"
             else:
                 header = f"## {name}"
-            blocks.append(f"{header}\n{body}")
-        return "\n\n".join(blocks)
+            facts = [claim.body.strip() for claim in card.claims if claim.body.strip()]
+            if facts:
+                facts[0] = f"{header}\n{facts[0]}"
+                blocks.extend(facts)
+        return Entries(blocks, "\n\n")
 
     # ------------------------------------------------------------------
     # Notebook (topic-addressed projection over the diary)
@@ -543,29 +549,8 @@ class MemoryHandler:
 
     @classmethod
     def _render_notebook_index(cls, notes: List["Note"]) -> str:
-        """Assemble recalled notebook rows within the prompt budget."""
-        if not notes:
-            return ""
-
-        reserve = len(cls.NOTEBOOK_OMITTED_NOTICE.format(count=len(notes))) + 1
-        budget = max(1, int(AgentConfig.NOTEBOOK_CONTEXT_MAX_CHARS) - reserve)
-
-        rows: list[str] = []
-        used = 0
-        omitted = 0
-        for note in notes:
-            row = cls._format_notebook_row(note)
-            if used + len(row) + 1 > budget:
-                omitted += 1
-                continue
-            rows.append(row)
-            used += len(row) + 1
-
-        if not rows:
-            return ""
-        if omitted:
-            rows.append(cls.NOTEBOOK_OMITTED_NOTICE.format(count=omitted))
-        return "\n".join(rows)
+        """Keep title and snippet together through final prompt budgeting."""
+        return Entries(cls._format_notebook_row(note) for note in notes)
 
     @staticmethod
     def _format_notebook_row(note: "Note") -> str:

@@ -134,6 +134,15 @@ class MemoryHandlerTests(unittest.IsolatedAsyncioTestCase):
         ctx_explicit = await handler.get_recent_context(days=0)
         self.assertEqual(ctx_explicit, "")
 
+    async def test_chat_diary_can_borrow_unused_tokens(self):
+        today = date.today()
+        await self.memory.append_daily("A" * 5000, target_date=today)
+        await self.memory.append_daily("B" * 5000, target_date=today)
+        ctx = await self.handler.get_recent_context()
+        self.assertIn("A" * 5000, ctx)
+        self.assertIn("B" * 5000, ctx)
+        self.assertEqual(len(ctx.parts), 2)
+
     async def test_get_recent_context_trims_to_max_chars(self):
         today = date.today()
         yesterday = today - timedelta(days=1)

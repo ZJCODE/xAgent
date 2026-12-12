@@ -21,17 +21,55 @@ class BudgetTests(unittest.TestCase):
 
         result, stats = fit(render, ["x" * 100, "now"], {"memory_context": "y" * 100}, "now", 12)
         self.assertEqual(result, ["now", ""])
-        self.assertEqual(stats["dropped"], ["history", "memory_context"])
+        self.assertEqual(stats["dropped"], ["memory_context", "history"])
         with self.assertRaises(ContextOverflow):
             fit(render, ["now"], {}, "now", 1)
 
 
+    def test_shared_space_keeps_complete_layers(self):
+        from xagent.core.context.budget import SOFT_TARGETS
+        layers = {name: "中" * (limit + 1) for name, limit in SOFT_TARGETS.items()}
+        result, metrics = fit(lambda history, **parts: history + list(parts.values()),
+                              ["now"], layers, "now", 16000)
+        self.assertEqual(result, ["now", *layers.values()])
+        self.assertEqual(metrics["bounded"], [])
+        self.assertEqual(metrics["dropped"], [])
+
+    def test_whole_units_only_under_pressure(self):
+        from xagent.core.context.budget import Entries
+        for name in ("memory_context", "relationship_context", "notebook_context", "recalled"):
+            with self.subTest(name=name):
+                newest = name == "memory_context"
+                kept = "title\nline one\nline two"
+                removed = "obsolete\n" + "中" * 3000
+                parts = [removed, kept] if newest else [kept, removed]
+                layer = Entries(parts, "\n\n", newest_last=newest)
+                out, metrics = fit(lambda history, **values: history + list(values.values()),
+                                   ["now"], {name: layer}, "now", 40)
+                self.assertEqual(out, ["now", kept])
+                self.assertEqual(metrics["bounded"], [name])
+                self.assertEqual(metrics["dropped"], [])
+                self.assertEqual(len(layer.parts), 2)
+
+    def test_impossible_entry_preserves_history_and_summary(self):
+        from xagent.core.context.budget import Entries
+        layers = dict(memory_context=Entries(["x" * 2000]), working_summary="complete summary")
+        result, stats = fit(lambda history, **parts: history + list(parts.values()),
+                            ["older", "now"], layers, "now", 100)
+        self.assertEqual(result, ["older", "now", "", "complete summary"])
+        self.assertEqual(stats["dropped"], ["memory_context"])
+
+    def test_small_overflow_keeps_borrowed_space(self):
+        from xagent.core.context.budget import Entries
+        newest = "新" * 1800
+        diary = Entries(["old entry", newest], newest_last=True)
+        out, stats = fit(lambda history, **parts: history + list(parts.values()),
+                         ["now"], {"memory_context": diary}, "now", 2711)
+        self.assertEqual(out, ["now", newest])
+        self.assertGreater(stats["layers"]["memory_context"], 2000)
+        self.assertLessEqual(stats["estimated_tokens"], 2711)
+
     def test_resident_priority_and_limits(self):
-        from xagent.core.context.budget import bound_layer, LAYER_LIMITS
-        for name, cap in LAYER_LIMITS.items():
-            text = bound_layer(name, "start" + "中" * 6000 + "end")
-            self.assertLessEqual(estimate(text), cap)
-            self.assertIn("end" if name == "memory_context" else "start", text)
         layers = dict(memory_context="diary", relationship_context="card",
                       notebook_context="note" * 50, recalled="quote" * 50)
         _, metrics = fit(lambda history, **parts: history + list(parts.values()),
