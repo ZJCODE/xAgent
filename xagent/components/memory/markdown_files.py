@@ -21,6 +21,14 @@ def message_ids(value: object) -> list[int]:
     return sorted({i for i in value if type(i) is int and i > 0})
 
 
+def paragraph_citations(body: str, source: dict) -> dict[str, list[int]]:
+    """Only an exact, complete paragraph can inherit a citation."""
+    claims = source.get("claims")
+    if not isinstance(claims, dict):
+        return {}
+    return {text: ids for text in claim_paragraphs(body) if (ids := message_ids(claims.get(text)))}
+
+
 def read_source(value: object, body: str) -> dict:
     """Read claim evidence and retain document-level provenance from older files."""
     if not isinstance(value, dict):
@@ -46,7 +54,7 @@ def read_source(value: object, body: str) -> dict:
         return source
 
     paragraphs = claim_paragraphs(body)
-    source["claims"] = {text: ids for text in paragraphs if (ids := message_ids(claims.get(text)))}
+    source["claims"] = paragraph_citations(body, value)
     legacy = message_ids(value.get("legacy_messages"))
     if legacy and any(text not in source["claims"] for text in paragraphs):
         source["legacy_messages"] = legacy

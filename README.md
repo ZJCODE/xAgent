@@ -11,7 +11,7 @@ Interact with your agents through the terminal, Web UI, voice, Weixin, or Feishu
 
 ## What changed in 0.5.3
 
-Private conversations can now search, open and recall notes backed only by diary entries. These notes are shared across eligible private conversations. Notes with message references still require access to every cited message. No migration is needed.
+Private conversations can now search, open and recall notes backed only by diary entries. These notes are shared across eligible private conversations. Each cited paragraph requires access to all its sources. Other readable paragraphs stay available. No migration is needed.
 
 ## What changed in 0.5.2
 

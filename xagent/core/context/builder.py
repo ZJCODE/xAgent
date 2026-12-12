@@ -76,7 +76,8 @@ class ContextBuilder:
             working_context = WorkingContextView()
             recent_messages = [user_msg]
             memory_context = notebook_context = ""
-            profile = (await room_profile(user_msg, relationships_store, storage=storage)
+            profile = (await room_profile(user_msg, relationships_store, storage=storage,
+                                          notes=getattr(self.memory_handler, "note_store", None))
                        if user_msg.sender_id == user_id else {})
             relationship_context = render_room_profile(profile)
             if request.metrics is not None:

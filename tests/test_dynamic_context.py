@@ -12,8 +12,17 @@ from xagent.core.context.budget import Budget, ContextOverflow, estimate, fit
 
 class BudgetTests(unittest.TestCase):
     def test_reserved_output(self):
-        self.assertEqual(Budget(100, 100, 5).available("test", 20), 73)
+        self.assertEqual(Budget(100, 100, 5).available("test", 20), 74)
         self.assertEqual(estimate({"type": "image_url", "url": "x" * 500000}), 1536)
+
+    def test_window_with_fixed_instructions_and_tools(self):
+        fixed = [[{"role": "system", "content": "word " * 800}],
+                 [{"name": "lookup", "description": "tool " * 400}], {}]
+        available = Budget(4096, 3000, 200).available(fixed, 500)
+        self.assertGreater(available, 700)
+        self.assertEqual(estimate("中文" * 100), 200)
+        self.assertEqual(Budget(4096, 100, 50).available(fixed, 100), 0)
+        self.assertEqual(fit(lambda history: history, ["now"], {}, "now", available)[0], ["now"])
 
     def test_drop_complete_layers_and_history(self):
         def render(history, **parts):
@@ -61,7 +70,7 @@ class BudgetTests(unittest.TestCase):
 
     def test_small_overflow_keeps_borrowed_space(self):
         from xagent.core.context.budget import Entries
-        newest = "新" * 1800
+        newest = "新" * 2700
         diary = Entries(["old entry", newest], newest_last=True)
         out, stats = fit(lambda history, **parts: history + list(parts.values()),
                          ["now"], {"memory_context": diary}, "now", 2711)
@@ -330,6 +339,55 @@ class RecallTests(unittest.IsolatedAsyncioTestCase):
             await self.storage.clear_messages()
             self.assertEqual((await search())["total"], 0)
         self.assertIsNone(active_scope.get())
+
+    async def test_mixed_note_only_exposes_readable_paragraphs(self):
+        from xagent.components.memory import NoteStore, Note
+        from xagent.core.context.audience import active_scope, memory_scope
+        from xagent.tools.note_tool import create_read_note_tool, create_search_note_tool
+
+        await self.say("SQLite")
+        await self.say("secret", "b")
+        current = await self.say("SQLite")
+        store = NoteStore(str(self.storage.path.parent / "notes"))
+        claims = {"SQLite offline": [1], "secret": [2], "mixed": [1, 2], "missing": [999]}
+        note = await store.create(Note(id="", title="secret", keys=("SQLite", "secret"),
+                                       body="\n\n".join(claims), source={"claims": claims}))
+        with memory_scope(current, self.storage, None):
+            result = (await create_read_note_tool(store)(note.id))["note"]
+            self.assertEqual(result["body"], "SQLite offline")
+            self.assertEqual(result["source"], {"claims": {"SQLite offline": [1]}, "messages": [1]})
+            self.assertNotIn("secret", str(result))
+            self.assertFalse((await create_search_note_tool(store)(["secret"]))["notes"])
+            visible = await active_scope.get().notes(await store.snapshot())
+            self.assertEqual(visible.recall("SQLite")[0].body, result["body"])
+        self.assertEqual(await store.read(note.id), note)
+
+    async def test_room_recalls_only_live_same_speaker_facts(self):
+        from xagent.components.memory import NoteStore, Note, RelationshipCard, RelationshipStore
+        from xagent.core.context.room import room_profile
+
+        store = RelationshipStore(str(self.storage.path.parent / "relationships"))
+        notes = NoteStore(str(self.storage.path.parent / "notes"))
+        meta = {"event_namespace": "feishu:app", "room_scoped": True}
+        room = dict(channel="feishu", room_name="r", metadata=meta)
+        await self.say("original", **room)
+        await self.say("private", channel="feishu", metadata={"event_namespace": "feishu:app"})
+        await self.say("other room", **dict(room, room_name="s"))
+        await self.say("other app", **dict(room, metadata=dict(meta, event_namespace="feishu:other")))
+        await self.say("someone else", "b", **room)
+        await self.say("excluded", **dict(room, metadata=dict(meta, memory_policy="never")))
+        current = await self.say("SQLite", **room)
+        claims = {"known fact": [1], "mixed": [1, 2], "elsewhere": [3], "wrong app": [4],
+                  "other speaker": [5], "never": [6], "missing": [999]}
+        await store.write_card(RelationshipCard(key="feishu:app:a", body="\n\n".join(claims),
+                                                source={"claims": claims}))
+        await notes.create(Note(id="", title="private title", keys=("SQLite",),
+                                body="SQLite fact\n\nprivate note",
+                                source={"claims": {"SQLite fact": [1], "private note": [2]}}))
+        profile = await room_profile(current, store, storage=self.storage, notes=notes, recent=[])
+        self.assertEqual(profile, {"remembered_in_this_room": ["known fact", "SQLite fact"]})
+        await self.storage.clear_messages()
+        self.assertFalse(await room_profile(current, store, storage=self.storage, notes=notes, recent=[]))
 
     async def test_proactive_receipt_checked_before_delivery(self):
         from unittest.mock import AsyncMock

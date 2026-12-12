@@ -4,6 +4,12 @@ import os
 from dataclasses import dataclass
 
 
+def _text_units(text):
+    """Quarter tokens. Approximate four ASCII characters or one Han character per token."""
+    size = len(text.encode("utf-8"))
+    return size + (size - len(text)) // 2
+
+
 def estimate(value):
     if isinstance(value, (list, tuple)):
         return sum(estimate(item) + 4 for item in value)
@@ -12,7 +18,7 @@ def estimate(value):
             return 1536
         return sum(estimate(k) + estimate(v) + 2 for k, v in value.items())
     text = value if isinstance(value, str) else json.dumps(value, default=str)
-    return (len(text.encode("utf-8")) + 1) // 2
+    return (_text_units(text) + 3) // 4
 
 
 SOFT_TARGETS = dict(memory_context=2000, relationship_context=1000,
@@ -32,11 +38,12 @@ class Entries(str):
 
     def shrink(self, target, minimum):
         # One pass over entries, even for very long diaries.
-        size = len(self.encode())
+        size = _text_units(self)
+        separator = _text_units(self.separator)
         count = len(self.parts)
-        while count > minimum and size > target * 2:
+        while count > minimum and size > target * 4:
             part = self.parts[-count if self.newest_last else count - 1]
-            size -= len(part.encode()) + len(self.separator.encode())
+            size -= _text_units(part) + separator
             count -= 1
         if not count:
             return ""
@@ -64,7 +71,7 @@ class Budget:
     def available(self, fixed, output):
         if not self.window:
             return self.limit
-        return min(self.limit, self.window - estimate(fixed) - output - self.margin)
+        return max(0, min(self.limit, self.window - estimate(fixed) - output - self.margin))
 
 
 class ContextOverflow(ValueError):

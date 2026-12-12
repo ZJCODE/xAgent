@@ -16,7 +16,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from xagent.components.memory import Note, NoteStore, RelationshipCard, RelationshipClaim, RelationshipStore
-from xagent.components.memory.markdown_files import claim_paragraphs, read_source
+from xagent.components.memory.markdown_files import claim_paragraphs, paragraph_citations, read_source
 from xagent.components.memory.note_memory import MAX_BODY_CHARS, MIN_KEY_CHARS
 from xagent.utils.file_lock import finish_write
 from xagent.core.experience import is_memory_worthy, participant
@@ -95,7 +95,7 @@ def _fallback_keys_from_title(title: str) -> list[str]:
 
 
 def _claims_for_prompt(item: Note) -> list[dict]:
-    citations = item.source.get("claims", {})
+    citations = paragraph_citations(item.body, item.source)
     return [{"body": text, "messages": citations.get(text, [])} for text in claim_paragraphs(item.body)]
 
 
@@ -118,7 +118,7 @@ def _apply_note_claim_edits(
         raise ValueError("Supply a non-empty claims array.")
     original = claim_paragraphs(existing.body) if existing else []
     source = existing.source if existing else {}
-    prior_citations = source.get("claims", {})
+    prior_citations = paragraph_citations(existing.body, source) if existing else {}
     citations = dict(prior_citations)
     replacements = {}
     additions = []
@@ -149,7 +149,7 @@ def _apply_note_claim_edits(
             replacements[previous] = body
             citations.pop(previous, None)
         if body is not None:
-            citations[body] = prior_citations.get(body, refs) if "previous" not in edit else refs
+            citations[body] = prior_citations.get(body, refs) if body == previous else refs
 
     kept = [replacements.get(paragraph, paragraph) for paragraph in original]
     body = "\n\n".join([p for p in kept if p is not None] + additions)

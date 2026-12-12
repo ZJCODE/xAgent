@@ -101,6 +101,7 @@ class GroupChat:
                 snapshot = tuple(room.messages)
                 profile = await room_profile(
                     current_message, getattr(self.agent, "relationship_store", None), recent=snapshot,
+                    storage=self.agent.message_storage, notes=getattr(self.agent, "note_store", None),
                 )
                 if not current():
                     return

@@ -39,6 +39,22 @@ class NoteStoreTests(unittest.IsolatedAsyncioTestCase):
     def tearDown(self):
         self._tmpdir.cleanup()
 
+    async def test_exact_evidence_matches_across_store_and_projection(self):
+        from xagent.core.memory_projection import _apply_note_claim_edits
+
+        raw = Note(id="", title="Storage", body="Use SQLite.\n\nBack up daily.",
+                   source={"claims": {"Use SQLite.": [1], "Back up daily": [2], "SQLite": [3]}})
+        note = await self.store.create(raw)
+        self.assertEqual(note.source["claims"], {"Use SQLite.": [1]})
+        await self.store.write(note)
+        self.assertEqual(await self.store.read(note.id), note)
+        edit = {"body": "Use SQLite.", "messages": [4]}
+        for change in (edit, dict(edit, previous=edit["body"])):
+            body, source = _apply_note_claim_edits(raw, [change], {4}, link_targets=set())
+            self.assertEqual((body, source), (note.body, note.source))
+        with self.assertRaises(ValueError):
+            _apply_note_claim_edits(raw, [dict(edit, previous="Use SQLite")], {4}, link_targets=set())
+
     async def test_write_read_roundtrip_preserves_fields(self):
         await self.store.write(Note(id="202608190931", title="Brewing temperature", body="92C."))
         note = _note(
