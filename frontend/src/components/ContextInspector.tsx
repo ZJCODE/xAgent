@@ -1,3 +1,4 @@
+import { ChevronDown, Layers } from "lucide-react";
 import { useState } from "react";
 import { useLocale } from "../context/LocaleContext";
 import type { ContextReport } from "../types";
@@ -35,14 +36,21 @@ export function ContextInspector({ reports }: { reports: ContextReport[] }) {
     };
     return reason[key] ?? "0";
   }
+  const usage = report.available && report.available > 0 && report.estimated_tokens != null
+    ? Math.round(100 * report.estimated_tokens / report.available) : null;
   const metrics = [
     [t("构建耗时", "Build time"), report.build_ms + " ms"],
     [t("服务端输入", "Provider input"), number(report.provider_input)],
     [t("服务端输出", "Provider output"), number(report.provider_output)],
   ];
   return (
-    <details className="context-inspector">
-      <summary>{t("上下文检查", "Context inspector")}</summary>
+    <details className="context-inspector" data-overflow={!!report.overflow}>
+      <summary>
+        <Layers size={16} aria-hidden />
+        {t("上下文检查", "Context inspector")}
+        {usage != null && <span>{t("预估占用", "Estimated usage")} {usage}%</span>}
+        <ChevronDown size={16} aria-hidden />
+      </summary>
       <div className="context-body">
         <label>{t("对话轮次", "Turn")}
           <select value={selected === report.at ? selected : 0}
@@ -63,10 +71,14 @@ export function ContextInspector({ reports }: { reports: ContextReport[] }) {
         {report.available != null && report.estimated_tokens != null && <>
           <div className="context-line"><strong>{t("动态上下文预估", "Dynamic estimate")}</strong>
             <span>{number(report.estimated_tokens)} / {number(report.available)} tokens</span></div>
-          <progress value={report.estimated_tokens} max={Math.max(1, report.available)} />
-          {Object.entries(report.layers ?? {}).map(([key, value]) =>
-            <div className="context-line" key={key}><span>{labels[key] ?? key}</span>
-              <span>{layerStatus(key, value)}</span></div>)}
+          <progress aria-label={t("动态上下文预估", "Dynamic estimate")} value={report.estimated_tokens} max={Math.max(1, report.available)} />
+          <div className="context-layers">
+            {Object.entries(report.layers ?? {}).map(([key, value]) =>
+              <div className="context-line" key={key}>
+                <span>{labels[key] ?? key}</span>
+                <span data-muted={!value && !dropped.has(key)}>{layerStatus(key, value)}</span>
+              </div>)}
+          </div>
           {dropped.has("history") && <small>{t("已缩短近期消息", "Recent history shortened")}</small>}
           <small>{report.unavailable ? t("检索已降级", "Recall unavailable")
             : report.eligible === false ? t("本轮未启用历史召回", "Recall skipped for this turn")
