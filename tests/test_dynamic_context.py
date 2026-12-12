@@ -393,57 +393,27 @@ class RecallTests(unittest.IsolatedAsyncioTestCase):
         cards = await MemoryScope(self.storage, [current]).cards([card])
         self.assertEqual(cards[0].body, "robotics")
 
-    async def test_legacy_weixin_card_checks_live_evidence_before_restoring(self):
-        from xagent.core.context.audience import MemoryScope
+    async def test_weixin_direct_card_is_scoped_to_exact_sender(self):
+        from unittest.mock import AsyncMock
         from xagent.components.memory import RelationshipCard, RelationshipClaim
-        await self.say("不允许记忆", channel="weixin", metadata={"memory_policy": "never"})
-        await self.say("其他人的原话", "b", channel="weixin")
-        await self.say("其他渠道")
-        await self.say("群聊里的原话", channel="weixin", room_name="r")
-        await self.say("我不是小明", channel="weixin")
-        missing = ["其他人的原话", "其他渠道", "群聊里的原话", "我叫小明", "不允许记忆", "我是谁",
-                   "称呼我为小明", "未确认", "不会加载", "待核验", "另一条"]
-        card = RelationshipCard(key="weixin:a", claims=[
-            *(RelationshipClaim(str(i), text, ()) for i, text in enumerate(missing)),
-            RelationshipClaim("bad", "来源受限", (1,))])
-        report = {}
+        from xagent.core.context.audience import MemoryScope, active_scope, memory_scope
         current = await self.say("我是谁", channel="weixin")
-        scope = MemoryScope(self.storage, [current], report=report)
-        self.assertEqual(await scope.cards([card]), [])
-        self.assertEqual(report["relationship"], dict(total=12, verified=0, recovered=0,
-                                                      uncited=11, rejected=1))
-        await self.say("称呼我为小明", channel="weixin")
-        self.assertEqual(await scope.cards([card]), [])
-        current = await self.say("你记得我吗", channel="weixin")
-        scope = MemoryScope(self.storage, [current], report=report)
-        self.assertEqual((await scope.cards([card]))[0].body, "称呼我为小明")
-        self.assertEqual(report["relationship"]["recovered"], 1)
-        self.assertFalse(card.claims[6].messages)
-        self.assertNotIn("小明", str(report))
-
-    async def test_quote_index_rechecks_live_content_and_ownership(self):
-        from xagent.core.context.audience import MemoryScope
-        from xagent.components.memory import RelationshipCard
-        await self.say("My name is Ada")
-        for i in range(66):
-            await self.say(str(i))
-        current = await self.say("who am I?")
-        await self.storage.wait_for_index()
-        scope = MemoryScope(self.storage, [current])
-        card = RelationshipCard(key="web:a", body="My name is Ada")
-        self.assertEqual((await scope.cards([card]))[0].claims[0].messages, (1,))
-        self.assertFalse(await scope.cards([RelationshipCard(key="web:b", body=card.body)]))
-        with self.storage._connect() as db:
-            db.execute("DELETE FROM messages WHERE id=1")
-        self.assertFalse(await scope.cards([card]))
-
-    def test_repeated_projection_repairs_uncited_claim_once(self):
-        from xagent.components.memory import RelationshipCard
-        from xagent.core.memory_projection import _edit_relationship_claims
-        card = RelationshipCard(key="web:a", body="Prefers tea")
-        def confirm(card, n):
-            return _edit_relationship_claims(card, [{"body": card.body, "messages": [n]}], {n}, {n})
-        repaired = confirm(card, 7)
-        self.assertEqual(repaired[0].id, card.claims[0].id)
-        self.assertEqual(repaired[0].messages, (7,))
-        self.assertEqual(confirm(RelationshipCard(key=card.key, claims=repaired), 9), repaired)
+        card = RelationshipCard(key="weixin:a", claims=[
+            *(RelationshipClaim(str(i), f"旧事实 {i}", ()) for i in range(11)),
+            RelationshipClaim("last", "来源不可用", (999,))])
+        other = RelationshipCard(key="weixin:b", body="other speaker")
+        storage = AsyncMock()
+        report = {}
+        with memory_scope(current, storage, None, report=report):
+            scope = active_scope.get()
+            self.assertEqual(await scope.cards([other, card]), [card])
+            self.assertEqual(await scope.cards([other]), [])
+        self.assertEqual(report, {"direct_card_claims": 12})
+        storage.evidence_by_ids.assert_not_called()
+        for change in [{"room_name": "room"}, {"metadata": {"memory_policy": "never"}},
+                       {"metadata": {"room_scoped": True}}]:
+            with memory_scope(current.model_copy(update=change), storage, None):
+                self.assertFalse(await active_scope.get().cards([card]))
+        alias = current.model_copy(update={"channel": "web"})
+        self.assertFalse(await MemoryScope(self.storage, [current, alias]).cards([
+            RelationshipCard(key="web:a", body="uncited alias")]))

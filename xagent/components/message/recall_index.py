@@ -41,29 +41,13 @@ def key(msg, word):
     return token(f"{msg.channel!r}/{msg.sender_id!r}/{namespace!r}/{word}")
 
 
-def exact_key(msg, text):
-    # Separate namespace from keyword searches. Live text is checked on every hit.
-    return key(msg, "full-message:" + text.strip())
-
-
-def exact_ids(path, peers, texts, deadline):
-    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=.005)) as cache:
-        cache.set_progress_handler(lambda: int(time.monotonic() > deadline), 500)
-        if cache.execute("PRAGMA user_version").fetchone()[0] != 3:
-            return []
-        terms = " OR ".join(exact_key(peer, text) for peer in peers for text in texts)
-        return [row[0] for row in cache.execute(
-            "SELECT rowid FROM evidence WHERE evidence MATCH ? AND stamp < ? LIMIT 128",
-            (terms, peers[0].timestamp))]
-
-
 def backfill(source, cache):
-    if cache.execute("PRAGMA user_version").fetchone()[0] != 3:
+    if cache.execute("PRAGMA user_version").fetchone()[0] != 2:
         cache.execute("DROP TABLE IF EXISTS evidence")
         cache.execute("DROP TABLE IF EXISTS progress")
         cache.execute("CREATE VIRTUAL TABLE evidence USING fts5(terms, stamp UNINDEXED)")
         cache.execute("CREATE TABLE progress(id INTEGER PRIMARY KEY, cursor INTEGER)")
-        cache.execute("PRAGMA user_version=3")
+        cache.execute("PRAGMA user_version=2")
     cache.execute("INSERT OR IGNORE INTO progress VALUES(1,0)")
     cursor = cache.execute("SELECT cursor FROM progress WHERE id=1").fetchone()[0]
     rows = source.execute("SELECT id,message_json FROM messages WHERE id>? ORDER BY id LIMIT 512",
@@ -77,8 +61,6 @@ def backfill(source, cache):
             continue
         if eligible(msg):
             terms = " ".join(key(msg, w) for w in set(words(msg.content or "")))
-            if msg.content and len(msg.content) <= 8192:
-                terms += " " + exact_key(msg, msg.content)
             batch.append((cursor, terms, msg.timestamp))
     cache.executemany("INSERT INTO evidence(rowid,terms,stamp) VALUES(?,?,?)", batch)
     cache.execute("UPDATE progress SET cursor=? WHERE id=1", (cursor,))

@@ -18,19 +18,10 @@ export function ContextInspector({ reports }: { reports: ContextReport[] }) {
     recalled: t("历史召回", "Historical recall"),
     history: t("近期消息", "Recent messages"),
   };
-  const card = report.relationship;
-  const cardDetails = card && [
-    t(`人物卡核验通过 ${card.verified}/${card.total} 条`, `Card verification: ${card.verified}/${card.total} passed`),
-    card.recovered && t(`原话匹配 ${card.recovered} 条`, `${card.recovered} exact matches`),
-    card.uncited && t(`缺少引用 ${card.uncited} 条`, `${card.uncited} uncited`),
-    card.rejected && t(`来源未通过 ${card.rejected} 条`, `${card.rejected} unverified`),
-  ].filter(Boolean).join(" · ");
   const dropped = new Set(report.dropped);
   function layerStatus(key: string, value: number) {
     if (dropped.has(key)) return t("预算已裁剪", "Removed for budget");
     if (value) return number(value) + (report?.bounded?.includes(key) ? t(" · 已缩短", " · shortened") : "");
-    if (key === "relationship_context" && card && !card.verified)
-      return t("暂无通过核验的事实", "No verified claims");
     if (report?.room) return t("群聊不加载", "Excluded in rooms");
     if (report?.restricted && (key === "memory_context" || key === "working_summary"))
       return t("受共享范围限制", "Limited by audience");
@@ -88,7 +79,9 @@ export function ContextInspector({ reports }: { reports: ContextReport[] }) {
                 <span data-muted={!value && !dropped.has(key)}>{layerStatus(key, value)}</span>
               </div>)}
           </div>
-          {cardDetails && <small>{cardDetails}</small>}
+          {report.direct_card_claims != null && !dropped.has("relationship_context") &&
+            <small>{t(`微信私聊 · 直接读取本人卡片，共 ${report.direct_card_claims} 条（裁剪前）`,
+              `Weixin DM · Read speaker card directly, ${report.direct_card_claims} claims before trimming`)}</small>}
           {dropped.has("history") && <small>{t("已缩短近期消息", "Recent history shortened")}</small>}
           <small>{report.unavailable ? t("检索已降级", "Recall unavailable")
             : report.eligible === false ? t("本轮未启用历史召回", "Recall skipped for this turn")

@@ -1,4 +1,4 @@
-# Dynamic context in xAgent
+# Context in xAgent 0.5.1
 
 Every chat turn uses the same context builder. It combines recent conversation, working context, attributed memories and relevant historical statements within an estimated budget. The builder reads the existing experience stream and makes no additional model request.
 
@@ -16,9 +16,7 @@ The estimator uses UTF-8 bytes and a fixed image allowance. It cannot guarantee 
 
 ## Persistent context
 
-The Context inspector counts verified facts before budget trimming. For the current speaker’s card, the Agent can recover a missing citation when the entire claim matches an earlier permitted private message after trimming whitespace. It checks the first 64 uncited claims, skips text under four characters, text over 8192 characters and questions ending in ? or ？. The background index adds hashed full-message keys. Recent messages are checked during backfill. Cached matches always require a live source check. This recovery lasts only for the turn and never overrides a failed citation.
-
-For paraphrases, a later memory update can attach new evidence to the same claim ID when the person independently confirms the entire fact. The update does not infer a citation from keyword overlap or document-level references.
+In eligible Weixin direct messages the exact sender’s own card is read in full before budget trimming, including uncited claims and claims with unavailable or out-of-scope sources. Its contents may include information from other conversations. This exception does not apply to other participants, cross-channel aliases or group conversations.
 
 Eligible private turns load today’s and yesterday’s diary by default, the current speaker’s verified relationship card and any available prior context summary independently of query terms. The local diary window still respects the configured number of days. Changes to daily files and the last card invalidate their cached text. Citation checks run on every turn.
 
@@ -60,7 +58,7 @@ The offline regression suite checks 13 English and Chinese synthetic queries aga
 - Private recall uses user statements. Rooms use the channel transcript and current message. The executor rejects search_memory, search_note and read_note in rooms.
 - Diary corroboration checks exact quotes on the source date without exposing surrounding entries. Daily writing and corrections remain in the existing maintenance path.
 - Memory stays unified. The cache is disposable and stores no alternative narrative.
-- The Agent decides what to express from eligible evidence. Mixed-audience turns skip global summaries, restrict diary paragraphs to exact verified quotes from the current speaker, keep matching direct exchanges and shared device observations, and require live evidence for added relationship claims. A device observation stays an observation. A cited proactive delivery requires an original record matching the recipient before reserving a receipt.
+- The Agent decides what to express from eligible evidence. Mixed-audience turns skip global summaries, restrict diary paragraphs to exact verified quotes from the current speaker, keep matching direct exchanges and shared device observations, and require live evidence for added relationship claims except the direct Weixin card described above. A device observation stays an observation. A cited proactive delivery requires an original record matching the recipient before reserving a receipt.
 - Built-in notebook tools require every paragraph of a visible note to have matching sources. A missing or mixed citation hides the card. Source checks cover at most 800 references per snapshot. Uncited spontaneous messages, custom tools and arbitrary generated text are outside these provenance checks.
 - Added judgments require all citations in the verified selection. Source IDs, date and speaker accompany historical evidence. Statements are dated, not automatically treated as current facts.
 - Calendar filters use local dates. Queries use the current message alone. The index has no domain synonym or fact replacement rules. Search again with alternate wording or translations and check dates, questions and later corrections before drawing conclusions. The evaluation keeps the original strict current-fact checks and reports scripted follow-up searches separately.

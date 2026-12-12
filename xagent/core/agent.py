@@ -514,6 +514,10 @@ class Agent:
         participant_keys: list[str] = []
         seen = {speaker_key}
         max_peers = max(0, AgentConfig.RELATIONSHIP_MAX_CARDS_PER_TURN - 1)
+        if channel == "weixin":
+            return await memory_handler.get_relationship_context(
+                speaker_keys=[speaker_key], participant_keys=[], include_routing_id=True,
+            )
         for message in reversed(recent_messages):
             if len(participant_keys) >= max_peers:
                 break

@@ -36,53 +36,33 @@ class MemoryScope:
         return any(same_audience(peer, row) for peer in self.peers)
 
     async def cards(self, cards):
+        # Only the exact private Weixin speaker owns this shortcut. Bound aliases
+        # and every other channel still require evidence for each claim.
+        if self.peers and self.peers[0].channel == "weixin":
+            current = self.peers[0]
+            if not eligible(current):
+                return []
+            own = [card for card in cards if card.key == f"weixin:{current.sender_id}"]
+            if own:
+                if self.report is not None:
+                    self.report["direct_card_claims"] = len(own[0].claims)
+                return own
+            cards = [card for card in cards if card.key in {
+                f"{p.channel}:{p.sender_id}" for p in self.peers[1:]
+            }]
+            if not cards:
+                return []
         reader = getattr(self.storage, "evidence_by_ids", None)
         if not self.peers or not callable(reader):
             return []
         ids = sorted({i for card in cards for c in card.claims for i in c.messages}, reverse=True)[:800]
         valid = {storage_cursor(m.metadata) for m in await reader(ids) if self.permits(m)}
-        owners = {f"{p.channel}:{p.sender_id}" for p in self.peers}
         result = []
         for card in cards:
             claims = [c for c in card.claims if c.messages and set(c.messages) <= valid]
-            if card.key in owners:
-                missing = [c for c in card.claims if not c.messages]
-                restored = await self._restore_quotes(missing)
-                if self.report is not None:
-                    self.report["relationship"] = dict(
-                        total=len(card.claims), verified=len(claims) + len(restored),
-                        recovered=len(restored), uncited=len(missing) - len(restored),
-                        rejected=len(card.claims) - len(missing) - len(claims))
-                if restored:
-                    by_id = {c.id: c for c in [*claims, *restored]}
-                    claims = [by_id[c.id] for c in card.claims if c.id in by_id]
             if claims:
                 result.append(replace(card, claims=claims))
         return result
-
-    async def _restore_quotes(self, missing):
-        """Reattach only verbatim prior statements, without modifying the source card."""
-        lookup = getattr(self.storage, "relationship_evidence", None)
-        if not missing or not callable(lookup):
-            return []
-        # Short fragments and questions are poor evidence even when repeated.
-        texts = {text for c in missing[:64] if 4 <= len(text := c.body.strip()) <= 8192
-                 and not text.endswith(("?", "？"))}
-        if not texts:
-            return []
-        try:
-            rows = await lookup(self.peers, texts)
-        except (sqlite3.Error, OSError, ValueError):
-            # An unavailable cache must not hide claims with valid citations.
-            return []
-        matches = {}
-        for row in rows:
-            cursor = storage_cursor(row.metadata)
-            if (cursor and row.timestamp < self.peers[0].timestamp and self.permits(row)
-                    and row.content.strip() in texts):
-                matches[row.content.strip()] = cursor
-        return [replace(c, messages=(matches[c.body.strip()],)) for c in missing
-                if c.body.strip() in matches]
 
     async def notes(self, snapshot):
         reader = getattr(self.storage, "evidence_by_ids", None)
