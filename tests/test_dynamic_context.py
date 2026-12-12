@@ -1,4 +1,11 @@
+import tempfile
+from pathlib import Path
 import unittest
+
+from xagent.components.message.sqlite_messages import MessageStorage
+from xagent.core.context.models import ContextRequest
+from xagent.core.context.retrieval import recall
+from xagent.core.handlers.message import MessageHandler
 
 from xagent.core.context.budget import Budget, ContextOverflow, estimate, fit
 
@@ -17,14 +24,6 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(stats["dropped"], ["memory_context", "history"])
         with self.assertRaises(ContextOverflow):
             fit(render, ["now"], {}, "now", 1)
-
-
-import tempfile
-from pathlib import Path
-from xagent.components.message.sqlite_messages import MessageStorage
-from xagent.core.context.models import ContextRequest
-from xagent.core.context.retrieval import recall
-from xagent.core.handlers.message import MessageHandler
 
 
 class RecallTests(unittest.IsolatedAsyncioTestCase):

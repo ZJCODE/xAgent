@@ -472,7 +472,9 @@ class DeviceConfigurationTests(unittest.TestCase):
             self.assertNotIn("device_list", runner.agent.tools)
             self.assertFalse(runner.device_service.accepting)
             self.assertTrue(runner.device_service.resources_closed)
-            self.assertEqual(len(runner.agent.tool_executor.guards), 2)
+            from xagent.core.context.sharing import RoomMemoryGuard
+            self.assertEqual(len(runner.agent.tool_executor.guards), 3)
+            self.assertIsInstance(runner.agent.tool_executor.guards[2], RoomMemoryGuard)
             self.assertIsInstance(runner.agent.tool_executor.guards[0], WorkspaceShellGuard)
             self.assertIsInstance(runner.agent.tool_executor.guards[1], ChannelModalityGuard)
 
