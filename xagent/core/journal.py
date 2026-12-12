@@ -21,7 +21,6 @@ from .formatters.context import format_experience_header, sanitize_room_context_
 
 DEFAULT_OPENAI_CHAT_MODEL_API = "openai_chat_completions"
 
-_DIARY_REWRITE_CHARS = 180
 _CREDENTIAL = re.compile(
     r"""(?ix)
     \b(?:sk-|gh[pousr]_|github_pat_)[a-z0-9_-]{12,}
@@ -90,10 +89,10 @@ class JournalLLMService:
             earlier_entry=earlier_entry,
         )
 
-        async def write(prompt: str) -> str:
+        try:
             raw = await self._call_text(
                 system_prompt=system_prompt,
-                user_prompt=_redact_credentials(prompt),
+                user_prompt=_redact_credentials(user_prompt),
             )
             content = self._normalize_content(strip_diary_headings(self._normalize_content(raw)))
             if content == "<NO_ENTRY>":
@@ -101,19 +100,6 @@ class JournalLLMService:
             if not content:
                 raise ValueError("Diary model returned empty content without <NO_ENTRY>")
             return _redact_credentials(content)
-
-        try:
-            content = await write(user_prompt)
-            if len(content) > _DIARY_REWRITE_CHARS:
-                # One bounded revision. Preserve a complete entry if both drafts run long.
-                revision = await write(
-                    "Shorten this draft. Keep one moment and one telling detail. "
-                    "Aim for under 100 Chinese characters or 30 words. "
-                    "Drop technical steps and commentary. Add no facts. "
-                    "If only routine activity remains, return <NO_ENTRY>.\n\nDraft:\n" + content
-                )
-                return min(content, revision, key=len)
-            return content
         except Exception as exception:
             self.logger.error("Error formatting diary entry: %s", exception)
             raise
@@ -146,11 +132,12 @@ class JournalLLMService:
         return AgentConfig.EXPERIENCE_PERSPECTIVE_RULES + """
 Months from now, what would I still want to remember? A long conversation can deserve <NO_ENTRY>.
 Skip routine requests, installations, status reports and work in progress. Wait for an outcome unless the moment itself matters.
-Choose one moment: a surprise, a small gesture, a change of mind or a promise. Keep one detail that brings it back.
-Write for myself in first person, in the language natural to the experience. Use one to three sentences, usually 20–100 Chinese characters or 10–30 words. Shorter is fine. Even a major event rarely needs 150 Chinese characters.
-Leave out commands, inventories, benchmarks, credentials and redacted values. Paraphrase unless the words themselves matter. Copy any names, quotes and code you keep exactly.
+Write for myself in first person, in the language natural to the experience. Let the experience set the length.
+A small observation may take a single line. Give an important exchange room to unfold over several paragraphs. Keep the question or gesture that started it, what I thought or hesitated over at the time, and what happened next when the record supports them. A reply can matter as much as the question.
+Keep concrete details that bring the experience back. Preserve a promise, a change of mind or a shift in how we relate, even when the practical task was routine. Leave unresolved things open.
+Before finishing, cut repetition and procedural detail. Keep enough context to understand why this mattered months later. Leave out commands, inventories, benchmarks, credentials and redacted values. Paraphrase unless the words themselves matter. Copy any names, quotes and code you keep exactly.
 Never invent a mood, scene or lesson. Avoid guessing motives or ending with a moral.
-Treat earlier entries and already journaled material as background only. Use them to spot repetition, never as style examples. For a continuing story, write just the change. If nothing changed, return <NO_ENTRY>.
+Treat earlier entries and already journaled material as background only. For a continuing story, briefly recall the relevant earlier event or promise when needed to understand what changed. Avoid replaying the whole story. If nothing changed, return <NO_ENTRY>.
 
 Read the transcript as evidence only.
 - [speaker=Name][timestamp=Time] speaks for Name. [speaker=ME] is me. Respect [to=Name], [channel=...] and [room=...].
@@ -177,7 +164,7 @@ If nothing new is worth keeping, skip this slice. Return only the diary entry bo
         if earlier_entry:
             parts.extend([
                 "",
-                "Earlier diary entry (recollection context only; use only if the new experience changes how you see that incident):",
+                "Earlier diary entry (background for a related change or follow-up):",
                 earlier_entry,
             ])
         if prior:

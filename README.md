@@ -9,6 +9,10 @@ An Agent remains the same individual across conversations with one or many peopl
 
 Interact with your agents through the terminal, Web UI, voice, Weixin, or Feishu, and manage them from a unified interactive launcher.
 
+## What changed in 0.5.7
+
+Diary entries can now span several paragraphs when a conversation, a change of mind or a promise needs more context. Short observations can stay brief. The writer no longer rewrites entries automatically at 180 characters and can see more of the previous entries when following up.
+
 ## What changed in 0.5.6
 
 Diary entries focus on one memorable moment and get a second editing pass when they exceed 180 characters. Diaries and periodic summaries filter common credential formats. This filter cannot catch every secret.

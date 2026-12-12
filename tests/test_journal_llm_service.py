@@ -11,8 +11,8 @@ class JournalLLMServicePromptTests(unittest.IsolatedAsyncioTestCase):
         prompt = JournalLLMService.build_diary_system_prompt()
 
         for phrase in (
-            "in first person", "in the language natural to the experience", "one to three sentences",
-            "Never invent a mood", "write just the change", "already journaled material as background only",
+            "in first person", "in the language natural to the experience", "Let the experience set the length",
+            "Never invent a mood", "earlier event or promise", "already journaled material as background only",
             "names, quotes and code you keep exactly", "[speaker=Name][timestamp=Time] speaks for Name",
             "[speaker=ME] is me", "[my private reflection] is my thought", "[room context]",
             "[scheduled task][for=Name][timestamp=Time] is work I owed", "[ambient context][timestamp=Time]",
@@ -254,19 +254,17 @@ class JournalLLMServicePromptTests(unittest.IsolatedAsyncioTestCase):
                     result = await service.format_diary_entry(messages, "2026-05-17")
                 self.assertEqual(result, expected)
 
-    async def test_long_entry_gets_one_revision_without_truncation(self):
+    async def test_reflection_retains_paragraphs_and_promise_without_length_rewrite(self):
         service = JournalLLMService(client=object())
-        draft = "安装了一个模型。" * 30
-        for revision, expected in (
-            ("## 2026-05-17 09:10\n我把树认成了椅子。", "我把树认成了椅子。"),
-            ("<NO_ENTRY>", ""),
-            (draft + "还有更多。", draft),
-        ):
-            with patch.object(service, "_call_text", AsyncMock(side_effect=[draft, revision])) as call:
-                result = await service.format_diary_entry([{"content": "原始对话"}], "2026-05-17")
-                self.assertEqual(result, expected)
-                self.assertEqual(call.await_count, 2)
-                self.assertNotIn("原始对话", call.await_args.kwargs["user_prompt"])
+        draft = (
+            "Lin asked why I had gone quiet. I had been waiting for a good reason to write. "
+            "Each time something came to mind, I decided it was too small to mention.\n\n"
+            "I told her I would write next time, even if all I had was a question."
+        )
+        with patch.object(service, "_call_text", AsyncMock(return_value=draft)) as call:
+            result = await service.format_diary_entry([{"content": draft}], "2026-05-17")
+        self.assertEqual(result, draft)
+        call.assert_awaited_once()
 
     async def test_diary_and_summary_filter_credentials_on_input_and_output(self):
         service = JournalLLMService(client=object())

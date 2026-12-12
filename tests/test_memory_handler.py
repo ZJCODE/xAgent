@@ -585,12 +585,14 @@ class MemoryHandlerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(service._model_client.call.await_count, 1)
 
     async def test_writer_sees_only_setup_and_outcome_of_long_legacy_entries(self):
-        entry = "## 2026-05-17 12:00\n\n开始" + "安装步骤" * 50 + "中间细节" + "测试记录" * 80 + "最终结果"
+        entry = "## 2026-05-17 12:00\n\n开始" + "安装步骤" * 100 + "中间细节" + "测试记录" * 100 + "最终结果"
         handler = MemoryHandler(
             memory=self.memory, llm_service=self.llm, message_storage=self.storage,
             diary_write_batch=_TEST_DIARY_WRITE_BATCH,
         )
-        context = handler._existing_diary_context(entry)
+        reflection = "## 2026-05-17 11:00\n\n" + "前文" * 90 + "我答应了。" + "后文" * 90
+        context = handler._existing_diary_context(reflection + "\n\n" + entry)
+        self.assertIn(reflection, context)
         self.assertIn("开始", context)
         self.assertIn("最终结果", context)
         self.assertNotIn("中间细节", context)

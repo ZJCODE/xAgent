@@ -32,7 +32,7 @@ class MemoryHandler:
     RECENT_DAYS = AgentConfig.DIARY_CONTEXT_DAYS
     RECENT_MAX_CHARS = AgentConfig.MEMORY_RECENT_MAX_CHARS
     DEFAULT_JOURNAL_SOURCE_CHARS = 24000  # Soft per-batch source budget; records remain intact.
-    EXISTING_TODAY_MAX_CHARS = 1200  # Recent context for detecting repeats.
+    EXISTING_TODAY_MAX_CHARS = 2400  # Recent context for detecting repeats.
     DIARY_OMITTED_NOTICE = "earlier diary omitted within recent window"
     _DIARY_HR_RE = re.compile(r"(?m)^---\s*$")
     _DIARY_ENTRY_HEADING_RE = re.compile(r"(?m)^## \d{4}-\d{2}-\d{2} \d{2}:\d{2}\s*$")
@@ -611,7 +611,7 @@ class MemoryHandler:
     @staticmethod
     def _diary_excerpt(entry: str) -> str:
         """Keep the setup and outcome of verbose legacy entries for continuity."""
-        return entry if len(entry) <= 320 else entry[:150] + "\n…\n" + entry[-150:]
+        return entry if len(entry) <= 600 else entry[:300] + "\n…\n" + entry[-297:]
 
     def _existing_diary_context(self, text: str) -> str:
         """Trim original and staged slices with the same prompt budget."""

@@ -10,7 +10,9 @@ attributed experience records. Each serves a different purpose.
 | Notes | What conclusion can I reuse about this topic? | Project constraints, decisions and reasons, verified methods, grounded understanding |
 
 A quiet exchange can leave all three unchanged. Skip routine checks, greetings
-and passing status updates. A diary entry usually needs only one to three sentences.
+and passing status updates. A small moment may take one line. An important
+exchange can span several paragraphs, including the original question, my own
+response and any change or promise. Length alone never triggers a rewrite.
 The writer skips consecutive identical entries and keeps later reversals.
 Weekly reflections recall a moment or an open promise. Monthly reflections look
 for changes across several encounters. Yearly reflections keep the turning points.
