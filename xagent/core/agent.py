@@ -34,6 +34,7 @@ from ..tools import (
     create_search_note_tool,
     create_see_image_tool,
 )
+from .context.builder import ContextBuilder, ContextRequest
 from .config import AgentConfig, ReplyType
 from .errors import (
     ERROR_EMPTY_RESPONSE,
@@ -450,76 +451,21 @@ class Agent:
         user_id: str,
         channel_instructions: str = "",
     ):
-        """Build the shared turn preparation context for both chat and chat_events."""
-        async def history_context():
-            # Read coverage before history so the snapshot cannot cover newer
-            # messages than the history used to build this turn.
-            view = await self._working_context_for_turn()
-            recent = await msg_handler.get_recent_messages(
-                limit=AgentConfig.history_fetch_depth(self.recent_messages), current_message=user_msg,
-            )
-            relationships = await self._relationship_context_for_turn(
-                user_msg=user_msg, user_id=user_id, recent_messages=recent,
-            )
-            return view, recent, relationships
-
-        if user_msg.room_name and (user_msg.metadata or {}).get("room_scoped"):
-            working_context = WorkingContextView()
-            recent_messages = [user_msg]
-            relationship_context = memory_context = notebook_context = ""
-            skills_catalog = await asyncio.to_thread(self._skills_catalog_context)
-        else:
-            reads = [
-                asyncio.create_task(history_context()),
-                asyncio.create_task(self.memory_handler.get_recent_context()),
-                asyncio.create_task(self._notebook_context_for_turn(user_msg)),
-                asyncio.create_task(asyncio.to_thread(self._skills_catalog_context)),
-            ]
-            try:
-                history, memory_context, notebook_context, skills_catalog = await asyncio.gather(*reads)
-            except BaseException:
-                for read in reads:
-                    read.cancel()
-                await asyncio.gather(*reads, return_exceptions=True)
-                raise
-            working_context, recent_messages, relationship_context = history
-        turn_channel = getattr(user_msg, "channel", None)
-        select_names = getattr(self.tool_manager, "select_tool_names", None)
-        select_specs = getattr(self.tool_manager, "select_tool_specs", None)
-        tool_names = (
-            select_names(channel=turn_channel)
-            if callable(select_names)
-            else list(self.tool_manager._tools)
-        )
-        tool_specs = (
-            select_specs(channel=turn_channel)
-            if callable(select_specs)
-            else self.tool_manager.cached_tool_specs
-        )
-        workspace_context = self._workspace_context(tool_names)
-        instructions = msg_handler.build_instruction_messages(
-            tool_names=tool_names,
-            skills_catalog=skills_catalog,
+        builder = ContextBuilder(
+            notebook_context_for_turn=self._notebook_context_for_turn,
+            relationship_context_for_turn=self._relationship_context_for_turn,
+            skills_catalog_context=self._skills_catalog_context,
+            working_context_for_turn=self._working_context_for_turn,
+            workspace_context=self._workspace_context,
+            memory_handler=self.memory_handler,
+            recent_messages=self.recent_messages,
             supports_vision=self.supports_vision,
-            workspace_context=workspace_context,
-        )
-        iteration_messages = msg_handler.build_turn_context_messages(
-            recent_messages,
-            current_user_id=user_id,
-            memory_context=memory_context,
-            relationship_context=relationship_context,
-            notebook_context=notebook_context,
-            max_messages=self.recent_messages,
-            include_images=self.supports_vision,
+            tool_manager=self.tool_manager,
             workspace_dir=getattr(self, "workspace_dir", None),
-            current_message=user_msg,
-            channel_instructions=channel_instructions,
-            working_summary=working_context.summary,
-            covers_through_cursor=working_context.covers_through_cursor,
-            prompt_registry=getattr(msg_handler, "prompt_registry", None),
         )
-        input_messages = msg_handler.sanitize_input_messages(list(iteration_messages))
-        return tool_specs, instructions, iteration_messages, input_messages
+        return await builder.build(ContextRequest(
+            msg_handler, user_msg, user_id, channel_instructions,
+        ))
 
     async def _notebook_context_for_turn(self, user_msg: Message) -> str:
         """Assemble the notebook index, recalled against the current message.
