@@ -62,3 +62,33 @@ def lookup(source, path, current, terms, deadline):
         return []
     marks = ",".join("?" for _ in ids)
     return source.execute(f"SELECT id,message_json FROM messages WHERE id IN ({marks})", ids).fetchall()
+
+
+def rebuild(database):
+    """Offline maintenance for large histories. Replace only a completed cache."""
+    import tempfile
+    from pathlib import Path
+
+    source_path = Path(database).resolve(strict=True)
+    target = source_path.with_name(source_path.name + ".recall.db")
+    with tempfile.TemporaryDirectory(dir=source_path.parent) as tmp:
+        path = Path(tmp) / "index.db"
+        with closing(sqlite3.connect(source_path.as_uri() + "?mode=ro", uri=True)) as source, \
+                closing(sqlite3.connect(path)) as cache:
+            source.row_factory = sqlite3.Row
+            source.execute("BEGIN")
+            end = source.execute("SELECT coalesce(max(id),0) FROM messages").fetchone()[0]
+            while True:
+                with cache:
+                    backfill(source, cache, float("inf"))
+                if cache.execute("SELECT cursor FROM progress WHERE id=1").fetchone()[0] >= end:
+                    break
+        path.replace(target)
+    return end
+
+
+if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description="Offline rebuild with the Agent stopped")
+    parser.add_argument("messages_database")
+    print("Indexed through cursor", rebuild(parser.parse_args().messages_database))

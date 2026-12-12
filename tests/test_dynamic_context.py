@@ -115,3 +115,33 @@ class RecallTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("archived evidence", str(result[-1]))
             current.room_name = "group"
             self.assertNotIn("archived evidence", str((await builder.build(request))[-1]))
+
+    async def test_only_fully_attributed_judgments(self):
+        from types import SimpleNamespace
+        from xagent.components.memory import Note, NoteStore, MarkdownMemory
+        from datetime import datetime
+        old = await self.say("robotics project began")
+        current = await self.say("robotics")
+        notes = NoteStore(str(self.storage.path.parent / "notes"))
+        valid = "robotics progress"
+        invalid = "robotics unrelated private judgment"
+        await notes.write(Note(id="202601010001", title="robotics", body=valid + "\n\n" + invalid,
+                               source={"claims": {valid: [1], invalid: [1, 42]}}))
+        diary = MarkdownMemory(str(self.storage.path.parent / "diary"))
+        await diary.append_daily(old.content + " secret diary", datetime.fromtimestamp(old.timestamp).date())
+        result, _ = await recall(ContextRequest(self.handler, current, "a"), [current],
+                                 handler=SimpleNamespace(note_store=notes, memory=diary))
+        self.assertIn(valid, result)
+        self.assertNotIn(invalid, result)
+        self.assertIn("Diary", result)
+        self.assertNotIn("secret diary", result)
+
+    async def test_corrupt_index_falls_back_and_rebuilds(self):
+        from xagent.components.message.recall_index import rebuild
+        await self.say("robotics funding")
+        current = await self.say("robotics")
+        request = ContextRequest(self.handler, current, "a")
+        self.storage._recall_path.write_bytes(b"broken cache")
+        self.assertIn("funding", (await recall(request, [current]))[0])
+        self.assertEqual(rebuild(self.storage.path), 2)
+        self.assertIn("funding", (await recall(request, [current]))[0])

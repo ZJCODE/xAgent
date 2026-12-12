@@ -51,7 +51,8 @@ def fit(render, history, layers, current, available):
         messages = render(history, **layers)
         cost = estimate(messages)
         if cost <= available:
-            return messages, dict(estimated_tokens=cost, available=available, dropped=dropped)
+            return messages, dict(estimated_tokens=cost, available=available, dropped=dropped,
+                                  layers={k: estimate(v) for k, v in layers.items()})
         for name in ("memory_context", "notebook_context", "relationship_context",
                      "recalled", "working_summary"):
             if layers.get(name):

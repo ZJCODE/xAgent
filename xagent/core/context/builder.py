@@ -124,7 +124,9 @@ class ContextBuilder:
         metrics = {}
         if mode in ("dynamic", "shadow"):
             recalled, stats = await recall(
-                request, recent_messages, getattr(self.memory_handler, "relationship_store", None))
+                request, recent_messages, getattr(self.memory_handler, "relationship_store", None),
+                handler=self.memory_handler, existing="\n".join(str(v or "") for v in layers.values()),
+            )
             proposed_layers = dict(layers, recalled=recalled)
             available = Budget.configured().available(
                 [instructions, tool_specs, self.finish_spec], self.output_tokens)
