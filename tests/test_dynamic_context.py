@@ -296,7 +296,7 @@ class RecallTests(unittest.IsolatedAsyncioTestCase):
         self.storage.recall_history = AsyncMock(side_effect=TimeoutError)
         self.assertEqual((await recall(request, [current]))[1], {"unavailable": True})
 
-    async def test_tools_require_live_complete_sources(self):
+    async def test_tools_check_explicit_message_sources(self):
         from xagent.components.memory import NoteStore, Note
         from xagent.tools.note_tool import create_search_note_tool, create_read_note_tool
         from xagent.tools.memory_tool import create_search_memory_tool
@@ -309,11 +309,20 @@ class RecallTests(unittest.IsolatedAsyncioTestCase):
             body = f"claim {i}"
             await notes.write(Note(id=f"20260101000{i}", title=body, body=body,
                                    source={"claims": {body: refs}}))
+        await notes.write(Note(id="202601010003", title="Diary", body="First.\n\nSecond.",
+                               source={"diary": ["2026-01-01"], "messages": [2]}))
+        await notes.write(Note(id="202601010004", title="Mine", body="First.\n\nSecond.",
+                               source={"claims": {"First.": [1]}},
+                               links=("202601010000", "202601010003")))
         search = create_search_note_tool(notes)
         read = create_read_note_tool(notes)
         history = create_search_memory_tool(None, message_storage=self.storage)
         with memory_scope(current, self.storage, None):
-            self.assertEqual((await search())["total"], 1)
+            self.assertEqual((await search())["total"], 2)
+            self.assertEqual((await read("202601010003"))["status"], "not_found")
+            opened = await read("202601010004")
+            self.assertEqual(opened["note"]["links"], ["202601010000"])
+            self.assertEqual([n["id"] for n in opened["neighbours"]], ["202601010000"])
             self.assertEqual((await read("202601010002"))["status"], "not_found")
             text = (await history(["robotics"]))["results"]
             self.assertIn("mine", text)

@@ -439,6 +439,30 @@ class MemoryHandlerNotebookTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(notes), 4)
         self.assertTrue(all(not note.links for note in notes))
 
+    async def test_diary_note_in_private_tools_and_context_without_message_lookup(self):
+        from xagent.core.context.audience import memory_scope
+
+        storage = _FakeMessageStorage()
+        handler = self._make_handler(storage, _FakeDiaryLLMService())
+        note = await self.notes.create(Note(
+            id="", title="浓缩参数", body="研磨调细。\n\n粉液比 1:2。",
+            keys=("浓缩",), source={"diary": ["2026-08-19"]},
+        ))
+        search = create_search_note_tool(self.notes)
+        read = create_read_note_tool(self.notes)
+        current = self._batch(1)[0]
+        with memory_scope(current, storage, None):
+            self.assertEqual((await search(["浓缩"]))["total"], 1)
+            self.assertEqual((await read(note.id))["note"], note.to_dict())
+            self.assertEqual((await read(title=note.title))["status"], "ok")
+            self.assertIn(note.title, await handler.get_notebook_context("浓缩"))
+
+        current.room_name = "group"
+        with memory_scope(current, storage, None):
+            self.assertEqual((await search())["total"], 0)
+            self.assertEqual((await read(note.id))["status"], "not_found")
+            self.assertEqual(await handler.get_notebook_context("浓缩"), "")
+
     async def test_notebook_context_is_empty_without_matching_notes(self):
         handler = MemoryHandler(
             memory=self.memory,

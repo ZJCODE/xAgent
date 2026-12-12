@@ -7,7 +7,6 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 
-from ...components.memory.markdown_files import claim_paragraphs
 from ...components.memory.note_memory import NoteSnapshot
 from ..experience import relationship_key, storage_cursor
 from .sharing import eligible, linked_audiences, same_audience
@@ -51,26 +50,29 @@ class MemoryScope:
         return []
 
     async def notes(self, snapshot):
-        reader = getattr(self.storage, "evidence_by_ids", None)
-        if not self.peers or not callable(reader):
+        """Diary-only cards belong to the notebook. Check explicit message audiences."""
+        if not self.peers:
             return NoteSnapshot(())
-        # Limit work on user-edited notebooks. Missing evidence never grants access.
-        ids = set()
-        candidates = []
-        for note in snapshot.notes:
-            claims = note.source.get("claims") or {}
-            paragraphs = claim_paragraphs(note.body)
-            if not paragraphs or not all(claims.get(p) for p in paragraphs):
-                continue
-            refs = {i for p in paragraphs for i in claims[p]}
-            if any(type(i) is not int or i <= 0 for i in refs) or len(ids | refs) > 800:
-                continue
-            ids.update(refs)
-            candidates.append((note, refs, {p: claims[p] for p in paragraphs}))
-        valid = {storage_cursor(m.metadata) for m in await reader(ids) if self.permits(m)}
-        visible = [replace(n, source={"claims": citations}, links=())
-                   for n, refs, citations in candidates if refs <= valid]
-        return NoteSnapshot(tuple(visible))
+
+        # NoteStore already combines paragraph and document references.
+        reader = getattr(self.storage, "evidence_by_ids", None)
+        valid = set()
+        if callable(reader):
+            ids = list({ref for note in snapshot.notes for ref in note.source.get("messages", ())})
+            for start in range(0, len(ids), 800):
+                rows = await reader(ids[start:start + 800])
+                valid.update(storage_cursor(m.metadata) for m in rows if self.permits(m))
+
+        def can_read(note):
+            refs = note.source.get("messages")
+            return valid.issuperset(refs) if refs else bool(note.source.get("diary"))
+
+        visible = [note for note in snapshot.notes if can_read(note)]
+        visible_ids = {note.id for note in visible}
+        return NoteSnapshot(tuple(
+            replace(note, links=tuple(link for link in note.links if link in visible_ids))
+            for note in visible
+        ))
 
     async def search(self, terms, date):
         if self.report is not None:
