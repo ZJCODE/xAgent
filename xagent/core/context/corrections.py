@@ -32,7 +32,7 @@ def expansion(text):
 
 def statement(text, key):
     text = text.strip().rstrip("。.!！").strip()
-    if re.search(r"吗|呢|如果|假如|或者|的时候|\b(?:if|or|when|not|next|soon)\b", text, re.I):
+    if re.search(r"吗|呢|哪|什么|谁|怎么|如果|假如|或者|的时候|\b(?:if|or|when|where|what|who|not|next|soon)\b", text, re.I):
         return False
     return bool(re.fullmatch(_RULES[key][0] + _VALUE + "了?", text, re.I))
 
