@@ -521,6 +521,20 @@ class MessageStorage:
             ).fetchall()
         return self._messages_from_rows(rows)
 
+    async def evidence_by_ids(self, ids):
+        keys = tuple(ids)
+        if not keys:
+            return []
+        if len(keys) > 800:
+            raise ValueError("Evidence batch too large")
+
+        def read():
+            with self._connect() as db:
+                marks = ",".join("?" for _ in keys)
+                rows = db.execute(f"SELECT id, message_json FROM messages WHERE id IN ({marks})", keys)
+                return self._messages_from_rows(rows)
+        return await asyncio.to_thread(read)
+
     async def recall_history(self, current: Message, terms: tuple[str, ...], period=None) -> List[Message]:
         return await asyncio.to_thread(self._recall_history_sync, current, terms, period)
 

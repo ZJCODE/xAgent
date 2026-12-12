@@ -6,6 +6,7 @@ from typing import Callable, Any
 from pathlib import Path
 from time import perf_counter
 
+from .audience import memory_scope
 from .budget import Budget, ContextOverflow, estimate, fit
 from .sharing import MEMORY_TOOLS
 from .diagnostics import record
@@ -41,6 +42,11 @@ class ContextBuilder:
         user_id = request.user_id
         channel_instructions = request.channel_instructions
 
+        async def notebook():
+            with memory_scope(user_msg, getattr(msg_handler, "message_storage", None),
+                              getattr(self.memory_handler, "relationship_store", None)):
+                return await self.notebook_context_for_turn(user_msg)
+
         async def history_context():
             # Read coverage before history so the snapshot cannot cover newer
             # messages than the history used to build this turn.
@@ -62,7 +68,7 @@ class ContextBuilder:
             reads = [
                 asyncio.create_task(history_context()),
                 asyncio.create_task(self.memory_handler.get_recent_context()),
-                asyncio.create_task(self.notebook_context_for_turn(user_msg)),
+                asyncio.create_task(notebook()),
                 asyncio.create_task(asyncio.to_thread(self.skills_catalog_context)),
             ]
             try:

@@ -165,3 +165,48 @@ class RecallTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((await recall(request, [current]))[0])
         self.storage.recall_history = AsyncMock(side_effect=TimeoutError)
         self.assertEqual((await recall(request, [current]))[1], {"unavailable": True})
+
+    async def test_tools_require_live_complete_sources(self):
+        from unittest.mock import patch
+        from xagent.components.memory import NoteStore, Note
+        from xagent.tools.note_tool import create_search_note_tool, create_read_note_tool
+        from xagent.tools.memory_tool import create_search_memory_tool
+        from xagent.core.context.audience import memory_scope, active_scope
+        await self.say("robotics mine")
+        await self.say("robotics private", "b")
+        current = await self.say("robotics")
+        notes = NoteStore(str(self.storage.path.parent / "notes"))
+        for i, refs in enumerate(([1], [2], [1, 2])):
+            body = f"claim {i}"
+            await notes.write(Note(id=f"20260101000{i}", title=body, body=body,
+                                   source={"claims": {body: refs}}))
+        search = create_search_note_tool(notes)
+        read = create_read_note_tool(notes)
+        history = create_search_memory_tool(None, message_storage=self.storage)
+        with patch.dict("os.environ", XAGENT_CONTEXT_MODE="dynamic"):
+            with memory_scope(current, self.storage, None):
+                self.assertEqual((await search())["total"], 1)
+                self.assertEqual((await read("202601010002"))["status"], "not_found")
+                text = (await history(["robotics"]))["results"]
+                self.assertIn("mine", text)
+                self.assertNotIn("private", text)
+                await self.storage.clear_messages()
+                self.assertEqual((await search())["total"], 0)
+            self.assertIsNone(active_scope.get())
+
+    async def test_proactive_receipt_checked_before_delivery(self):
+        from unittest.mock import AsyncMock, patch
+        from datetime import datetime
+        from types import SimpleNamespace
+        from xagent.core.runtime.subconscious import ContactEntry, SubconsciousDelivery, SubconsciousLoop
+        await self.say("private")
+        loop = SubconsciousLoop.__new__(SubconsciousLoop)
+        loop._source_ids = {1}
+        loop._agent = SimpleNamespace(message_storage=self.storage)
+        loop._deliver_with_retries = AsyncMock()
+        with patch.dict("os.environ", XAGENT_CONTEXT_MODE="dynamic"):
+            for user, expected in [("b", "restricted"), ("a", "sent")]:
+                recipient = ContactEntry("web", user, {}, "")
+                delivery = SubconsciousDelivery("hello", recipient, datetime.now())
+                self.assertEqual(await loop._deliver_once(delivery, 1, 1), expected)
+        loop._deliver_with_retries.assert_awaited_once()

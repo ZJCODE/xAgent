@@ -36,6 +36,7 @@ from ..tools import (
     create_see_image_tool,
 )
 from .context.diagnostics import measured
+from .context.audience import memory_scope
 from .context.builder import ContextBuilder, ContextRequest
 from .config import AgentConfig, ReplyType
 from .errors import (
@@ -1068,15 +1069,16 @@ class Agent:
                         tool_event["retry_safety"] = getattr(self.tool_manager.get_tool(tool_event["name"]), "retry_safety", "external")
                         yield tool_event
 
-                    tool_result = await self.tool_executor.handle_tool_calls(
-                        tool_calls,
-                        iteration_messages,
-                        self.max_concurrent_tools,
-                        user_id=user_id,
-                        channel=channel,
-                        room_name=room_name,
-                        inbox_kind=inbox_item.kind.value,
-                    )
+                    with memory_scope(user_msg, self.message_storage, getattr(self, "relationship_store", None)):
+                        tool_result = await self.tool_executor.handle_tool_calls(
+                            tool_calls,
+                            iteration_messages,
+                            self.max_concurrent_tools,
+                            user_id=user_id,
+                            channel=channel,
+                            room_name=room_name,
+                            inbox_kind=inbox_item.kind.value,
+                        )
                     pending_see_image_paths = getattr(
                         self.tool_executor, "pending_see_image_paths", None
                     )

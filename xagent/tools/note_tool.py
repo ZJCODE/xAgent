@@ -12,6 +12,13 @@ _SEARCH_MAX_LIMIT = 20
 _NEIGHBOUR_LIMIT = 3
 
 
+async def _visible_snapshot(store):
+    from xagent.core.context.audience import active_scope
+    scope = active_scope.get()
+    snapshot = await store.snapshot()
+    return await scope.notes(snapshot) if scope is not None else snapshot
+
+
 def note_summary(note: Note) -> dict:
     text = " ".join(note.body.split())
     limit = AgentConfig.NOTEBOOK_SNIPPET_MAX_CHARS
@@ -54,7 +61,7 @@ def create_search_note_tool(store: NoteStore):
     )
     async def search_note(query: Optional[list[str]] = None, limit: int = _SEARCH_DEFAULT_LIMIT) -> dict:
         resolved_limit = max(1, min(int(limit or _SEARCH_DEFAULT_LIMIT), _SEARCH_MAX_LIMIT))
-        snapshot = await store.snapshot()
+        snapshot = await _visible_snapshot(store)
         notes = snapshot.search(terms=normalize_terms(query), limit=resolved_limit)
         return {"notes": [note_summary(note) for note in notes], "total": len(snapshot.notes)}
 
@@ -76,7 +83,7 @@ def create_read_note_tool(store: NoteStore):
         },
     )
     async def read_note(note_id: Optional[str] = None, title: Optional[str] = None) -> dict:
-        snapshot = await store.snapshot()
+        snapshot = await _visible_snapshot(store)
         if note_id or not title:
             note = snapshot.read(str(note_id or "").strip())
             if note is None:

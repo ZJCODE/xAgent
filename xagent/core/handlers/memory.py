@@ -524,10 +524,13 @@ class MemoryHandler:
             return ""
 
         try:
-            recalled = await self.note_store.recall(
-                query,
-                limit=AgentConfig.NOTEBOOK_RECALL_MAX,
-            )
+            from ..context.audience import active_scope
+            scope = active_scope.get()
+            if scope is None:
+                recalled = await self.note_store.recall(query, limit=AgentConfig.NOTEBOOK_RECALL_MAX)
+            else:
+                visible = await scope.notes(await self.note_store.snapshot())
+                recalled = visible.recall(query, limit=AgentConfig.NOTEBOOK_RECALL_MAX)
         except Exception as exc:
             logger.warning("Failed to read notebook: %s", exc, exc_info=True)
             return ""

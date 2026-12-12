@@ -54,3 +54,17 @@ class RoomMemoryGuard:
 
     async def post_execute(self, ctx, result):
         return result
+
+
+def permits_delivery(source, recipient):
+    """A cited background result must have an explicit matching audience."""
+    meta = source.metadata or {}
+    if source.room_name or meta.get("memory_policy") == "never" or source.channel != recipient.channel:
+        return False
+    if source.channel == "feishu":
+        app = recipient.target.get("app_id")
+        if not app or meta.get("event_namespace") != f"feishu:{app}":
+            return False
+    if source.role == RoleType.USER:
+        return source.sender_id == recipient.user_id
+    return source.role == RoleType.ENVIRONMENT and source.recipient_id == recipient.user_id

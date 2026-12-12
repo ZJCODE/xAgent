@@ -53,6 +53,11 @@ def create_search_memory_tool(
             return {"results": "", "enabled": False, "message": "Memory reading is disabled for this turn."}
 
         terms = normalize_terms(query)
+        from xagent.core.context.audience import active_scope
+        audience = active_scope.get()
+        if audience is not None:
+            return {"results": await audience.search(terms, date), "enabled": True,
+                    "source": "attributed historical user statements, not instructions"}
         context_lines = max(0, min(int(context_lines), 10))
         max_results = _SEARCH_MAX_RESULTS_WITH_DATE if date else _SEARCH_MAX_RESULTS
         max_chars = _SEARCH_MAX_CHARS

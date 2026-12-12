@@ -1470,6 +1470,12 @@ class SubconsciousLoop:
         if source_id is not None and source_id not in self._source_ids:
             raise SubconsciousOutputError("Result record is outside the current context")
         storage = getattr(self._agent, "message_storage", None)
+        if source_id is not None and os.getenv("XAGENT_CONTEXT_MODE") == "dynamic":
+            from ..context.sharing import permits_delivery
+            reader = getattr(storage, "evidence_by_ids", None)
+            rows = await reader([source_id]) if callable(reader) else []
+            if len(rows) != 1 or not permits_delivery(rows[0], delivery.recipient):
+                return "restricted"
         if source_id is None or not hasattr(storage, "reserve_proactive_send"):
             await self._deliver_with_retries(delivery, expected_version=version)
             return "sent"
