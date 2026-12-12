@@ -444,3 +444,55 @@ class RecallTests(unittest.IsolatedAsyncioTestCase):
         alias = current.model_copy(update={"channel": "web"})
         self.assertFalse(await MemoryScope(self.storage, [current, alias]).cards([
             RelationshipCard(key="web:a", body="uncited alias")]))
+
+    async def test_group_card_uses_only_this_room_and_speaker(self):
+        import json
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        from xagent.components.memory import RelationshipCard, RelationshipStore
+        from xagent.core.context.builder import ContextBuilder
+        from xagent.core.context.room import room_profile
+        from xagent.core.tooling.manager import ToolManager
+        from xagent.schemas import Message
+        store = RelationshipStore(str(self.storage.path.parent / "relationships"))
+        store.bindings = {"feishu:app:a": "weixin:primary"}
+        await store.write_card(RelationshipCard(key="weixin:primary", display_name="private-name",
+                                                 body="private-card"))
+        shared = store.root / "room_profiles.json"
+        shared.write_text(json.dumps({"feishu:app": {
+            "r": {"weixin:primary": ["project lead"], "feishu:app:b": ["other-role"]},
+            "r/thread": {"weixin:primary": ["thread-only"]}},
+            "feishu:other": {"r": {"weixin:primary": ["other-app-role"]}}}))
+        for i, (app, room, sender, body) in enumerate([
+            ("app", "r", "a", "room quote"), ("app", "r/thread", "a", "thread quote"),
+            ("app", "r", "b", "other member"), ("other", "r", "a", "wrong app"),
+            ("app", "r", "a", "never")]):
+            await self.storage.record_room_message(f"{app}:{i}", Message(
+                channel="feishu", sender_id=sender, room_name=room, content=body,
+                metadata={"memory_policy": "never"} if body == "never" else {}))
+        await self.say("private history", channel="feishu", metadata={"event_namespace": "feishu:app"})
+        meta = {"room_scoped": True, "event_namespace": "feishu:app", "sender_name": "Lin",
+                "event_id": "feishu:app:current"}
+        current = await self.say("who am I", channel="feishu", room_name="r", metadata=meta)
+        report = {}
+        private = AsyncMock(side_effect=AssertionError("private context accessed"))
+        builder = ContextBuilder(private, private, lambda: "", private, lambda names: "",
+                                 SimpleNamespace(relationship_store=store, get_recent_context=private),
+                                 12, False, ToolManager(), None, 1024, {})
+        request = ContextRequest(self.handler, current, "a", metrics=report)
+        output = str((await builder.build(request))[-1])
+        for expected in ("Lin", "project lead", "room quote"):
+            self.assertIn(expected, output)
+        for hidden in ("private", "other-role", "thread-only", "thread quote", "other member",
+                       "other-app-role", "wrong app", "weixin:primary", "never"):
+            self.assertNotIn(hidden, output)
+        self.assertTrue(report["room_card"])
+        self.assertGreater(report["layers"]["relationship_context"], 0)
+        self.assertNotIn("Lin", str(report))
+        self.assertNotIn("project lead", str(report))
+        for change in [{"sender_id": ""}, {"metadata": {}}, {"metadata": dict(meta, memory_policy="never")},
+                       {"metadata": dict(meta, inbox_kind="scheduled_turn")}]:
+            self.assertFalse(await room_profile(current.model_copy(update=change), store, storage=self.storage))
+        shared.unlink()
+        self.assertNotIn("project lead", str((await builder.build(request))[-1]))
+        self.assertNotIn("room quote", str((await builder.build(ContextRequest(self.handler, current, "b")))[-1]))

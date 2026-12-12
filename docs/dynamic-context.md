@@ -1,6 +1,24 @@
-# Context in xAgent 0.5.1
+# Dynamic context in xAgent
 
 Every chat turn uses the same context builder. It combines recent conversation, working context, attributed memories and relevant historical statements within an estimated budget. The builder reads the existing experience stream and makes no additional model request.
+
+## Group speaker cards
+
+In Feishu groups, addressed replies and participation decisions use the current speaker’s group display name and up to two earlier short messages by that speaker from the last 24 room messages. Each topic has its own room. The normal group transcript still contains messages from other members. The profile never reads private card files, diaries, summaries or notebooks. Without an identified speaker and channel binding, the group gets no profile.
+
+To share selected facts, create `memory/relationships/room_profiles.json` in the Agent directory. Use the exact application namespace, the exact room ID (including the topic ID where applicable), and the speaker’s person key. If that key has an explicit binding, use the primary key. For example:
+
+```json
+{
+  "feishu:cli_example": {
+    "oc_example/omt_topic": {
+      "feishu:cli_example:ou_example": ["Coordinates the release in this group."]
+    }
+  }
+}
+```
+
+Only publish information every member of that room may see. Up to six nonempty strings of at most 240 characters each are included. Changes apply on the next turn. Removing a fact stops future profile inclusion but does not erase previously sent replies. The Context inspector shows whether a room profile was used on an addressed turn without showing its contents.
 
 ## Budget settings
 

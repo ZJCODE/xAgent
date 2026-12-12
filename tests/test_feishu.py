@@ -426,6 +426,9 @@ class FeishuParticipationTests(unittest.IsolatedAsyncioTestCase):
             await adapter._handle_message(message("隔壁的内容", room="oc_other"))
             await adapter._handle_message(message("另一话题", thread="omt_separate"))
             self.assertEqual(len(transcripts), 4)
+            self.assertEqual(transcripts[1][-1]["room_speaker"]["earlier_messages_in_this_room"], ["有人在不"])
+            for transcript in transcripts[-2:]:
+                self.assertEqual(transcript[-1]["room_speaker"], {"display_name": "A"})
             self.assertEqual([[m["text"] for m in room] for room in transcripts[-2:]], [["隔壁的内容"], ["另一话题"]])
             adapter._send.assert_not_awaited()
             self.assertEqual(len(await storage.get_messages()), 4)

@@ -19,3 +19,15 @@ test("context inspector tracks newest and pinned reports without rendering raw d
   assert.match(JSON.stringify(h.render()), /781/);
   assert.doesNotMatch(JSON.stringify(h.render({reports: reports.slice(0, 1)})), /781/);
 });
+
+test("room reports distinguish public speaker information from private cards", () => {
+  const h = componentHarness("components/ContextInspector.tsx", "ContextInspector", {
+    "../context/LocaleContext": { useLocale: () => ({ t: (_, en) => en }) }
+  });
+  const turn = {at: 1, room: true, build_ms: 1, available: 100, estimated_tokens: 50,
+    room_card: true, layers: {relationship_context: 25}};
+  const render = row => JSON.stringify(h.render({reports: [row]}));
+  assert.match(render(turn), /room-visible details/);
+  assert.doesNotMatch(render({...turn, dropped: ["relationship_context"]}), /room-visible details/);
+  assert.match(render({...turn, room_card: false, layers: {relationship_context: 0}}), /No room-visible details/);
+});

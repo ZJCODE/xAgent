@@ -11,6 +11,7 @@ from .sharing import MEMORY_TOOLS, eligible, private_history
 from ...schemas import RoleType
 from .diagnostics import record
 from .retrieval import recall
+from .room import render_room_profile, room_profile
 
 from ..config import AgentConfig
 from ..handlers.message import MessageHandler
@@ -74,7 +75,12 @@ class ContextBuilder:
         if user_msg.room_name:
             working_context = WorkingContextView()
             recent_messages = [user_msg]
-            relationship_context = memory_context = notebook_context = ""
+            memory_context = notebook_context = ""
+            profile = (await room_profile(user_msg, relationships_store, storage=storage)
+                       if user_msg.sender_id == user_id else {})
+            relationship_context = render_room_profile(profile)
+            if request.metrics is not None:
+                request.metrics["room_card"] = bool(profile)
             skills_catalog = await asyncio.to_thread(self.skills_catalog_context)
         else:
             reads = [

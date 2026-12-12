@@ -7,10 +7,11 @@ from datetime import datetime
 import json
 
 from ..core.config import ReplyType
+from ..core.context.room import room_profile
 from ..schemas import Message, RoleType
 
 
-def transcript(messages):
+def transcript(messages, *, profile=None):
     entries = []
     for msg in messages:
         meta = msg.metadata
@@ -30,6 +31,8 @@ def transcript(messages):
             elif meta.get("addressed_elsewhere"):
                 entry["addresses_someone_else"] = True
         entries.append(entry)
+    if profile and entries:
+        entries[-1]["room_speaker"] = profile
     return json.dumps(entries, ensure_ascii=False)
 
 
@@ -92,7 +95,16 @@ class GroupChat:
                                 "Recent group messages (self marks your messages):\n" + transcript(room.messages))
                 await direct_reply(instructions, lambda: room.latest != meta["message_id"])
             elif current():
-                text = await candidate_reply(self.agent, transcript(room.messages))
+                current_message = message.model_copy(update={"metadata": {
+                    **meta, "event_namespace": self.event_namespace, "room_scoped": True,
+                }})
+                snapshot = tuple(room.messages)
+                profile = await room_profile(
+                    current_message, getattr(self.agent, "relationship_store", None), recent=snapshot,
+                )
+                if not current():
+                    return
+                text = await candidate_reply(self.agent, transcript(snapshot, profile=profile))
                 if text and current():
                     await ambient_reply(text)
 

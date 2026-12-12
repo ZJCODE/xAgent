@@ -188,7 +188,8 @@ class FeishuAdapter:
                 user_message=data["text"], user_id=ctx.user_id, sender_name=data["sender_name"],
                 channel="feishu", room_name=room, inbox_kind="user_turn", stream=False,
                 attachments=data.get("attachments"),
-                extra_message_metadata=({"room_scoped": True, "room_display_name": target["room_display_name"]}
+                extra_message_metadata=({"room_scoped": True, "room_display_name": target["room_display_name"],
+                                         "event_namespace": self.group_chat.event_namespace}
                                         if room else {"room_history_namespace": self.group_chat.archive_namespace,
                                                       "event_namespace": self.group_chat.event_namespace}),
                 channel_instructions=instructions,

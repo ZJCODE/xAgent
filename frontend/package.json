@@ -1,6 +1,6 @@
 {
   "name": "xagent-web-ui",
-  "version": "0.5.2-dev.2",
+  "version": "0.5.2-dev.3",
   "private": true,
   "type": "module",
   "scripts": {

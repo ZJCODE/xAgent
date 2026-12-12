@@ -2059,6 +2059,30 @@ class AgentChatFlowTests(unittest.IsolatedAsyncioTestCase):
 
 
 
+    async def test_addressed_feishu_turn_uses_public_profile_only(self):
+        from collections import deque
+        from xagent.integrations.feishu.adapter import FeishuAdapter
+        from xagent.components.message import MessageStorage
+        from xagent.components.memory import RelationshipStore, RelationshipCard
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            model = CapturingModelClient([(ReplyType.SIMPLE_REPLY, "ok")])
+            agent = self._build_agent(MessageStorage(str(root / "history.db")), model)
+            store = RelationshipStore(str(root / "relationships"))
+            agent.relationship_store = agent.memory_handler.relationship_store = store
+            agent.context_reports = deque()
+            await store.write_card(RelationshipCard(key="feishu:cli_test:ou", body="PRIVATE-747"))
+            (store.root / "room_profiles.json").write_text(
+                '{"feishu:cli_test":{"oc":{"feishu:cli_test:ou":["SHARED-745"]}}}')
+            adapter = FeishuAdapter(agent, {"app_id": "cli_test"}, root)
+            adapter._send = AsyncMock()
+            await adapter._handle_message(dict(group=True, chat_id="oc", thread_id="", user_id="ou",
+                                               message_id="om", text="我是谁", sender_name="林", mentioned_bot=True))
+            self.assertIn("SHARED-745", repr(model.calls))
+            self.assertNotIn("PRIVATE-747", repr(model.calls))
+            self.assertTrue(agent.context_reports[0]["room_card"])
+
     async def test_room_scoped_turn_uses_only_the_supplied_room_context(self):
         storage = InMemoryMessageStorage([Message.create("private exchange", role=RoleType.USER, sender_id="alice")])
         model_client = CapturingModelClient([(ReplyType.SIMPLE_REPLY, "group answer")])
