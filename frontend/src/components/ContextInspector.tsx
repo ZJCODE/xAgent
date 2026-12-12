@@ -14,7 +14,7 @@ export function ContextInspector({ reports }: { reports: ContextReport[] }) {
     memory_context: t("近期日记", "Recent diary"),
     notebook_context: t("笔记", "Notebook"),
     relationship_context: t("人物关系", "Relationships"),
-    working_summary: t("工作摘要", "Working summary"),
+    working_summary: t("前情摘要", "Prior context summary"),
     recalled: t("历史召回", "Historical recall"),
     history: t("近期消息", "Recent messages"),
   };

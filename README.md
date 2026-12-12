@@ -9,6 +9,10 @@ An Agent remains the same individual across conversations with one or many peopl
 
 Interact with your agents through the terminal, Web UI, voice, Weixin, or Feishu, and manage them from a unified interactive launcher.
 
+## What changed in 0.5.1
+
+The Context inspector now shows estimated token usage when collapsed. Expand it to see a responsive breakdown, including **Prior context summary**, the condensed record of earlier conversations and observations.
+
 ## What changed in 0.5.0
 
 Every conversation now uses [dynamic context](docs/dynamic-context.md). The Agent can recall relevant historical statements, distinguish current facts from dated recollections, and check the audience before drawing on private evidence. Open **Context inspector** in the Web UI runtime overview to review token estimates, reported model usage and memory selection for recent turns.

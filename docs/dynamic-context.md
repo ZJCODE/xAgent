@@ -1,4 +1,4 @@
-# Context in xAgent 0.5.0
+# Context in xAgent 0.5.1
 
 Every chat turn uses the same context builder. It combines recent conversation, working context, attributed memories and relevant historical statements within an estimated budget. The builder reads the existing experience stream and makes no additional model request.
 
@@ -16,17 +16,17 @@ The estimator uses UTF-8 bytes and a fixed image allowance. It cannot guarantee 
 
 ## Persistent context
 
-Eligible private turns load today’s and yesterday’s diary by default, the current speaker’s verified relationship card and any available working summary independently of query terms. The local diary window still respects the configured number of days. Changes to daily files and the last card invalidate their cached text. Citation checks run on every turn.
+Eligible private turns load today’s and yesterday’s diary by default, the current speaker’s verified relationship card and any available prior context summary independently of query terms. The local diary window still respects the configured number of days. Changes to daily files and the last card invalidate their cached text. Citation checks run on every turn.
 
 | Layer | Estimated token target |
 | --- | ---: |
 | Recent diary, newest end first when shortened | 2000 |
 | Speaker relationship | 1000 |
-| Working summary | 1500 |
+| Prior context summary | 1500 |
 | Matching notes | 800 |
 | Historical evidence | 800 |
 
-The 16,000-token default is shared. The builder first estimates the rendered prompt with all selected entries intact. If it fits, individual targets do not truncate anything. Otherwise the builder reclaims borrowed space from complete entries, dropping the oldest diary entries and lower-ranked matches first within each layer. Speaker headers travel with their first claim and note titles with their snippets. Single entries larger than the entire budget are omitted immediately. The builder then reduces recall, notes and older history before sacrificing the working summary, diary or card. The background summarizer controls summary length at generation time. During prompt assembly the summary stays whole. The current request must fit. Recall excludes the raw transcript selected by the renderer before budget pruning. The default 12-message target may be exceeded until compaction catches up.
+The 16,000-token default is shared. The builder first estimates the rendered prompt with all selected entries intact. If it fits, individual targets do not truncate anything. Otherwise the builder reclaims borrowed space from complete entries, dropping the oldest diary entries and lower-ranked matches first within each layer. Speaker headers travel with their first claim and note titles with their snippets. Single entries larger than the entire budget are omitted immediately. The builder then reduces recall, notes and older history before sacrificing the prior context summary, diary or card. The background summarizer controls summary length at generation time. During prompt assembly the summary stays whole. The current request must fit. Recall excludes the raw transcript selected by the renderer before budget pruning. The default 12-message target may be exceeded until compaction catches up.
 
 ## Inspect a turn
 

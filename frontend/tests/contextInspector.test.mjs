@@ -8,10 +8,11 @@ test("context inspector tracks newest and pinned reports without rendering raw d
   });
   assert.equal(h.render({reports: []}), null);
   const reports = [{at: 200, build_ms: 2, estimated_tokens: 20,
-    available: 50, content: "private body", layers: {recalled: 0}, dropped: ["recalled"]},
+    available: 50, content: "private body", layers: {recalled: 0, working_summary: 30}, dropped: ["recalled"]},
     {at: 100, build_ms: 4, provider_input: 781}];
   const tree = h.render({reports});
   assert.match(JSON.stringify(tree), /Dynamic estimate/);
+  assert.match(JSON.stringify(tree), /Prior context summary/);
   assert.doesNotMatch(JSON.stringify(tree), /private body/);
   tree.props.children[1].props.children[0].props.children[1].props.onChange({target: {value: "100"}});
   assert.match(JSON.stringify(h.render()), /781/);
