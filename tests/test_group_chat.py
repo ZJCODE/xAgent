@@ -18,7 +18,7 @@ class GroupChatTests(unittest.IsolatedAsyncioTestCase):
             for event, speaker, room, title, text, timestamp in (
                 ("example:account:1", "u", "room-a", "Garden", "Bring seeds", 100),
                 ("example:account:2", "u", "room-b", "Book club", "Bring books", 200),
-                ("example:other:3", "u", "room-a", "Other account", "wrong binding", 300),
+                ("example:other:3", "u", "room-a", "Other account", "other binding", 300),
                 ("example:account:4", "other", "room-a", "Garden", "other conversation", 400),
                 ("example:account:5", "other", None, "", "other DM", 500),
                 ("example:account:6", "u", None, "", "future DM", 8000),
@@ -34,7 +34,10 @@ class GroupChatTests(unittest.IsolatedAsyncioTestCase):
                           "event_id": "example:account:dm"}))
             handler = MessageHandler(storage)
             rows = await handler.get_recent_messages(12, current_message=dm)
-            self.assertEqual([m.content for m in rows], ["Bring seeds", "OK", "Bring books", "OK", dm.content])
+            self.assertEqual([m.content for m in rows], [
+                "Bring seeds", "OK", "Bring books", "OK", "other binding", "OK",
+                "other conversation", "OK", "other DM", "OK", dm.content,
+            ])
             self.assertEqual([m.content for m in await handler.get_recent_messages(2, current_message=dm)],
                              ["OK", dm.content])
             prompt = handler.build_turn_context_messages(rows, current_user_id="u", current_message=dm)

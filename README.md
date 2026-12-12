@@ -9,6 +9,12 @@ An Agent remains the same individual across conversations with one or many peopl
 
 Interact with your agents through the terminal, Web UI, voice, Weixin, or Feishu, and manage them from a unified interactive launcher.
 
+## What changed in 0.5.5
+
+Private turns now read and refresh the working summary even when several people or rooms share the Agent. Recent messages retain their source labels while waiting for summary coverage.
+
+**Privacy change for shared Agents** — Private turns can include other conversations and diary entries. The model decides what to disclose, so unintended disclosure is possible. Room turns, speaker cards and notebook access retain their existing restrictions.
+
 ## What changed in 0.5.4
 
 Diary entries focus on memorable moments and skip consecutive repeats. Notes keep reusable conclusions, and relationship cards preserve preferences in context. Weekly, monthly and yearly reflections can be brief.

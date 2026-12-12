@@ -7,7 +7,7 @@ from time import perf_counter
 
 from .audience import memory_scope
 from .budget import Budget, ContextOverflow, estimate, fit
-from .sharing import MEMORY_TOOLS, eligible, private_history
+from .sharing import MEMORY_TOOLS, eligible
 from ...schemas import RoleType
 from .diagnostics import record
 from .retrieval import recall
@@ -44,14 +44,9 @@ class ContextBuilder:
 
         storage = msg_handler.message_storage
         relationships_store = getattr(self.memory_handler, "relationship_store", None)
-        mixed = False
-        if user_msg.role == RoleType.USER and not user_msg.room_name:
-            check = getattr(storage, "has_other_audiences", None)
-            mixed = (not eligible(user_msg) or user_msg.channel == "feishu"
-                     or not callable(check) or await check(user_msg))
 
         async def diary():
-            if mixed and not eligible(user_msg):
+            if user_msg.role == RoleType.USER and not eligible(user_msg):
                 return ""
             return await self.memory_handler.get_recent_context()
 
@@ -62,12 +57,10 @@ class ContextBuilder:
         async def history_context():
             # Read coverage before history so the snapshot cannot cover newer
             # messages than the history used to build this turn.
-            view = WorkingContextView() if mixed else await self.working_context_for_turn()
+            view = await self.working_context_for_turn()
             recent = await msg_handler.get_recent_messages(
                 limit=AgentConfig.history_fetch_depth(self.recent_messages), current_message=user_msg,
             )
-            if mixed:
-                recent = private_history(user_msg, recent, relationships_store)
             with memory_scope(user_msg, storage, relationships_store, report=request.metrics):
                 relationships = await self.relationship_context_for_turn() if user_msg.sender_id == user_id else ""
             return view, recent, relationships
@@ -98,9 +91,6 @@ class ContextBuilder:
                 await asyncio.gather(*reads, return_exceptions=True)
                 raise
             working_context, recent_messages, relationship_context = history
-            if mixed:
-                from .sharing import attributed_diary
-                memory_context = attributed_diary(memory_context, user_msg, recent_messages)
         tool_names = self.tool_manager.select_tool_names(channel=user_msg.channel)
         tool_specs = self.tool_manager.select_tool_specs(channel=user_msg.channel)
         if user_msg.room_name:
@@ -154,6 +144,6 @@ class ContextBuilder:
             record(start, request.metrics, overflow=True, available=available)
             raise
         input_messages = msg_handler.sanitize_input_messages(list(iteration_messages))
-        record(start, request.metrics, restricted=mixed, room=bool(user_msg.room_name), history=len(recent_messages), sent_estimate=estimate(input_messages),
+        record(start, request.metrics, room=bool(user_msg.room_name), history=len(recent_messages), sent_estimate=estimate(input_messages),
                inputs=len(input_messages), **metrics, **stats)
         return tool_specs, instructions, iteration_messages, input_messages

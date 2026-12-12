@@ -185,23 +185,15 @@ class RecallTests(unittest.IsolatedAsyncioTestCase):
         for value in ("daily-entry", "speaker-card", "work-state", "unique-806"):
             self.assertNotIn(value, result)
 
-    async def test_recent_cache_and_scoped_paragraphs(self):
+    async def test_recent_diary_cache(self):
         from datetime import date, timedelta
         from xagent.components.memory import MarkdownMemory
-        from xagent.core.context.sharing import attributed_diary
         diary = MarkdownMemory(str(self.storage.path.parent / "diary"))
         today = date.today()
-        old = await self.say("山谷手册的校验码是青竹806")
-        other = await self.say("另一人专属的资料不能出现在这里", "b")
-        current = await self.say("hello")
-        await diary.append_daily(old.content, today - timedelta(days=1))
+        await diary.append_daily("Yesterday", today - timedelta(days=1))
         self.assertEqual(len(await diary.read_recent_dailies(2)), 1)
-        await diary.append_daily(other.content, today)
-        entries = await diary.read_recent_dailies(2)
-        self.assertEqual(len(entries), 2)
-        visible = attributed_diary("\n\n".join(v for _, v in entries), current, [old, other])
-        self.assertIn(old.content, visible)
-        self.assertNotIn(other.content, visible)
+        await diary.append_daily("Today", today)
+        self.assertEqual(len(await diary.read_recent_dailies(2)), 2)
         diary.daily_path(today).write_text("changed", encoding="utf8")
         self.assertEqual((await diary.read_recent_dailies(2))[-1][1], "changed")
         diary.daily_path(today).unlink()
@@ -427,27 +419,49 @@ class RecallTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("深圳", text)
         self.assertNotIn("杭州", text)
 
-    async def test_multi_user_prompt_does_not_leak_other_raw_messages_or_summary(self):
+    async def test_mixed_private_turn_keeps_gap_until_summary_is_refreshed(self):
         from types import SimpleNamespace
         from unittest.mock import AsyncMock
         from xagent.core.context.builder import ContextBuilder
-        from xagent.core.working_context import WorkingContextView
+        from xagent.core.working_context import WorkingContextCompactor, WorkingContextState, WorkingContextStore
         from xagent.core.tooling.manager import ToolManager
-        await self.say("robotics mine")
-        current = await self.say("robotics")
-        self.assertFalse(await self.storage.has_other_audiences(current))
-        await self.say("robotics private-b", "b")
-        await self.say("robotics private-room", room_name="r")
-        current = await self.say("robotics update")
-        self.assertTrue(await self.storage.has_other_audiences(current))
+
+        await self.say("covered-original")
+        store = WorkingContextStore(self.storage.path.parent / ".working_context.json")
+        store.write(WorkingContextState(summary="earlier-summary", covers_through_cursor=1))
+        summarizer = SimpleNamespace(summarize=AsyncMock(return_value="refreshed-summary"))
+        compactor = WorkingContextCompactor(store=store, message_storage=self.storage,
+                                            summarizer=summarizer, hot_window=12)
+        gap = [f"uncovered-{i:02d}" for i in range(11)]
+        for text in gap:
+            await self.say(text, "b", "voice")
+        await self.say("room-detail", "c", "feishu", room_name="eng",
+                       metadata={"event_namespace": "feishu:app", "sender_name": "Lin"})
+        for i in range(10):
+            await self.say(f"recent-{i}")
+        current = await self.say("continue", channel="weixin")
         builder = ContextBuilder(
-            AsyncMock(return_value=""), AsyncMock(return_value=""),
-            lambda: "", AsyncMock(return_value=WorkingContextView("private-summary", 2)), lambda names: "",
-            SimpleNamespace(get_recent_context=AsyncMock(return_value="private-diary")), 10, False,
+            AsyncMock(return_value=""), AsyncMock(return_value=""), lambda: "",
+            compactor.view_for_turn, lambda names: "",
+            SimpleNamespace(get_recent_context=AsyncMock(return_value="daily-entry")), 12, False,
             ToolManager(), None, 1024, {})
-        output = await builder.build(ContextRequest(self.handler, current, "a"))
-        self.assertIn("robotics mine", str(output[-1]))
-        self.assertNotIn("private-", str(output[-1]))
+        first = str((await builder.build(ContextRequest(self.handler, current, "a")))[-1])
+        await compactor.wait_for_refresh()
+        for value in [*gap, "earlier-summary", "room-detail", "[speaker=b]", "[channel=voice]",
+                      "[speaker=Lin(c)]", "[namespace=feishu:app]", "[room=eng]"]:
+            self.assertIn(value, first)
+        self.assertNotIn("covered-original", first)
+        self.assertEqual(store.read().covers_through_cursor, 12)
+        self.assertEqual([r["content"] for r in summarizer.summarize.await_args.kwargs["records"]], gap)
+
+        dm = await self.say("next", channel="feishu", metadata={
+            "event_namespace": "feishu:app", "room_history_namespace": "app"})
+        second = str((await builder.build(ContextRequest(self.handler, dm, "a")))[-1])
+        await compactor.wait_for_refresh()
+        self.assertIn("refreshed-summary", second)
+        self.assertNotIn("uncovered-", second)
+        self.assertIn("room-detail", second)
+        self.assertIn("continue", second)
 
     async def test_private_card_follows_speaker_and_explicit_binding(self):
         from xagent.components.memory import RelationshipCard, RelationshipStore

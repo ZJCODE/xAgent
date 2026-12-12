@@ -690,7 +690,6 @@ export interface ContextReport {
   direct_card_claims?: number;
   room_card?: boolean;
   bounded?: string[];
-  restricted?: boolean;
   room?: boolean;
   searches?: number;
   search_hits?: number;

@@ -201,7 +201,7 @@ class MessageHandler:
             meta = current_message.metadata
             if meta.get("room_history_namespace") and meta.get("event_namespace"):
                 return await self.message_storage.recent_private_history(
-                    current_message, meta["room_history_namespace"], meta["event_namespace"], limit)
+                    current_message, meta["room_history_namespace"], limit)
         recent = getattr(self.message_storage, "get_recent_experience", self.message_storage.get_messages)
         return await recent(limit)
 

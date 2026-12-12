@@ -25,8 +25,6 @@ export function ContextInspector({ reports }: { reports: ContextReport[] }) {
     if (report?.room && key === "relationship_context")
       return t("暂无群内可用信息", "No room-visible details");
     if (report?.room) return t("群聊不加载", "Excluded in rooms");
-    if (report?.restricted && (key === "memory_context" || key === "working_summary"))
-      return t("受共享范围限制", "Limited by audience");
     if (key === "recalled" && report?.unavailable) return t("检索不可用", "Unavailable");
     if (key === "recalled" && report?.eligible === false) return t("本轮跳过", "Skipped");
     const reason: Record<string, string> = {

@@ -243,7 +243,7 @@ class FeishuTransportTests(unittest.IsolatedAsyncioTestCase):
                 dm = Message(channel=turn["channel"], sender_id=turn["user_id"], content=turn["user_message"],
                              metadata=turn["extra_message_metadata"])
                 history = await MessageHandler(adapter.agent.message_storage).get_recent_messages(12, current_message=dm)
-                self.assertEqual([m.content for m in history], [] if thread else ["有人在不", "在呢"])
+                self.assertEqual([m.content for m in history], ["有人在不", "在呢"])
                 if history:
                     self.assertEqual([m.experience_content() for m in history], ["[示例群] 有人在不", "[示例群] 在呢"])
             emit("om_group", "oc_group", group=True, mention=True)

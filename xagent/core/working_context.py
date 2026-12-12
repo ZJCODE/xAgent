@@ -166,7 +166,8 @@ class WorkingContextSummarizer:
         return AgentConfig.EXPERIENCE_PERSPECTIVE_RULES + "\n" + """Compress earlier conversation into a working context summary for an ongoing agent turn.
 
 This is NOT a diary and NOT first-person life narrative.
-Preserve speaker attribution, explicit recipients, private/group settings, open commitments, unfinished tasks, key identifiers/paths, and decisions.
+Keep each fact with its speaker attribution, recipient, channel, app namespace and room when available. Keep different conversations distinct.
+Preserve open commitments, unfinished tasks, key identifiers/paths, and decisions.
 Omit feelings, style, and tool-output dumps unless a concrete fact is still needed.
 Write concise bullet-like prose. Prefer the language of the conversation.
 Return only the summary text."""

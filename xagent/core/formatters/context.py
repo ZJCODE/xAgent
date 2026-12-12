@@ -129,11 +129,12 @@ def format_experience_header(record: dict, timestamp: str | None, *, live: bool)
             if recipient:
                 header += f"[to={recipient}]"
 
-    channel = record.get("channel")
-    if not live:
-        channel = clean(channel)
+    channel = clean(record.get("channel"))
     if channel:
         header += f"[channel={channel}]"
+    namespace = clean(metadata.get("event_namespace"))
+    if namespace:
+        header += f"[namespace={namespace}]"
     room = record.get("room_name")
     safe_room = clean(room)
     if safe_room or (live and room):
