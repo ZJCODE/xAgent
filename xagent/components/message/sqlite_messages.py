@@ -556,6 +556,34 @@ class MessageStorage:
                 return False
         return await asyncio.to_thread(read)
 
+    async def relationship_evidence(self, peers, texts):
+        """Bounded candidates only. The caller must verify audience and full text."""
+        from .recall_index import exact_ids
+
+        if not peers or not texts:
+            return []
+
+        def read():
+            ids = []
+            if self._recall_path.exists():
+                ids = exact_ids(self._recall_path, peers, texts, time.monotonic() + .04)
+            with self._connect() as db:
+                db.execute("PRAGMA busy_timeout=5")
+                # Include recent private messages while the background index catches up.
+                for peer in peers:
+                    rows = db.execute("""
+                        SELECT id FROM messages
+                        WHERE json_extract(message_json,'$.channel')=?
+                          AND json_extract(message_json,'$.sender_id')=?
+                          AND json_extract(message_json,'$.role')='user'
+                          AND json_extract(message_json,'$.room_name') IS NULL
+                          AND timestamp < ? ORDER BY timestamp DESC LIMIT 64
+                    """, (peer.channel, peer.sender_id, peer.timestamp))
+                    ids.extend(row[0] for row in rows)
+            return set(ids)
+
+        return await self.evidence_by_ids(await asyncio.to_thread(read))
+
     async def evidence_by_ids(self, ids):
         keys = tuple(ids)
         if not keys:

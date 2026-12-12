@@ -195,7 +195,14 @@ def _edit_relationship_claims(
             raise ValueError("Each judgment must be one non-empty line.")
         body = body.strip()
         if prior is None and body in original_counts:
-            continue  # An unchanged observation needs no new record.
+            # A new, independently cited observation can repair a unique legacy claim.
+            # Never replace an existing citation or guess between duplicate paragraphs.
+            if original_counts[body] == 1:
+                old = next(c for c in original.values() if c.body == body)
+                if not old.messages and old.id not in edited and set(refs) <= person_ids:
+                    result[old.id] = RelationshipClaim(old.id, body, tuple(refs))
+                    edited.add(old.id)
+            continue
         claim_id = prior.id if prior else uuid4().hex
         result[claim_id] = RelationshipClaim(claim_id, body, tuple(refs))
     claims = list(result.values())

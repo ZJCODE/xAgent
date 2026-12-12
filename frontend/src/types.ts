@@ -687,6 +687,7 @@ export interface SkillApiErrorDetail {
 }
 
 export interface ContextReport {
+  relationship?: { total: number; verified: number; recovered: number; uncited: number; rejected: number };
   bounded?: string[];
   restricted?: boolean;
   room?: boolean;

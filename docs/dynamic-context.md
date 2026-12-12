@@ -1,4 +1,4 @@
-# Context in xAgent 0.5.1
+# Dynamic context in xAgent
 
 Every chat turn uses the same context builder. It combines recent conversation, working context, attributed memories and relevant historical statements within an estimated budget. The builder reads the existing experience stream and makes no additional model request.
 
@@ -15,6 +15,10 @@ Set these optional environment variables before starting the Agent.
 The estimator uses UTF-8 bytes and a fixed image allowance. It cannot guarantee model-specific token counts. If the initial input cannot fit, the turn ends with an explicit input error. With a configured window, a later oversized tool or steering update stops before the next provider call. Earlier actions are not rolled back. No tool pairs are truncated. Debug logging for xagent.core.context.diagnostics shows timing, estimates, candidate counts and removed layers without prompt bodies. Selected is measured before budget pruning.
 
 ## Persistent context
+
+The Context inspector counts verified facts before budget trimming. For the current speaker’s card, the Agent can recover a missing citation when the entire claim matches an earlier permitted private message after trimming whitespace. It checks the first 64 uncited claims, skips text under four characters, text over 8192 characters and questions ending in ? or ？. The background index adds hashed full-message keys. Recent messages are checked during backfill. Cached matches always require a live source check. This recovery lasts only for the turn and never overrides a failed citation.
+
+For paraphrases, a later memory update can attach new evidence to the same claim ID when the person independently confirms the entire fact. The update does not infer a citation from keyword overlap or document-level references.
 
 Eligible private turns load today’s and yesterday’s diary by default, the current speaker’s verified relationship card and any available prior context summary independently of query terms. The local diary window still respects the configured number of days. Changes to daily files and the last card invalidate their cached text. Citation checks run on every turn.
 
