@@ -28,13 +28,13 @@ from ..schemas import (
 )
 from ..schemas.attachment import dedupe_attachments
 from ..tools import (
-    create_read_note_tool,
+    create_read_memory_tool,
     create_search_memory_tool,
-    create_search_note_tool,
     create_see_image_tool,
 )
+from .memory_access import MemoryAccess
 from .context.budget import Budget, ContextOverflow, estimate
-from .context.diagnostics import measured
+from .context.diagnostics import TurnTiming, measured
 from .context.audience import memory_scope
 from .context.builder import ContextBuilder, ContextRequest
 from .config import AgentConfig, ReplyType
@@ -209,15 +209,9 @@ class Agent:
         self.working_context_compactor = self._build_working_context_compactor(message_dir)
 
         bound_tools = list(tools or [])
-        bound_tools.extend([
-            create_search_memory_tool(
-                memory=self.markdown_memory,
-                is_enabled=True,
-                message_storage=self.message_storage,
-            ),
-            create_search_note_tool(store=self.note_store),
-            create_read_note_tool(store=self.note_store),
-        ])
+        memory_access = MemoryAccess(self.markdown_memory, self.message_storage, self.note_store,
+                                     self.relationship_store)
+        bound_tools.extend([create_search_memory_tool(memory_access), create_read_memory_tool(memory_access)])
         if self.supports_vision:
             bound_tools.append(create_see_image_tool(workspace_dir=str(self.workspace_dir)))
         self.tool_manager = ToolManager(tools=bound_tools)
@@ -829,7 +823,7 @@ class Agent:
         channel = inbox_item.channel
         trace_metadata = {key: user_metadata[key] for key in (
             "turn_id", "event_id", "event_namespace", "run_id", "scheduled_run_id", "attempt_id",
-            "task_id", "source", "room_display_name",
+            "task_id", "source", "room_display_name", "memory_policy",
         ) if key in user_metadata}
         msg_handler = self.message_handler
         model_name = getattr(self, "model", AgentConfig.DEFAULT_MODEL)
@@ -855,6 +849,7 @@ class Agent:
                 return payload
 
             report = {}
+            timing = TurnTiming(report)
             try:
                 tool_specs, instructions, iteration_messages, input_messages = await self._build_turn_context(
                     metrics=report,
@@ -867,6 +862,7 @@ class Agent:
                 if hasattr(self, "context_reports"):
                     self.context_reports.appendleft(report)
                 self.inbox.close_steering()
+                timing.log(trace_metadata.get("turn_id"))
                 yield turn_error(code=ERROR_INVALID_INPUT, cause=exc,
                                  message="This request exceeds the estimated context budget. Shorten the input or adjust the configured window.")
                 yield {"type": "done"}
@@ -907,6 +903,7 @@ class Agent:
                 )
 
             def end_turn(*events: dict):
+                timing.log(trace_metadata.get("turn_id"))
                 self.inbox.close_steering()
                 yield from events
                 if held_error is not None:
@@ -955,6 +952,7 @@ class Agent:
                         if estimate([input_messages, instructions, tool_specs]) > available:
                             report["overflow"] = True
                             self.inbox.close_steering()
+                            timing.log(trace_metadata.get("turn_id"))
                             yield turn_error(code=ERROR_INVALID_INPUT, cause=ContextOverflow(),
                                              message="The updated turn exceeds the configured model window. Earlier tools may already have run.")
                             yield {"type": "done"}
@@ -977,7 +975,7 @@ class Agent:
                     instructions=instructions,
                     stream=stream,
                 )
-                async for model_event in measured(events, report if iteration_index == 0 else None):
+                async for model_event in measured(events, report if iteration_index == 0 else None, timing):
                     if model_event.type in {"delta", "text"} and model_event.delta:
                         delta = model_event.delta
                         text_parts.append(delta)
@@ -985,6 +983,7 @@ class Agent:
                             if not message_started:
                                 if not delta.strip():
                                     continue
+                                timing.first_text()
                                 message_started = True
                                 yield self._message_start_event(message_id, "assistant")
                                 delta = "".join(text_parts)
@@ -1002,6 +1001,7 @@ class Agent:
                             model_error["stop_reason"] = error.details
                         break
 
+                timing.finish_model()
                 if model_error is not None:
                     if text_parts:
                         model_error.update(message_id=message_id, partial_content="".join(text_parts))
@@ -1056,9 +1056,10 @@ class Agent:
                         tool_event["retry_safety"] = getattr(self.tool_manager.get_tool(tool_event["name"]), "retry_safety", "external")
                         yield tool_event
 
+                    batch_start = len(iteration_messages)
                     with memory_scope(user_msg, self.message_storage,
                                       getattr(self, "relationship_store", None),
-                                      getattr(self, "memory_handler", None), report):
+                                      report=report):
                         tool_result = await self.tool_executor.handle_tool_calls(
                             tool_calls,
                             iteration_messages,
@@ -1068,6 +1069,7 @@ class Agent:
                             room_name=room_name,
                             inbox_kind=inbox_item.kind.value,
                         )
+                    timing.tools(tool_calls, iteration_messages[batch_start:])
                     pending_see_image_paths = getattr(
                         self.tool_executor, "pending_see_image_paths", None
                     )
@@ -1089,6 +1091,8 @@ class Agent:
                                 delivered_paths.add(path)
                                 attachments.append(attachment)
                         if tool_result.content or attachments:
+                            if (tool_result.content or "").strip():
+                                timing.first_text()
                             artifact_message_id = self._turn_message_id(user_msg, iteration_index, suffix="image")
                             for event in self._message_events(
                                 message_id=artifact_message_id,
@@ -1143,6 +1147,8 @@ class Agent:
                     # and the sender's own stream carries that reply.
                     drain_steers = self.inbox.close_steering()
                     phase = "interim" if drain_steers else "final"
+                    if cleaned_text.strip():
+                        timing.first_text()
                     for event in self._message_events(
                         message_id, phase, cleaned_text, started=message_started,
                         attachments=extracted_attachments or None,

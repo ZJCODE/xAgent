@@ -1497,6 +1497,27 @@ class AgentChatFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(decision.should_reply)
         self.assertIsNone(decision.reason)
 
+    async def test_efficiency_metrics_cover_non_memory_tools_without_caching(self):
+        from collections import deque
+        client = CapturingModelClient([
+            (ReplyType.TOOL_CALL, [FakeToolCall("lookup", '{"b":2,"a":"private-419"}')]),
+            (ReplyType.TOOL_CALL, [FakeToolCall("lookup", '{"a":"private-419", "b": 2}', "call-2")]),
+            (ReplyType.SIMPLE_REPLY, "Done"),
+        ])
+        agent = self._build_agent(InMemoryMessageStorage(), client)
+        agent.context_reports = deque()
+        with self.assertLogs("xagent.core.context.diagnostics", level="INFO") as logs:
+            self.assertEqual(await Agent.chat(agent, user_message="lookup", user_id="bob"), "Done")
+        report = agent.context_reports[0]
+        self.assertEqual(len(report["model_ms"]), 3)
+        self.assertGreaterEqual(report["first_text_ms"], 0)
+        self.assertEqual(report["tool_calls"], 2)
+        self.assertEqual(report["repeat_calls"], 1)
+        self.assertEqual(report["tool_chars"], 2 * len("lookup result"))
+        self.assertEqual(len(agent.tool_executor.seen_input_messages), 2)
+        for secret in ("private-419", "lookup result"):
+            self.assertNotIn(secret, str(report) + str(logs.output))
+
     async def test_chat_keeps_tool_messages_transient_inside_loop(self):
         storage = InMemoryMessageStorage()
         model_client = CapturingModelClient([
@@ -1682,6 +1703,8 @@ class AgentChatFlowTests(unittest.IsolatedAsyncioTestCase):
             memory_handler=FakeMemoryHandler(),
         )
 
+        from collections import deque
+        agent.context_reports = deque()
         response = await Agent.chat(
             agent,
             user_message="Stream this",
@@ -1692,6 +1715,9 @@ class AgentChatFlowTests(unittest.IsolatedAsyncioTestCase):
 
         collected = [chunk async for chunk in response]
         self.assertEqual(collected, ["Hel", "lo"])
+        self.assertEqual(len(agent.context_reports[0]["model_ms"]), 1)
+        self.assertEqual(agent.context_reports[0]["tool_calls"], 0)
+        self.assertGreaterEqual(agent.context_reports[0]["first_text_ms"], 0)
         self.assertEqual(model_client.stream_calls, [True])
         self.assertEqual(storage.messages[-1].content, "Hello")
 
@@ -2059,7 +2085,7 @@ class AgentChatFlowTests(unittest.IsolatedAsyncioTestCase):
 
 
 
-    async def test_addressed_feishu_turn_uses_public_profile_only(self):
+    async def test_addressed_feishu_turn_separates_personal_and_shared_context(self):
         from collections import deque
         from xagent.integrations.feishu.adapter import FeishuAdapter
         from xagent.components.message import MessageStorage
@@ -2080,7 +2106,10 @@ class AgentChatFlowTests(unittest.IsolatedAsyncioTestCase):
             await adapter._handle_message(dict(group=True, chat_id="oc", thread_id="", user_id="ou",
                                                message_id="om", text="我是谁", sender_name="林", mentioned_bot=True))
             self.assertIn("SHARED-745", repr(model.calls))
-            self.assertNotIn("PRIVATE-747", repr(model.calls))
+            self.assertIn("PRIVATE-747", repr(model.calls))
+            self.assertIn("private_background", repr(model.calls))
+            self.assertNotIn("PRIVATE-747", repr(agent.context_reports))
+            self.assertNotIn("PRIVATE-747", repr(adapter._send.await_args_list))
             self.assertTrue(agent.context_reports[0]["room_card"])
 
     async def test_room_scoped_turn_uses_only_the_supplied_room_context(self):
@@ -2632,7 +2661,7 @@ class ToolExecutorTransientTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(tool_message["role"], "tool")
         self.assertEqual(tool_message["tool_call_id"], "call-1")
-        self.assertEqual(tool_message["content"], '{"value": "ok"}')
+        self.assertEqual(tool_message["content"], '{"value":"ok"}')
         self.assertIsNone(display_result)
         self.assertEqual(storage.messages, [])
 

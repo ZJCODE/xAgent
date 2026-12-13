@@ -134,8 +134,13 @@ class RecallTests(unittest.IsolatedAsyncioTestCase):
         await self.storage.clear_messages()
         self.assertFalse((await recall(request, []))[0])
 
+    async def history(self, current, terms, report=None):
+        from xagent.core.context.audience import memory_scope
+        from xagent.tools.memory_tool import create_search_memory_tool
+        with memory_scope(current, self.storage, None, report=report):
+            return str((await create_search_memory_tool(None)(terms, source="messages"))["results"])
+
     async def test_rank_before_limit_and_incremental(self):
-        from xagent.core.context.audience import MemoryScope
         old = await self.say("星云计划的联络暗号是银杏六号")
         await self.storage.add_messages([
             old.model_copy(update={"content": f"其他项目的联络暗号是代号{i}", "metadata": {}})
@@ -153,12 +158,11 @@ class RecallTests(unittest.IsolatedAsyncioTestCase):
         await self.storage._index_task
         await self.storage.stop_indexing()
         current = await self.say("ATLAS")
-        scope = MemoryScope(self.storage, [current])
-        self.assertIn("上线", await scope.search(["café-atlas_4.2"], None))
-        self.assertIn("上线", await scope.search(["atlas"], None))
+        self.assertIn("上线", await self.history(current, ["café-atlas_4.2"]))
+        self.assertIn("上线", await self.history(current, ["atlas"]))
         with self.storage._connect() as db:
             db.execute("DELETE FROM messages WHERE id=1")
-        self.assertNotIn("银杏六号", await scope.search(["星云计划"], None))
+        self.assertNotIn("银杏六号", await self.history(current, ["星云计划"]))
 
     async def test_resident_layers_and_covered_evidence(self):
         from types import SimpleNamespace
@@ -200,13 +204,11 @@ class RecallTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(await diary.read_recent_dailies(2)), 1)
 
     async def test_search_metrics(self):
-        from xagent.core.context.audience import MemoryScope
         await self.say("unique archive")
         current = await self.say("hello")
         report = {}
-        scope = MemoryScope(self.storage, [current], report=report)
-        await scope.search(["archive"], None)
-        await scope.search(["absent"], None)
+        await self.history(current, ["archive"], report)
+        await self.history(current, ["absent"], report)
         self.assertEqual(report, {"searches": 2, "search_hits": 1})
 
     async def test_link_requires_binding(self):
@@ -299,8 +301,8 @@ class RecallTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_tools_check_explicit_message_sources(self):
         from xagent.components.memory import NoteStore, Note
-        from xagent.tools.note_tool import create_search_note_tool, create_read_note_tool
-        from xagent.tools.memory_tool import create_search_memory_tool
+        from xagent.tools.memory_tool import create_search_memory_tool, create_read_memory_tool
+        from xagent.core.memory_access import MemoryAccess
         from xagent.core.context.audience import memory_scope, active_scope
         await self.say("robotics mine")
         await self.say("robotics private", "b")
@@ -315,27 +317,28 @@ class RecallTests(unittest.IsolatedAsyncioTestCase):
         await notes.write(Note(id="202601010004", title="Mine", body="First.\n\nSecond.",
                                source={"claims": {"First.": [1]}},
                                links=("202601010000", "202601010003")))
-        search = create_search_note_tool(notes)
-        read = create_read_note_tool(notes)
+        search = create_search_memory_tool(MemoryAccess(notes=notes))
+        read = create_read_memory_tool(MemoryAccess(notes=notes))
         history = create_search_memory_tool(None, message_storage=self.storage)
         with memory_scope(current, self.storage, None):
-            self.assertEqual((await search())["total"], 2)
-            self.assertEqual((await read("202601010003"))["status"], "not_found")
-            opened = await read("202601010004")
+            self.assertEqual(len((await search(source="notes"))["results"]), 2)
+            self.assertEqual((await read("notes:202601010003"))["status"], "not_found")
+            opened = await read("notes:202601010004")
             self.assertEqual(opened["note"]["links"], ["202601010000"])
-            self.assertEqual([n["id"] for n in opened["neighbours"]], ["202601010000"])
-            self.assertEqual((await read("202601010002"))["status"], "not_found")
-            text = (await history(["robotics"]))["results"]
+            self.assertEqual([n["ref"] for n in opened["neighbours"]], ["notes:202601010000"])
+            self.assertEqual((await read("notes:202601010002"))["status"], "not_found")
+            text = str((await history(["robotics"]))["results"])
             self.assertIn("mine", text)
             self.assertNotIn("private", text)
             await self.storage.clear_messages()
-            self.assertEqual((await search())["total"], 0)
+            self.assertEqual(len((await search(source="notes"))["results"]), 0)
         self.assertIsNone(active_scope.get())
 
     async def test_mixed_note_only_exposes_readable_paragraphs(self):
         from xagent.components.memory import NoteStore, Note
         from xagent.core.context.audience import active_scope, memory_scope
-        from xagent.tools.note_tool import create_read_note_tool, create_search_note_tool
+        from xagent.tools.memory_tool import create_search_memory_tool, create_read_memory_tool
+        from xagent.core.memory_access import MemoryAccess
 
         await self.say("SQLite")
         await self.say("secret", "b")
@@ -345,17 +348,16 @@ class RecallTests(unittest.IsolatedAsyncioTestCase):
         note = await store.create(Note(id="", title="secret", keys=("SQLite", "secret"),
                                        body="\n\n".join(claims), source={"claims": claims}))
         with memory_scope(current, self.storage, None):
-            result = (await create_read_note_tool(store)(note.id))["note"]
+            result = (await create_read_memory_tool(MemoryAccess(notes=store))("notes:" + note.id))["note"]
             self.assertEqual(result["body"], "SQLite offline")
             self.assertEqual(result["source"], {"claims": {"SQLite offline": [1]}, "messages": [1]})
             self.assertNotIn("secret", str(result))
-            self.assertFalse((await create_search_note_tool(store)(["secret"]))["notes"])
+            self.assertFalse((await create_search_memory_tool(MemoryAccess(notes=store))(["secret"], source="notes"))["results"])
             visible = await active_scope.get().notes(await store.snapshot())
             self.assertEqual(visible.recall("SQLite")[0].body, result["body"])
         self.assertEqual(await store.read(note.id), note)
 
     async def test_room_recalls_only_live_same_speaker_facts(self):
-        from unittest.mock import patch
         from xagent.components.memory import NoteStore, Note, RelationshipCard, RelationshipStore
         from xagent.core.context.room import room_profile
 
@@ -375,11 +377,12 @@ class RecallTests(unittest.IsolatedAsyncioTestCase):
         await store.write_card(RelationshipCard(key="feishu:app:a", body="Private impression"))
         await notes.create(Note(id="", title="private title", keys=("SQLite",),
                                 body="\n\n".join(claims), source={"claims": claims}))
-        with patch.object(store, "read_card", side_effect=AssertionError("opened private portrait")):
-            profile = await room_profile(current, store, storage=self.storage, notes=notes, recent=[])
+        profile = await room_profile(current, store, storage=self.storage, notes=notes, recent=[])
+        self.assertEqual(profile.pop("private_background")[0]["impression"], "Private impression")
         self.assertEqual(profile, {"remembered_in_this_room": ["known fact"]})
         await self.storage.clear_messages()
-        self.assertFalse(await room_profile(current, store, storage=self.storage, notes=notes, recent=[]))
+        profile = await room_profile(current, store, storage=self.storage, notes=notes, recent=[])
+        self.assertNotIn("remembered_in_this_room", profile)
 
     async def test_proactive_receipt_checked_before_delivery(self):
         from unittest.mock import AsyncMock
@@ -407,10 +410,11 @@ class RecallTests(unittest.IsolatedAsyncioTestCase):
         current = await self.say("我现在住在哪里？")
         req = ContextRequest(self.handler, current, "a")
         text, stats = await recall(req, [current])
-        from xagent.core.context.audience import MemoryScope
-        self.assertIn("2023-01-02", text)
-        self.assertNotIn("Latest explicit statement", text)
-        evidence = await MemoryScope(self.storage, [current]).search(["住在", "搬到"], None)
+        self.assertIn("2024-01-02", text)
+        self.assertIn("杭州", text)
+        self.assertNotIn("深圳", text)
+        self.assertNotIn("北京", text)
+        evidence = await self.history(current, ["住在", "搬到"])
         self.assertIn("杭州", evidence)
         self.assertIn("深圳", evidence)
         self.assertNotIn("上海", evidence)
@@ -560,9 +564,9 @@ class RecallTests(unittest.IsolatedAsyncioTestCase):
                                  12, False, ToolManager(), None, 1024, {})
         request = ContextRequest(self.handler, current, "a", metrics=report)
         output = str((await builder.build(request))[-1])
-        for expected in ("Lin", "project lead", "room quote"):
+        for expected in ("Lin", "project lead", "room quote", "private_background", "private-card"):
             self.assertIn(expected, output)
-        for hidden in ("private", "other-role", "thread-only", "thread quote", "other member",
+        for hidden in ("private history", "other-role", "thread-only", "thread quote", "other member",
                        "other-app-role", "wrong app", "weixin:primary", "never"):
             self.assertNotIn(hidden, output)
         self.assertTrue(report["room_card"])

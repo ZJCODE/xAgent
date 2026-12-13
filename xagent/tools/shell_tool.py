@@ -2,10 +2,11 @@ import asyncio
 import functools
 import logging
 import os
+from pathlib import Path
 from typing import Dict, Optional
 
 from xagent.core.config import AgentConfig
-from xagent.core.tooling.guards import WorkspaceEscapeError, resolve_workspace_cwd
+from xagent.core.tooling.guards import WorkspaceEscapeError, memory_command_hint, resolve_workspace_cwd
 from xagent.utils.tool_decorator import function_tool
 
 logger = logging.getLogger(__name__)
@@ -54,8 +55,9 @@ def _truncate(text: str, max_size: int) -> str:
 @function_tool(
     name="run_command",
     description=(
-        "Run a shell command in your workspace and return stdout, stderr, and exit code "
-        "(default cwd is your workspace; output is capped and truncated)."
+        "Run a focused workspace command. Returns stdout, stderr and exit code. "
+        "Filter large output at the source. "
+        "For conversation history or diary recall use memory tools instead."
     ),
     param_descriptions={
         "command": "Shell command to execute.",
@@ -113,6 +115,9 @@ async def _run_shell_command(
     if workspace_root:
         try:
             cwd = resolve_workspace_cwd(working_directory, workspace_root)
+            hint = memory_command_hint(command, cwd, Path(workspace_root).expanduser().resolve())
+            if hint:
+                return {"stdout": "", "stderr": hint, "return_code": -1}
         except WorkspaceEscapeError as exc:
             return {
                 "stdout": "",

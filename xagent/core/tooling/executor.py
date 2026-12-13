@@ -246,7 +246,10 @@ class ToolExecutor:
             elif isinstance(result, dict) and result.get("type") == "see_image" and result.get("status") == "error":
                 preview = output = str(result.get("message") or "see_image failed")
             else:
-                preview = output = json.dumps(result, ensure_ascii=False) if isinstance(result, (dict, list)) else str(result)
+                preview = output = (
+                    json.dumps(result, ensure_ascii=False, separators=(",", ":"))
+                    if isinstance(result, (dict, list)) else str(result)
+                )
                 if is_generated_image_result(result):
                     output = generated_image_description(name, result)
                 elif is_artifact_attachment_result(result):

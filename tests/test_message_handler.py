@@ -332,7 +332,7 @@ class MessageHandlerMemoryContextTests(unittest.TestCase):
         self.assertIn("Current speaker: Joy", context_messages[2]["content"])
         self.assertIn("Current time: 2026-05-14 09:30", context_messages[2]["content"])
         self.assertIn("what Joy just said", context_messages[2]["content"])
-        self.assertIn("Reply to the current situation in Joy's language from this exchange.", context_messages[2]["content"])
+        self.assertIn("Focus on what Joy just said.", context_messages[2]["content"])
         self.assertNotIn("Never rely on Markdown image embeds", context_messages[2]["content"])
 
     def test_channel_instructions_are_a_separate_named_layer(self):

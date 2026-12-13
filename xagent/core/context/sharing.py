@@ -38,7 +38,7 @@ def linked_audiences(current, store):
     return result[:3]
 
 
-MEMORY_TOOLS = frozenset({"search_memory", "read_note", "search_note"})
+MEMORY_TOOLS = frozenset({"search_memory", "read_memory"})
 
 
 class RoomMemoryGuard:
@@ -47,7 +47,15 @@ class RoomMemoryGuard:
     async def pre_execute(self, ctx):
         from ..tooling.guards import ToolGuardResult
         if ctx.room_name and ctx.name in MEMORY_TOOLS:
-            return ToolGuardResult.deny("Personal memory tools are unavailable in a room.")
+            from .audience import active_scope
+            from .room import room_key
+            scope = active_scope.get()
+            room = scope.room if scope else None
+            if (room and room_key(room)
+                    and room.room_name == ctx.room_name and room.channel == ctx.channel
+                    and room.sender_id == ctx.user_id):
+                return ToolGuardResult.allow()
+            return ToolGuardResult.deny("Memory requires a verified group speaker.")
         return ToolGuardResult.allow()
 
     async def post_execute(self, ctx, result):
@@ -66,3 +74,34 @@ def permits_delivery(source, recipient):
     if source.role == RoleType.USER:
         return source.sender_id == recipient.user_id
     return source.role == RoleType.ENVIRONMENT and source.recipient_id == recipient.user_id
+
+
+def room_evidence(room, row, participants):
+    """Only attributed statements in the exact room can support group notebook claims."""
+    return (row.type == MessageType.MESSAGE and row.role == RoleType.USER
+            and row.channel == room.channel and row.room_name == room.room_name
+            and row.metadata.get("event_namespace") == room.metadata.get("event_namespace")
+            and row.timestamp < room.timestamp and row.sender_id in participants
+            and not is_scheduled_work(row.metadata) and row.metadata.get("memory_policy") != "never")
+
+
+def conversation_visible(row, peers, room=None):
+    """Only explicitly addressed replies count as evidence of a conversation."""
+    if room and row.room_name:
+        participants = {p.sender_id for p in peers if p.channel == room.channel
+                        and p.metadata.get("event_namespace") == room.metadata.get("event_namespace")}
+        return bool(row.content) and room_evidence(room, row, participants)
+    meta = row.metadata or {}
+    if (row.type != MessageType.MESSAGE or row.room_name or meta.get("room_scoped")
+            or meta.get("memory_policy") == "never" or is_scheduled_work(meta)
+            or row.role not in (RoleType.USER, RoleType.ASSISTANT) or not row.content):
+        return False
+    if peers is None:  # Standalone local storage queries, outside an Agent turn.
+        return True
+    if row.role == RoleType.USER:
+        return any(same_audience(peer, row) for peer in peers)
+    return any(
+        eligible(peer) and row.channel == peer.channel and row.recipient_id == peer.sender_id
+        and meta.get("event_namespace") == peer.metadata.get("event_namespace")
+        and row.timestamp <= peer.timestamp for peer in peers
+    )

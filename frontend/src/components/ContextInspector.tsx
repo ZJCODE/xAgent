@@ -39,6 +39,13 @@ export function ContextInspector({ reports }: { reports: ContextReport[] }) {
   const usage = report.available && report.available > 0 && report.estimated_tokens != null
     ? Math.round(100 * report.estimated_tokens / report.available) : null;
   const metrics = [
+    ...(report.model_ms ? [
+      [t("首字耗时", "First text"), report.first_text_ms == null ? "—" : number(report.first_text_ms) + " ms"],
+      [t("模型轮次", "Model rounds"), number(report.model_ms.length)],
+      [t("工具调用", "Tool calls"), number(report.tool_calls)],
+      [t("重复请求", "Repeat calls"), number(report.repeat_calls)],
+      [t("工具返回字符", "Tool characters"), number(report.tool_chars)],
+    ] : []),
     [t("构建耗时", "Build time"), report.build_ms + " ms"],
     [t("服务端输入", "Provider input"), number(report.provider_input)],
     [t("服务端输出", "Provider output"), number(report.provider_output)],
@@ -62,10 +69,13 @@ export function ContextInspector({ reports }: { reports: ContextReport[] }) {
           </select>
         </label>
         <dl>{metrics.map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{value}</dd></div>)}</dl>
-        <small>{t("仅统计首轮模型请求。— 表示服务未返回用量。", "First model request only. A dash means usage is unavailable.")}</small>
+        {!!report.model_ms?.length && <small>
+          {t("各轮模型耗时", "Model time per round")} (ms) · {report.model_ms.map(ms => number(ms)).join(" → ")}
+        </small>}
+        <small>{t("服务端用量仅统计首轮。— 表示暂无数据。", "Provider usage covers the first round only. A dash means unavailable.")}</small>
         {!!report.searches && <small>{t(
-          `后续主动搜索 ${report.searches} 次，返回 ${report.search_hits ?? 0} 条原文`,
-          `Follow-up searches: ${report.searches}, quotes returned: ${report.search_hits ?? 0}`,
+          `后续主动搜索 ${report.searches} 次，返回 ${report.search_hits ?? 0} 条结果`,
+          `Follow-up searches: ${report.searches}, results: ${report.search_hits ?? 0}`,
         )}</small>}
         {report.overflow && <strong>{t("预计超出上下文预算", "Estimated budget exceeded")}</strong>}
         {report.available != null && report.estimated_tokens != null && <>
@@ -80,8 +90,8 @@ export function ContextInspector({ reports }: { reports: ContextReport[] }) {
               </div>)}
           </div>
           {report.room && report.room_card && !dropped.has("relationship_context") &&
-            <small>{t("群聊 · 仅使用当前说话人在本群可见的信息",
-              "Group chat · Only this speaker’s room-visible details are included")}</small>}
+            <small>{t("群聊 · 可能包含说话人和被提及者的私人背景",
+              "Group chat · May include private background on the speaker and people mentioned")}</small>}
           {!report.room && report.direct_card_chars != null && !dropped.has("relationship_context") &&
             <small>{t(`私聊 · 已读取说话人的人物卡，共 ${report.direct_card_chars} 字符（裁剪前）`,
               `Direct message · Read speaker card directly, ${report.direct_card_chars} characters before trimming`)}</small>}

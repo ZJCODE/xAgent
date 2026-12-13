@@ -527,7 +527,7 @@ class MemoryHandler:
 
         Deliberately an index, not the notebook: key-recalled notes carry a
         title and one snippet line so the model can decide whether to open
-        them with ``read_note``.
+        them with ``read_memory``.
         """
         query = str(current_text or "").strip()
         if not query:
@@ -554,7 +554,7 @@ class MemoryHandler:
 
     @staticmethod
     def _format_notebook_row(note: "Note") -> str:
-        header = f"- ({note.id}) {note.title}"
+        header = f"- (notes:{note.id}) {note.title}"
         text = " ".join((note.body or "").split())
         if not text:
             return header

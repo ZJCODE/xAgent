@@ -26,7 +26,7 @@ def create_see_image_tool(*, workspace_dir: str):
         name="see_image",
         description=(
             "Open an existing workspace image so you can see it on this turn. "
-            "Use when a stored file should be looked at again. "
+            "Skip if already visible and unchanged. "
             "This does not describe the image and does not send it to the user; "
             "use attach_artifact to deliver a file."
         ),

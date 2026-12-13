@@ -29,7 +29,7 @@ async def related_judgments(handler, current, rows, query, existing):
         for note in await notes.search(terms, limit=5):
             for body, refs in note.source.get("claims", {}).items():
                 if body in note.body:
-                    add("Note " + escape(note.id), body, refs)
+                    add("notes:" + escape(note.id), body, refs)
     # A diary has no per-paragraph audience. Confirm dates of exact quotes only.
     if isinstance(diary, MarkdownMemory):
         for row in rows[:2]:

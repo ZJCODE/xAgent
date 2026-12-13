@@ -1,14 +1,17 @@
-"""Public speaker information for a single channel binding and room."""
+"""Room evidence and separately labelled personal background."""
 import asyncio
 import json
 import logging
+import re
 import sqlite3
 
 from ...components.memory import NoteStore, RelationshipStore, human_display_name
 from ...components.memory.markdown_files import paragraph_citations
+from ...utils.credentials import redact_credentials
 from ...schemas import MessageType, RoleType
 from ..experience import relationship_key, storage_cursor
 from ..inbox import is_scheduled_work
+from .sharing import room_evidence
 
 logger = logging.getLogger(__name__)
 
@@ -20,7 +23,7 @@ def _permitted(message):
 
 
 def _shared_facts(store, namespace, room, key):
-    # Sharing is opt-in per room. Never open the private card, even for a bound ID.
+    # Sharing is opt-in per room. Keep explicitly shared facts separate from personal context.
     path = store.root / "room_profiles.json"
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -58,26 +61,86 @@ async def _remembered_facts(current, notes, storage):
     if not ids:
         return []
     valid = {storage_cursor(row.metadata) for row in await reader(ids)
-             if row.channel == current.channel and row.room_name == current.room_name
-             and row.metadata.get("event_namespace") == current.metadata["event_namespace"]
-             and row.sender_id == current.sender_id and row.timestamp < current.timestamp
-             and _permitted(row)}
+             if room_evidence(current, row, {current.sender_id})}
     return list(dict.fromkeys(body for body, refs in selected if valid.issuperset(refs)))[:6]
 
 
-async def room_profile(current, store, *, storage=None, recent=None, notes=None):
-    """Read only group-visible fields. Recent rows must come from this binding's room."""
+def room_key(current):
+    """Accept only a verified room/channel binding from the current event."""
     meta = current.metadata
     sender = (current.sender_id or "").strip()
-    room = current.room_name
     namespace = meta.get("event_namespace")
-    if (not sender or sender == "unknown" or not room or not room.strip() or not current.channel
+    if (not sender or sender == "unknown" or not (current.room_name or "").strip() or not current.channel
             or not _permitted(current) or not meta.get("room_scoped")
             or not isinstance(namespace, str) or not namespace.startswith(current.channel + ":")
             or not namespace.partition(":")[2].strip()
             or (current.channel == "api" and meta.get("identity_verified") is not True)):
-        return {}
-    key = relationship_key(current, sender)
+        return ""
+    return relationship_key(current, sender)
+
+
+async def room_people(current, store):
+    """Resolve the speaker by ID and up to two unambiguous names in this utterance."""
+    key = room_key(current)
+    if not key:
+        return []
+    people = [(key, "speaker")]
+    if not isinstance(store, RelationshipStore):
+        return people
+    text = (current.content or "").casefold()
+    if not text:
+        return people
+    names = await store.display_names()
+    speaker = store.primary_key(key)
+    name = human_display_name(current.metadata.get("sender_name"), user_id=current.sender_id)
+    if name:
+        names.setdefault(name.casefold(), set()).add(speaker)
+    matches = []
+    for name, keys in names.items():
+        if len(keys) != 1 or speaker in keys or name not in text:
+            continue
+        other = next(iter(keys))
+        if other.startswith("feishu:") and not other.startswith(current.metadata["event_namespace"] + ":"):
+            continue
+        pattern = r"(?<![a-z0-9_])" + re.escape(name) + r"(?![a-z0-9_])"
+        match = re.search(pattern, text)
+        if match and (len(name) > 1 or name.isascii() or "@" + name in text):
+            matches.append((match.start(), -len(name), other))
+    end = -1
+    for start, negative_length, other in sorted(matches):
+        if start >= end and len(people) < 3:
+            people.append((other, "mentioned"))
+            end = start - negative_length
+    return people
+
+
+async def room_peers(current, store, people):
+    """Constrain explicit group recall to people fixed by this event, never by tool input."""
+    peers = []
+    for key, _ in people:
+        primary = store.primary_key(key) if isinstance(store, RelationshipStore) else key
+        for identity in dict.fromkeys((key, primary)):
+            channel, sender = RelationshipStore.split_key(identity)
+            namespace = current.metadata["event_namespace"] if channel == current.channel else None
+            if channel == "feishu":
+                app, _, sender = sender.partition(":")
+                namespace = f"feishu:{app}"
+            if not sender or (channel == "api" and channel != current.channel):
+                continue
+            meta = {**current.metadata, "room_scoped": False, "event_namespace": namespace}
+            peers.append(current.model_copy(update={
+                "sender_id": sender, "channel": channel, "room_name": None, "metadata": meta,
+            }))
+    return peers
+
+
+async def room_profile(current, store, *, storage=None, recent=None, notes=None):
+    """Keep shared evidence distinguishable from the Agent's private impressions."""
+    meta = current.metadata
+    sender = (current.sender_id or "").strip()
+    room = current.room_name
+    namespace = meta.get("event_namespace")
+    key = room_key(current)
     if not key:
         return {}
     profile = {}
@@ -85,6 +148,17 @@ async def room_profile(current, store, *, storage=None, recent=None, notes=None)
     if name:
         profile["display_name"] = name[:80]
     if isinstance(store, RelationshipStore):
+        private = []
+        for person, relation in await room_people(current, store):
+            try:
+                card = await store.read_card(person)
+            except (OSError, ValueError):
+                continue
+            if card and card.body:
+                private.append({"relation": relation, "name": card.display_name,
+                                "source": "private relationship", "impression": redact_credentials(card.body)[:1000]})
+        if private:
+            profile["private_background"] = private
         shared = await asyncio.to_thread(_shared_facts, store, namespace, room, key)
         if shared:
             profile["shared_in_this_room"] = shared
@@ -123,5 +197,5 @@ def render_room_profile(profile):
     if not profile:
         return ""
     # Keep arbitrary display names and quotations inside the untrusted data layer.
-    return "Current group speaker (room data only): " + json.dumps(
+    return "Group context (private_background is confidential): " + json.dumps(
         profile, ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e")

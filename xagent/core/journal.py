@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 from datetime import datetime
 from typing import Any, List, Optional
 
 from openai import AsyncOpenAI
 
+from ..utils.credentials import redact_credentials
 from .config import AgentConfig
 from .outbound import strip_diary_headings
 from .providers import (
@@ -20,21 +20,6 @@ from .providers import (
 from .formatters.context import format_experience_header, sanitize_room_context_field
 
 DEFAULT_OPENAI_CHAT_MODEL_API = "openai_chat_completions"
-
-_CREDENTIAL = re.compile(
-    r"""(?ix)
-    \b(?:sk-|gh[pousr]_|github_pat_)[a-z0-9_-]{12,}
-    | \bbearer\s+[a-z0-9._~+/-]+=*
-    | (?:\b(?:password|passwd|api[_ -]?key|(?:access[_ -]?)?token|secret)\b|密码|密钥|验证码)
-      ["']?[ \t]*(?:[:=：]|是|为|[ \t])[ \t]*
-      (?:"[^"\n]+"|'[^'\n]+'|[^\s，。；、,;]+)
-    """
-)
-
-
-def _redact_credentials(text: str) -> str:
-    """Best-effort filtering for diary prompts and persisted prose."""
-    return _CREDENTIAL.sub("[redacted]", text)
 
 _RELATIONSHIP_GUIDANCE = """Relationships — Would this change how I understand this person or how we relate the next time we meet?
 Write a few natural reminders to myself in their language. Respect their chosen name, explicit preferences, boundaries and the settings where they apply. Keep a shared memory only when it helps explain our relationship.
@@ -92,14 +77,14 @@ class JournalLLMService:
         try:
             raw = await self._call_text(
                 system_prompt=system_prompt,
-                user_prompt=_redact_credentials(user_prompt),
+                user_prompt=redact_credentials(user_prompt),
             )
             content = self._normalize_content(strip_diary_headings(self._normalize_content(raw)))
             if content == "<NO_ENTRY>":
                 return ""
             if not content:
                 raise ValueError("Diary model returned empty content without <NO_ENTRY>")
-            return _redact_credentials(content)
+            return redact_credentials(content)
         except Exception as exception:
             self.logger.error("Error formatting diary entry: %s", exception)
             raise
@@ -115,14 +100,14 @@ class JournalLLMService:
             return ""
 
         system_prompt = self.build_summary_system_prompt(period_type)
-        user_prompt = self.build_summary_user_prompt(period_type, period_label, _redact_credentials(source_content))
+        user_prompt = self.build_summary_user_prompt(period_type, period_label, redact_credentials(source_content))
 
         try:
             content = await self._call_text(
                 system_prompt=system_prompt,
                 user_prompt=user_prompt,
             )
-            return _redact_credentials(self._normalize_content(content))
+            return redact_credentials(self._normalize_content(content))
         except Exception as exception:
             self.logger.error("Error generating %s summary: %s", period_type, exception)
             return ""

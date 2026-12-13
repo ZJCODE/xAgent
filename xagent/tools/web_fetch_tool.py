@@ -200,8 +200,8 @@ def create_web_fetch_tool(fetch_config: Optional[dict] = None):
         retry_safety="read_only",
         name="web_fetch",
         description=(
-            "Fetch a known web page URL and extract readable main text. "
-            "Use when the URL is known; if the page is unknown and web_search is available, search first. "
+            "Fetch a known URL directly for its main text. "
+            "After search, open only sources needed for detail or verification. "
             "May return little content for JavaScript-heavy pages. Cite the source URL when using fetched information."
         ),
         param_descriptions={

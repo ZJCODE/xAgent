@@ -51,7 +51,7 @@ class AgentConfigPromptTests(unittest.TestCase):
         prompt = AgentConfig.build_turn_reply_prompt("alice")
 
         self.assertIn("what alice just said", prompt)
-        self.assertIn("Reply to the current situation", prompt)
+        self.assertEqual(prompt.count("alice"), 1)
         self.assertNotIn("user needs now", prompt)
 
     def test_base_agent_prompt_declares_independent_self_boundary(self):
@@ -60,7 +60,9 @@ class AgentConfigPromptTests(unittest.TestCase):
         self.assertEqual(prompt.count(AgentConfig.EXPERIENCE_PERSPECTIVE_RULES), 1)
         self.assertIn("Your identity, memory, and judgment are your own", prompt)
         self.assertIn("present audience according to relationship, trust, and consent", prompt)
-        self.assertIn("Your diary records your first-person recollections. Relationship cards and notebook conclusions draw directly on original experiences", prompt)
+        self.assertIn("first-person diary for events, notes for conclusions and portraits for impressions", prompt)
+        self.assertIn("Answer from context when sufficient", prompt)
+        self.assertIn("Stop when the task is complete", prompt)
         self.assertNotIn("write_note", prompt)
 
     def test_decision_prompt_preserves_agent_owned_participation(self):
@@ -81,7 +83,7 @@ class AgentConfigPromptTests(unittest.TestCase):
     def test_turn_reply_prompt_requires_attachment_delivery_for_images(self):
         prompt = AgentConfig.build_turn_reply_prompt("alice")
 
-        self.assertIn("Reply to the current situation in alice's language", prompt)
+        self.assertIn("Focus on what alice just said", prompt)
         self.assertNotIn("Never rely on Markdown image embeds", prompt)
 
     def test_memory_defaults_are_internal_balanced_values(self):
@@ -1619,8 +1621,8 @@ provider:
             self.assertIsNotNone(runner.agent.memory_handler.note_store)
             self.assertNotIn("write_note", runner.agent.tools)
             self.assertNotIn("update_note", runner.agent.tools)
-            self.assertIn("search_note", runner.agent.tools)
-            self.assertIn("read_note", runner.agent.tools)
+            self.assertFalse({"search_note", "read_note", "read_diary"} & set(runner.agent.tools))
+            self.assertIn("read_memory", runner.agent.tools)
             self.assertIn("search_memory", runner.agent.tools)
             self.assertIn("see_image", runner.agent.tools)
             self.assertNotIn("write_memory", runner.agent.tools)

@@ -11,7 +11,7 @@ from .sharing import MEMORY_TOOLS, eligible
 from ...schemas import RoleType
 from .diagnostics import record
 from .retrieval import recall
-from .room import render_room_profile, room_profile
+from .room import render_room_profile, room_key, room_profile
 
 from ..config import AgentConfig
 from ..handlers.message import MessageHandler
@@ -94,9 +94,11 @@ class ContextBuilder:
         tool_names = self.tool_manager.select_tool_names(channel=user_msg.channel)
         tool_specs = self.tool_manager.select_tool_specs(channel=user_msg.channel)
         if user_msg.room_name:
-            tool_names = [name for name in tool_names if name not in MEMORY_TOOLS]
+            allowed = MEMORY_TOOLS if user_msg.sender_id == user_id and room_key(user_msg) else set()
+            hidden = MEMORY_TOOLS - allowed
+            tool_names = [name for name in tool_names if name not in hidden]
             tool_specs = [spec for spec in tool_specs or []
-                          if ToolManager._tool_spec_name(spec) not in MEMORY_TOOLS] or None
+                          if ToolManager._tool_spec_name(spec) not in hidden] or None
         workspace_context = self.workspace_context(tool_names)
         instructions = msg_handler.build_instruction_messages(
             tool_names=tool_names,

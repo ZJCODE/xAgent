@@ -287,8 +287,7 @@ class BaseAgentRunner:
             names.append("web_search")
         if isinstance(images, dict) and normalize_image_generation_provider(images.get("provider")) != IMAGE_GENERATION_PROVIDER_NONE:
             names.append("generate_image")
-        names.extend(["read_skill", "device", "search_memory"])
-        names.extend(["search_note", "read_note"])
+        names.extend(["read_skill", "device", "search_memory", "read_memory"])
         vision_enabled = (
             supports_vision
             if supports_vision is not None

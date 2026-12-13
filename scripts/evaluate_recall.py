@@ -7,7 +7,8 @@ import tempfile
 
 from xagent.components.message.recall_index import rebuild
 from xagent.components.message.sqlite_messages import MessageStorage
-from xagent.core.context.audience import MemoryScope
+from xagent.core.context.audience import memory_scope
+from xagent.tools.memory_tool import create_search_memory_tool
 from xagent.core.context.models import ContextRequest
 from xagent.core.context.retrieval import recall
 from xagent.core.handlers.message import MessageHandler
@@ -75,8 +76,10 @@ async def evaluate():
             if expected - ids or bad:
                 misses += 1
                 if i in probes:
-                    active = await MemoryScope(storage, [current]).search(probes[i], None)
-                    active_ids = set(map(int, re.findall(r"messages:(\d+)", active)))
+                    with memory_scope(current, storage, None):
+                        active = (await create_search_memory_tool(None)(
+                            query=list(probes[i]), source="messages"))["results"]
+                    active_ids = {int(hit["ref"].split(":")[1]) for hit in active}
                     if expected <= active_ids and not foreign & active_ids:
                         recovered += 1
                 print(f"case={i} missing={sorted(expected - ids)} forbidden={sorted(bad)}")

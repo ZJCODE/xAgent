@@ -259,7 +259,7 @@ class SubconsciousLoopTests(unittest.TestCase):
             return_value="I spent the morning dialling in the grinder."
         )
         agent.memory_handler.get_notebook_context = AsyncMock(
-            return_value="[pinned]\n- (202608190930) Grinder reads two clicks coarse"
+            return_value="[pinned]\n- (notes:202608190930) Grinder reads two clicks coarse"
         )
 
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1140,7 +1140,7 @@ class FixedIntervalAndLedgerTests(unittest.IsolatedAsyncioTestCase):
         await loop.maybe_think()
         initial_nb = next(m["content"] for m in calls[0]["messages"] if m.get("name") == AgentConfig.SUBCONSCIOUS_NOTEBOOK_NAME)
         initial_rel = next(m["content"] for m in calls[0]["messages"] if m.get("name") == AgentConfig.SUBCONSCIOUS_RELATIONSHIPS_NAME)
-        self.assertIn("(202605010900)", initial_nb)
+        self.assertIn("(notes:202605010900)", initial_nb)
         self.assertNotIn("[Passing association from earlier notes]", initial_nb)
         self.assertNotIn("weixin:old_friend", initial_rel)
 
@@ -1149,7 +1149,7 @@ class FixedIntervalAndLedgerTests(unittest.IsolatedAsyncioTestCase):
         quiet_nb_1 = next(m["content"] for m in calls[1]["messages"] if m.get("name") == AgentConfig.SUBCONSCIOUS_NOTEBOOK_NAME)
         quiet_rel_1 = next(m["content"] for m in calls[1]["messages"] if m.get("name") == AgentConfig.SUBCONSCIOUS_RELATIONSHIPS_NAME)
         self.assertIn("[Passing association from earlier notes]", quiet_nb_1)
-        self.assertIn("(202604101200) Clock drift on edge nodes", quiet_nb_1)
+        self.assertIn("(notes:202604101200) Clock drift on edge nodes", quiet_nb_1)
         self.assertIn("[Passing recollection of someone you know]", quiet_rel_1)
         self.assertIn("weixin:old_friend", quiet_rel_1)
 
@@ -1157,4 +1157,4 @@ class FixedIntervalAndLedgerTests(unittest.IsolatedAsyncioTestCase):
         loop._next_think_at = 0
         await loop.maybe_think()
         quiet_nb_2 = next(m["content"] for m in calls[2]["messages"] if m.get("name") == AgentConfig.SUBCONSCIOUS_NOTEBOOK_NAME)
-        self.assertIn("(202603011800) Rainy Sunday tea shop", quiet_nb_2)
+        self.assertIn("(notes:202603011800) Rainy Sunday tea shop", quiet_nb_2)

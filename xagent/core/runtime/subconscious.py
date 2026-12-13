@@ -1215,8 +1215,8 @@ class SubconsciousLoop:
             try:
                 all_notes = await list_notes()
                 live_notes = [n for n in (all_notes or []) if not getattr(n, "is_empty", False)]
-                shown = [n for n in live_notes if f"({n.id})" in notebook_context]
-                unseen = [n for n in live_notes if f"({n.id})" not in notebook_context]
+                shown = [n for n in live_notes if f"(notes:{n.id})" in notebook_context]
+                unseen = [n for n in live_notes if f"(notes:{n.id})" not in notebook_context]
                 if unseen:
                     shown_ids = {n.id for n in shown}
                     linked_ids = {link for n in shown for link in getattr(n, "links", ())}

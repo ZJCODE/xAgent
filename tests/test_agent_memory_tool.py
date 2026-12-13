@@ -23,49 +23,49 @@ class MemoryToolTests(unittest.IsolatedAsyncioTestCase):
         await self.memory.append_daily("Meeting with Alice about project X")
         tool = create_search_memory_tool(self.memory, is_enabled=True)
         result = await tool(query=["Alice"])
-        self.assertIn("Alice", result["results"])
-        self.assertIn(f"[daily {date.today().isoformat()}]", result["results"])
-        self.assertNotIn(str(self.memory.root), result["results"])
-        self.assertNotIn(".md:", result["results"])
+        self.assertIn("Alice", str(result["results"]))
+        self.assertIn(f"diary:{date.today().isoformat()}", str(result["results"]))
+        self.assertNotIn(str(self.memory.root), str(result["results"]))
+        self.assertNotIn(".md:", str(result["results"]))
 
     async def test_search_memory_disabled(self):
         tool = create_search_memory_tool(self.memory, is_enabled=False)
         result = await tool(query=["anything"])
-        self.assertFalse(result["enabled"])
+        self.assertFalse(result["status"] == "ok")
 
     async def test_search_memory_date_range(self):
         today = date.today()
         await self.memory.append_daily("Entry for today", target_date=today)
         tool = create_search_memory_tool(self.memory, is_enabled=True)
         result = await tool(date=today.isoformat())
-        self.assertIn("Entry for today", result["results"])
-        self.assertIn(f"[daily {today.isoformat()}]", result["results"])
-        self.assertNotIn(str(self.memory.root), result["results"])
+        self.assertIn("Entry for today", str(result["results"]))
+        self.assertIn(f"diary:{today.isoformat()}", str(result["results"]))
+        self.assertNotIn(str(self.memory.root), str(result["results"]))
 
     async def test_search_memory_multi_terms_or_match(self):
         await self.memory.append_daily("Jun 推荐了几本关于阅读的书，周末一起讨论")
         await self.memory.append_daily("完全无关的天气记录")
         tool = create_search_memory_tool(self.memory, is_enabled=True)
         result = await tool(query=["Jun", "书", "阅读", "推荐"])
-        self.assertIn("Jun", result["results"])
-        self.assertIn("书", result["results"])
-        self.assertNotIn("天气记录", result["results"])
-        self.assertNotIn(str(self.memory.root), result["results"])
+        self.assertIn("Jun", str(result["results"]))
+        self.assertIn("书", str(result["results"]))
+        self.assertNotIn("天气记录", str(result["results"]))
+        self.assertNotIn(str(self.memory.root), str(result["results"]))
 
     async def test_search_memory_multi_terms_partial_hits(self):
         await self.memory.append_daily("Jun 喜欢爬山和摄影")
         tool = create_search_memory_tool(self.memory, is_enabled=True)
         result = await tool(query=["Jun", "喜欢", "爱好", "兴趣"])
-        self.assertIn("Jun", result["results"])
-        self.assertIn("喜欢", result["results"])
+        self.assertIn("Jun", str(result["results"]))
+        self.assertIn("喜欢", str(result["results"]))
 
     async def test_search_memory_ranks_higher_cooccurrence_first(self):
         await self.memory.append_daily("书架上落了灰")
         await self.memory.append_daily("Jun 推荐阅读《三体》这本书")
         tool = create_search_memory_tool(self.memory, is_enabled=True)
-        result = await tool(query=["Jun", "书", "阅读", "推荐"], context_lines=0)
-        jun_pos = result["results"].find("Jun")
-        shelf_pos = result["results"].find("书架")
+        result = await tool(query=["Jun", "书", "阅读", "推荐"])
+        jun_pos = str(result["results"]).find("Jun")
+        shelf_pos = str(result["results"]).find("书架")
         self.assertGreaterEqual(jun_pos, 0)
         self.assertGreaterEqual(shelf_pos, 0)
         self.assertLess(jun_pos, shelf_pos)
@@ -90,10 +90,10 @@ class MemoryToolTests(unittest.IsolatedAsyncioTestCase):
             )
             result = await tool(query=["deployment"])
 
-            self.assertIn("deployment", result["results"])
-            self.assertIn("Q3 deployment plan", result["results"])
-            self.assertIn("speaker=alice", result["results"])
-            self.assertTrue(result["enabled"])
+            self.assertIn("deployment", str(result["results"]))
+            self.assertIn("Q3 deployment plan", str(result["results"]))
+            self.assertIn("speaker=alice", str(result["results"]))
+            self.assertTrue(result["status"] == "ok")
         finally:
             os.unlink(db_path)
 
@@ -119,10 +119,10 @@ class MemoryToolTests(unittest.IsolatedAsyncioTestCase):
             )
             result = await tool(query=["Telos"])
 
-            self.assertIn("Telos", result["results"])
-            self.assertIn("你知道我是谁不", result["results"])
-            self.assertIn("speaker=Telos(", result["results"])
-            self.assertTrue(result["enabled"])
+            self.assertIn("Telos", str(result["results"]))
+            self.assertIn("你知道我是谁不", str(result["results"]))
+            self.assertIn("speaker=Telos(", str(result["results"]))
+            self.assertTrue(result["status"] == "ok")
         finally:
             os.unlink(db_path)
 
@@ -148,10 +148,10 @@ class MemoryToolTests(unittest.IsolatedAsyncioTestCase):
             )
             result = await tool(query=["refactor"])
 
-            self.assertIn("refactor", result["results"])
-            self.assertIn("Morning standup", result["results"])
-            self.assertIn("Message Store", result["results"])
-            self.assertIn("JWT validation", result["results"])
+            self.assertIn("refactor", str(result["results"]))
+            self.assertIn("Morning standup", str(result["results"]))
+            self.assertIn("messages:", str(result["results"]))
+            self.assertIn("JWT validation", str(result["results"]))
         finally:
             os.unlink(db_path)
 
@@ -177,8 +177,8 @@ class MemoryToolTests(unittest.IsolatedAsyncioTestCase):
             )
             result = await tool(query=["SSL"])
 
-            self.assertIn("SSL certificate", result["results"])
-            self.assertIn("speaker=assistant", result["results"])
+            self.assertIn("SSL certificate", str(result["results"]))
+            self.assertIn("speaker=ME", str(result["results"]))
         finally:
             os.unlink(db_path)
 
@@ -209,7 +209,7 @@ class MemoryToolTests(unittest.IsolatedAsyncioTestCase):
             )
             result = await tool(query=["API documentation"], date=today_str)
 
-            self.assertIn("API documentation", result["results"])
+            self.assertIn("API documentation", str(result["results"]))
         finally:
             os.unlink(db_path)
 
@@ -218,8 +218,8 @@ class MemoryToolTests(unittest.IsolatedAsyncioTestCase):
         await self.memory.append_daily("Legacy entry: old project notes")
         tool = create_search_memory_tool(self.memory, is_enabled=True)
         result = await tool(query=["project notes"])
-        self.assertIn("project notes", result["results"])
-        self.assertNotIn("Message Store", result["results"])
+        self.assertIn("project notes", str(result["results"]))
+        self.assertNotIn("messages:", str(result["results"]))
 
     async def test_search_messages_caps_result_count(self):
         with tempfile.NamedTemporaryFile(suffix=".sqlite3", delete=False) as tmp:
@@ -287,8 +287,8 @@ class MemoryToolTests(unittest.IsolatedAsyncioTestCase):
             result = await tool(query=["budget-cap"])
             blocks = [
                 block
-                for block in result["results"].split("\n---\n")
-                if "budget-cap" in block
+                for block in result["results"]
+                if "budget-cap" in block["text"]
             ]
             self.assertLessEqual(len(blocks), 20)
         finally:

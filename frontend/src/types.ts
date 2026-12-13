@@ -687,6 +687,11 @@ export interface SkillApiErrorDetail {
 }
 
 export interface ContextReport {
+  first_text_ms?: number;
+  model_ms?: number[];
+  tool_calls?: number;
+  repeat_calls?: number;
+  tool_chars?: number;
   direct_card_chars?: number;
   room_card?: boolean;
   bounded?: string[];

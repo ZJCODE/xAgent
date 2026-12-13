@@ -17,6 +17,7 @@ import logging
 import re
 import tempfile
 import time
+from datetime import date, timedelta
 from pathlib import Path
 
 import httpx
@@ -112,7 +113,12 @@ async def measure(provider, case, sample):
                     tools=[create_read_skill_tool(storage)], system_prompt="你是一名细心的中文助手。",
                 )
                 init_ms = elapsed(init_start)
+                day = date.today() - timedelta(days=2)
+                if case == "diary":
+                    await agent.markdown_memory.append_daily(
+                        f"今天完成了青榆交接演练，验收编号 {token}，用时 {minutes} 分钟。", day)
                 await agent.note_store.write(Note(
+                    source={"diary": ["2025-01-01"]} if case == "tools" else {},
                     id="202501010101", title="青榆回执", keys=("青榆",),
                     body=("办理前请核实完整记录。摘要只用于定位，最终交接数据以末段为准。" * 14
                           + f"\n\n验收口令：{token}。有效时长：{minutes}分钟。"),
@@ -129,7 +135,7 @@ async def measure(provider, case, sample):
                         message, display = await execute(raw)
                     finally:
                         row["duration_ms"] = elapsed(start)
-                    if call.name in {"read_skill", "read_note", "search_note"}:
+                    if call.name in {"read_skill", "read_memory", "search_memory"}:
                         try:
                             row["arguments"] = json.loads(call.arguments)
                             result = json.loads(message["content"])
@@ -138,11 +144,11 @@ async def measure(provider, case, sample):
                         else:
                             if isinstance(result, dict):
                                 row["status"] = result.get("status")
-                                if call.name == "read_note":
+                                if call.name == "read_memory":
                                     body = (result.get("note") or {}).get("body", "")
                                     row["contains_expected_facts"] = token in body and f"{minutes}分钟" in body
-                                elif call.name == "search_note":
-                                    row["match_count"] = len(result.get("notes", []))
+                                elif call.name == "search_memory":
+                                    row["match_count"] = len(result.get("results", []))
                     return message, display
 
                 agent.tool_executor.execute_single = timed_tool
@@ -166,6 +172,7 @@ async def measure(provider, case, sample):
                 prompt = (
                     "请用一句中文提醒同事：原定周三的演示改到周五下午三点。只给我可以直接发送的消息。"
                     if case == "plain" else
+                    "前天发生了什么？" if case == "diary" else
                     "请按 handoff-check 技能帮我核对本次交接。只回复验收口令和有效分钟数。"
                 )
                 first_by_id = {}
@@ -192,6 +199,9 @@ async def measure(provider, case, sample):
         checks = [re.search(p, answer or "") for p in (r"(周|星期|礼拜)三", r"(周|星期|礼拜)五",
                                                        r"(下午\s*[3三]|15[:：]00)", "演示")]
         checks.append(not tools)
+    elif case == "diary":
+        checks = ["交接" in (answer or ""), len(tools) == 1 and tools[0]["name"] == "read_memory"
+                  and tools[0].get("arguments", {}).get("ref") == f"diary:{day}"]
     else:
         reply = (answer or "").upper()
         checks = [
@@ -207,7 +217,7 @@ async def measure(provider, case, sample):
 async def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path)
-    parser.add_argument("--case", choices=["plain", "tools", "both"], default="both")
+    parser.add_argument("--case", choices=["plain", "tools", "diary", "both"], default="both")
     parser.add_argument("--samples", type=int, default=1)
     parser.add_argument("--start", type=int, default=1)
     args = parser.parse_args()

@@ -128,6 +128,7 @@ class RelationshipStore:
     def __init__(self, relationships_dir: str) -> None:
         self.root = Path(relationships_dir).expanduser()
         self._last_card = None
+        self._name_cache = {}
         binding_file = self.root / "bindings.yaml"
         self.bindings = yaml.safe_load(binding_file.read_text(encoding="utf-8")) if binding_file.exists() else {}
         if not isinstance(self.bindings, dict) or any(
@@ -208,6 +209,31 @@ class RelationshipStore:
             if card is not None and not card.is_empty:
                 cards.append(card)
         return cards
+
+    async def display_names(self) -> dict[str, set[str]]:
+        """Index names, including collisions. Cache only file stamps and identity fields."""
+        return await asyncio.to_thread(self._display_names_sync)
+
+    def _display_names_sync(self):
+        names = {}
+        cache = {}
+        for path in self._list_paths_sync(self.root):
+            try:
+                stat = path.stat()
+                stamp = (path, stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size)
+                saved = self._name_cache.get(stamp)
+                if saved is not None:
+                    key, name = saved
+                else:
+                    card = self.parse(self._read_text_sync(path))
+                    key, name = card.key, card.display_name.casefold()
+                if key and name and path == self.card_path(key):
+                    names.setdefault(name, set()).add(self.primary_key(key))
+                cache[stamp] = key, name
+            except (OSError, ValueError, yaml.YAMLError):
+                continue
+        self._name_cache = cache
+        return names
 
     async def list_keys(self) -> List[str]:
         """List the person keys of all stored cards."""

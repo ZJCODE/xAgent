@@ -4,12 +4,33 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from ...components.message.recall_index import keywords
+from ..experience import storage_cursor
 
 
 @dataclass(frozen=True)
 class Plan:
     direct: tuple[str, ...]
     period: tuple[float, float] | None
+    statement: re.Pattern | None = None
+
+
+# Narrow first-person questions only. Preserve open-ended and dated recall.
+_CURRENT = (
+    (r"我(?:现在|目前)?住(?:在)?哪|where do i (?:currently )?live",
+     "住在 搬到 搬去 住进 live moved",
+     r"^(?:我(?:现在|目前|已经|刚刚|刚)?(?:住在|搬到|搬去|住进)|i(?:'ve| have)? (?:now |just )?(?:live in|moved to) ).+"),
+    (r"我叫什么|怎么称呼我|叫我什么|\b(?:my name|what should you call me)\b",
+     "叫我 我叫 称呼 名字 call name",
+     r"^(?:(?:以后|请|现在|还是)*(?:叫我|我叫|我的名字是|称呼我)|(?:please )?call me |my name is ).+"),
+)
+
+
+def prioritize_current(rows, query):
+    if not query.statement:
+        return rows
+    statements = [row for row in rows if query.statement.match(row.content.strip())
+                  and not re.search(r"[?？]|吗|是不是|如果|\b(?:if|maybe|might)\b", row.content, re.I)]
+    return [max(statements, key=lambda row: (row.timestamp, storage_cursor(row.metadata)))] if statements else rows
 
 
 def period(text, timestamp):
@@ -34,4 +55,9 @@ def period(text, timestamp):
 
 def plan(current):
     text = (current.content or "")[:2000].casefold()
-    return Plan(keywords([text]), period(text, current.timestamp))
+    window = period(text, current.timestamp)
+    if not window and not re.search(r"以前|曾经|过去|之前|used to|previously|formerly", text):
+        for question, terms, statement in _CURRENT:
+            if re.search(question, text):
+                return Plan(keywords([terms, text]), None, re.compile(statement, re.I))
+    return Plan(keywords([text]), window)

@@ -9,6 +9,16 @@ An Agent remains the same individual across conversations with one or many peopl
 
 Interact with your agents through the terminal, Web UI, voice, Weixin, or Feishu, and manage them from a unified interactive launcher.
 
+## What changed in 0.5.9
+
+The Agent now favors direct answers when context is sufficient and uses targeted tool calls for missing details. Memory searches return five results by default, with shorter message excerpts. The Context inspector shows time to first text, model rounds, repeated tool calls and tool output size.
+
+## What changed in 0.5.8
+
+The Agent uses `search_memory` to find conversations, diary passages, notes and portraits, then `read_memory` to open a reference or browse the diary. Existing files stay in place.
+
+In verified group conversations, the model can use private background about the speaker and up to two people uniquely identified by name in the latest message. The model decides what to share. Misidentification and unintended disclosure are possible. See [memory access and examples](docs/dynamic-context.md#explicit-history-tools).
+
 ## What changed in 0.5.7
 
 Diary entries can now span several paragraphs when a conversation, a change of mind or a promise needs more context. Short observations can stay brief. The writer no longer rewrites entries automatically at 180 characters and can see more of the previous entries when following up.
@@ -39,7 +49,9 @@ Private conversations can now search, open and recall notes backed only by diary
 
 Private conversations with an identified speaker now load that person’s relationship card directly, including older entries without citations. Explicit identity bindings resolve to the primary card. Feishu identities are scoped to the app, so older cards without an app ID need an explicit binding.
 
-Feishu group replies use the speaker’s group display name, recent messages in that room and [explicitly shared facts](docs/dynamic-context.md#group-speaker-cards). The Context inspector distinguishes group profiles from private cards.
+Use [history tools](docs/dynamic-context.md#explicit-history-tools) to browse diary pages and search both sides of conversations.
+
+**Group privacy.** Feishu group replies can draw on private impressions and direct conversations with the speaker and people named in the message. The model decides what to disclose, so unintended disclosure is possible. See [group speaker cards](docs/dynamic-context.md#group-speaker-cards) for identity checks and explicitly shared facts.
 
 ## What changed in 0.5.1
 

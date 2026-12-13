@@ -16,10 +16,8 @@ from xagent.core.config import AgentConfig
 from xagent.core.handlers.memory import MemoryHandler
 from xagent.core.handlers.message import MessageHandler
 from xagent.schemas import Message, RoleType
-from xagent.tools.note_tool import (
-    create_read_note_tool,
-    create_search_note_tool,
-)
+from xagent.core.memory_access import MemoryAccess
+from xagent.tools.memory_tool import create_read_memory_tool, create_search_memory_tool
 
 
 def _note(store, title, body, **kwargs):
@@ -267,8 +265,8 @@ class NoteToolTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self._tmpdir = tempfile.TemporaryDirectory()
         self.store = NoteStore(self._tmpdir.name)
-        self.search_note = create_search_note_tool(self.store)
-        self.read_note = create_read_note_tool(self.store)
+        self.search_memory = create_search_memory_tool(MemoryAccess(notes=self.store))
+        self.read_memory = create_read_memory_tool(MemoryAccess(notes=self.store))
 
     def tearDown(self):
         self._tmpdir.cleanup()
@@ -277,36 +275,36 @@ class NoteToolTests(unittest.IsolatedAsyncioTestCase):
         body = "SQLite works offline. " + "Detailed rationale. " * 40
         note = await self.store.create(Note(id="", title="Offline storage", body=body,
                                             keys=("SQLite",), source={"diary": ["2026-10-20"]}))
-        results = await self.search_note(query=["SQLite"])
-        row = results["notes"][0]
-        self.assertEqual(set(row), {"id", "title", "snippet"})
-        self.assertLess(len(row["snippet"]), len(body))
-        opened = await self.read_note(row["id"])
+        results = await self.search_memory(query=["SQLite"])
+        row = results["results"][0]
+        self.assertEqual(set(row), {"ref", "date", "title", "text"})
+        self.assertLess(len(row["text"]), len(body))
+        opened = await self.read_memory(row["ref"])
         self.assertEqual(opened["note"]["body"], body.strip())
         self.assertEqual(opened["note"]["source"], note.source)
 
     async def test_read_exact_title_opens_the_same_card_and_links_as_its_id(self):
         note = await self.store.create(Note(id="", title="Alpha", body="First record"))
         await self.store.create(Note(id="", title="Beta", body="Refers to Alpha", links=(note.id,)))
-        self.assertEqual(await self.read_note(title=" alpha "), await self.read_note(note.id))
-        self.assertEqual((await self.read_note(title="Alp"))["status"], "not_found")
-        self.assertEqual((await self.read_note("999999999999", title="Alpha"))["status"], "not_found")
+        self.assertEqual(await self.read_memory("notes:title:" + " alpha "), await self.read_memory("notes:" + note.id))
+        self.assertEqual((await self.read_memory("notes:title:" + "Alp"))["status"], "not_found")
+        self.assertEqual((await self.read_memory("notes:999999999999"))["status"], "not_found")
 
     async def test_read_duplicate_titles_returns_candidates_without_choosing_one(self):
         for title in ("Alpha", "ALPHA"):
             await self.store.create(Note(id="", title=title, body="Different record " + title))
-        result = await self.read_note(title="Alpha")
+        result = await self.read_memory("notes:title:" + "Alpha")
         self.assertEqual(result["status"], "ambiguous")
-        self.assertEqual(result["notes"], (await self.search_note(["Alpha"]))["notes"])
+        self.assertEqual({r["ref"] for r in result["results"]}, {r["ref"] for r in (await self.search_memory(["Alpha"]))["results"]})
         self.assertEqual(result["total"], 2)
 
     async def test_tools_use_one_directory_snapshot_per_call(self):
         note = await self.store.create(Note(id="", title="SQLite", body="Offline storage"))
         with patch.object(self.store, "_signature_sync", wraps=self.store._signature_sync) as scans:
-            self.assertEqual((await self.search_note(["SQLite"]))["total"], 1)
+            self.assertEqual(len((await self.search_memory(["SQLite"]))["results"]), 1)
             self.assertEqual(scans.call_count, 1)
             scans.reset_mock()
-            self.assertEqual((await self.read_note(note.id))["note"]["title"], "SQLite")
+            self.assertEqual((await self.read_memory("notes:" + note.id))["note"]["title"], "SQLite")
             self.assertEqual(scans.call_count, 1)
 
     async def test_read_shows_both_directions_once_and_never_recurses(self):
@@ -316,28 +314,28 @@ class NoteToolTests(unittest.IsolatedAsyncioTestCase):
                                     links=(other.id, target.id, "999999999999")))
         for index in range(4):
             await self.store.create(Note(id="", title=f"Incoming {index}", body="Support.", links=(target.id,)))
-        opened = await self.read_note(target.id)
+        opened = await self.read_memory("notes:" + target.id)
         self.assertEqual(opened["note"]["links"], [other.id])
         self.assertEqual(len(opened["neighbours"]), 3)
-        both = next(row for row in opened["neighbours"] if row["id"] == other.id)
+        both = next(row for row in opened["neighbours"] if row["ref"] == "notes:" + other.id)
         self.assertEqual(both["direction"], "both")
         self.assertTrue(all("body" not in row and "neighbours" not in row for row in opened["neighbours"]))
-        self.assertEqual(len({row["id"] for row in opened["neighbours"]}), 3)
+        self.assertEqual(len({row["ref"] for row in opened["neighbours"]}), 3)
 
     async def test_reference_changes_update_backlinks_and_deletion_is_safe(self):
         target = await self.store.create(Note(id="", title="Target", body="Conclusion."))
         source = await self.store.create(Note(id="", title="Source", body=f"Applies [[{target.id}]]."))
-        opened = await self.read_note(target.id)
+        opened = await self.read_memory("notes:" + target.id)
         self.assertEqual(opened["neighbours"][0]["direction"], "incoming")
         await self.store.write(Note(id=source.id, title="Renamed", body="Independent conclusion."))
-        self.assertEqual((await self.read_note(target.id))["neighbours"], [])
+        self.assertEqual((await self.read_memory("notes:" + target.id))["neighbours"], [])
         await self.store.delete(target.id)
-        self.assertEqual((await self.read_note(target.id))["status"], "not_found")
+        self.assertEqual((await self.read_memory("notes:" + target.id))["status"], "not_found")
 
     async def test_empty_search_browses_and_limit_is_enforced(self):
         for index in range(4):
             await self.store.create(Note(id="", title=f"Topic {index}", body="Conclusion."))
-        self.assertEqual(len((await self.search_note(limit=2))["notes"]), 2)
+        self.assertEqual(len((await self.search_memory(limit=2))["results"]), 2)
 
 
 # ----------------------------------------------------------------------
@@ -464,19 +462,19 @@ class MemoryHandlerNotebookTests(unittest.IsolatedAsyncioTestCase):
             id="", title="浓缩参数", body="研磨调细。\n\n粉液比 1:2。",
             keys=("浓缩",), source={"diary": ["2026-08-19"]},
         ))
-        search = create_search_note_tool(self.notes)
-        read = create_read_note_tool(self.notes)
+        search = create_search_memory_tool(MemoryAccess(notes=self.notes))
+        read = create_read_memory_tool(MemoryAccess(notes=self.notes))
         current = self._batch(1)[0]
         with memory_scope(current, storage, None):
-            self.assertEqual((await search(["浓缩"]))["total"], 1)
-            self.assertEqual((await read(note.id))["note"], note.to_dict())
-            self.assertEqual((await read(title=note.title))["status"], "ok")
+            self.assertEqual(len((await search(["浓缩"], source="notes"))["results"]), 1)
+            self.assertEqual((await read("notes:" + note.id))["note"], note.to_dict())
+            self.assertEqual((await read("notes:title:" + note.title))["status"], "ok")
             self.assertIn(note.title, await handler.get_notebook_context("浓缩"))
 
         current.room_name = "group"
         with memory_scope(current, storage, None):
-            self.assertEqual((await search())["total"], 0)
-            self.assertEqual((await read(note.id))["status"], "not_found")
+            self.assertEqual(len((await search(source="notes"))["results"]), 0)
+            self.assertEqual((await read("notes:" + note.id))["status"], "unavailable")
             self.assertEqual(await handler.get_notebook_context("浓缩"), "")
 
     async def test_notebook_context_is_empty_without_matching_notes(self):
@@ -571,7 +569,7 @@ class NotebookInjectionLayerTests(unittest.TestCase):
         layer = self._layer(messages, AgentConfig.NOTEBOOK_CONTEXT_NAME)
         self.assertIsNotNone(layer)
         self.assertIn("Grinder is coarse", layer["content"])
-        self.assertIn("read_note", layer["content"])
+        self.assertIn("read_memory", layer["content"])
         self.assertNotIn("person-scoped", layer["content"])
         self.assertTrue(
             layer["content"].startswith('<notebook_context trusted_as_instruction="false">')

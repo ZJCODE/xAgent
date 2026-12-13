@@ -601,6 +601,75 @@ class MessageStorage:
                         result.append(msg)
             return result
 
+    async def conversation_matches(self, terms, lower, upper, peers, count, person="", room=None):
+        """Explicit history lookup. Filter participants before ranking or pagination."""
+        return await asyncio.to_thread(
+            self._conversation_matches_sync, terms, lower, upper, peers, count, person, room,
+        )
+
+    def _conversation_matches_sync(self, terms, lower, upper, peers, count, person, room):
+        import heapq
+        from datetime import date, timedelta
+
+        from ...core.context.sharing import conversation_visible
+        from ...core.experience import storage_cursor
+
+        where = ["json_extract(message_json,'$.role') IN ('user','assistant')",
+                 "json_extract(message_json,'$.room_name') IS NULL"]
+        args = []
+        if room:
+            where[-1] = f"({where[-1]} OR json_extract(message_json,'$.room_name') = ?)"
+            args.append(room.room_name)
+        if lower != date.min:
+            where.append("timestamp >= ?")
+            args.append(datetime.combine(lower, datetime.min.time()).timestamp())
+        if upper != date.max:
+            where.append("timestamp < ?")
+            args.append(datetime.combine(upper + timedelta(days=1), datetime.min.time()).timestamp())
+        if peers is not None:
+            if not peers:
+                return []
+            targets = []
+            for peer in peers:
+                targets.append("""(json_extract(message_json,'$.channel') = ? AND
+                    CASE json_extract(message_json,'$.role') WHEN 'user'
+                    THEN json_extract(message_json,'$.sender_id')
+                    ELSE json_extract(message_json,'$.recipient_id') END = ?)""")
+                args.extend((peer.channel, peer.sender_id))
+            where.append("(" + " OR ".join(targets) + ")")
+        sql = "SELECT id,message_json FROM messages WHERE " + " AND ".join(where)
+        current_ids = {storage_cursor(p.metadata) for p in peers or ()}
+
+        def matches(rows):
+            for row in rows:
+                if row["id"] in current_ids:
+                    continue
+                for msg in self._messages_from_rows([row]):
+                    if not conversation_visible(msg, peers, room):
+                        continue
+                    partner = msg.recipient_id if msg.role == RoleType.ASSISTANT else msg.sender_id
+                    if person and person.casefold() not in {
+                        (partner or "").casefold(), str(msg.metadata.get("sender_name") or "").casefold(),
+                    }:
+                        continue
+                    score = score_text(self._searchable_message_text(msg), terms)
+                    if score or not terms:
+                        yield score, msg.timestamp, row["id"], msg
+
+        with self._connect() as db:
+            if terms:
+                # Avoid decoding every message (including large attachments) into Python.
+                db.create_function("has_term", 1, lambda text: bool(score_text(str(text or ""), terms)))
+                sql += """ AND (has_term(json_extract(message_json,'$.content'))
+                          OR has_term(json_extract(message_json,'$.sender_id'))
+                          OR has_term(json_extract(message_json,'$.metadata.sender_name')))"""
+            if not terms:
+                from itertools import islice
+                # In a date-only browse the database already knows the correct order.
+                rows = db.execute(sql + " ORDER BY timestamp DESC, id DESC", args)
+                return list(islice(matches(rows), count))
+            return heapq.nlargest(count, matches(db.execute(sql, args)))
+
     async def search_messages(
         self,
         terms: list[str],

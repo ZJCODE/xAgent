@@ -16,8 +16,8 @@ def create_read_skill_tool(skills_storage: SkillsStorageBase):
         name="read_skill",
         description=(
             "Read SKILL.md or a referenced UTF-8 file from an enabled Agent Skill package. "
-            "Select by the catalog description before opening a file. Load SKILL.md to apply "
-            "the selected workflow, then read referenced files as needed. Run skill scripts only through run_command."
+            "Select by catalog description. Use the current SKILL.md already in context or load it for "
+            "the workflow. Read only needed references. Run skill scripts only through run_command."
         ),
         param_descriptions={
             "skill_name": "Exact skill name from the available_skills catalog.",

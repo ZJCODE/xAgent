@@ -96,7 +96,7 @@ When we scan photos, Alice likes one instruction at a time.
 The reader also understands older prose, structured claims and pending writes.
 Reading leaves existing files untouched. The next write stores just the identity,
 optional display name, update date and prose. Back up older files before conversion
-if their citation history is needed. Private portraits are excluded from rooms.
+if their citation history is needed. Identified rooms can use the speaker’s portrait and unambiguously mentioned people’s portraits as private background.
 Use `room_profiles.json` to share specific details with a room.
 
 Notes live under `memory/notes/`. Their Markdown paragraphs remain the keys in
@@ -123,12 +123,12 @@ a graph, generate a category hub, or connect orphans.
 
 ## Find, open, follow
 
-- `search_note(query, limit)`: keyword search over title, keys and body, returning
-  only ids, titles and short snippets. An empty query browses recent notes.
-  Default limit 8, maximum 20, snippet limit 140 characters plus an ellipsis.
-- `read_note(note_id)`: the full note and sources, plus at most three deduplicated
-  one-hop summaries, marked `outgoing`, `incoming`, or `both`. Open another id
-  to follow a reference. No recursive expansion or extra tool is needed.
+- `search_memory(source="notes", query=["project"])` searches visible titles, keys and bodies.
+  Omit the query for recent notes. Results include a `notes:<id>` reference.
+- `read_memory(ref="notes:<id>")` returns the visible note, evidence references and
+  up to three linked summaries marked `outgoing`, `incoming` or `both`. Pass another
+  reference to the same tool to follow it. `notes:title:Exact Title` returns choices
+  if more than one visible note matches.
 - Automatic recall: match declared topic/project keys to the current text and
   inject at most four title/snippet rows within 1500 characters. It does not
   expand the graph. Private turns use only the current speaker’s portrait.

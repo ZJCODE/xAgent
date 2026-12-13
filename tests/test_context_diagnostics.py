@@ -31,3 +31,22 @@ class UsageTests(unittest.IsolatedAsyncioTestCase):
         async for _ in measured(client._iter_chat_turn_events(stream()), report):
             pass
         self.assertEqual(report, {"provider_input": 47, "provider_output": 1})
+
+    def test_response_replay_counts_output_only_and_keeps_first_text(self):
+        from unittest.mock import patch
+        from xagent.core.context.diagnostics import TurnTiming
+        from xagent.core.handlers.model import ChatToolCall
+
+        report = {}
+        with patch("xagent.core.context.diagnostics.perf_counter", side_effect=[0, .25, .8]):
+            timing = TurnTiming(report)
+            timing.first_text()
+            timing.first_text()
+        calls = [ChatToolCall(str(i), name, args) for i, (name, args) in enumerate([
+            ("lookup", "{}"), ("other", "{}"), ("lookup", '{"cursor":1}'), ("other", "invalid"),
+        ])]
+        timing.tools(calls, [{"type": "function_call", "arguments": "{}"},
+                             {"type": "function_call_output", "output": "返回"}])
+        self.assertEqual(report["tool_chars"], 2)
+        self.assertEqual(report["repeat_calls"], 0)
+        self.assertEqual(report["first_text_ms"], 250)

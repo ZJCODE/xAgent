@@ -68,6 +68,47 @@ def resolve_workspace_cwd(
     return str(resolved)
 
 
+def memory_command_hint(command: str, cwd: str, workspace: Path) -> str:
+    """Redirect direct storage probes. This routing guard is not an OS sandbox."""
+    import os
+    import re
+    import shlex
+
+    from ..config import AgentConfig
+
+    root = workspace.parent
+    protected = [root / name for name in (
+        AgentConfig.MEMORY_DIRNAME, AgentConfig.MESSAGE_DIRNAME, AgentConfig.MESSAGE_DB_FILENAME,
+        "journal", AgentConfig.WORKING_CONTEXT_FILENAME,
+    )]
+    hint = ("Use search_memory for recall or read_memory for a ref or diary:recent. "
+            "Storage maintenance belongs in the operator CLI.")
+    try:
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        for word in lexer:
+            if not word or ("/" not in word and not word.startswith(".")):
+                continue
+            value = os.path.expandvars(word.partition("=")[2] if word.startswith("--") and "=" in word else word)
+            candidate = Path(value).expanduser()
+            path = (Path(cwd) / candidate).resolve()
+            if any(path.is_relative_to(item) for item in protected):
+                return hint
+            if path.parent == root and re.search(r"(?:memor|journal|messages)", path.name, re.I):
+                return hint
+            if path == root and re.search(r"\b(?:find|ls|tree|rg|grep)\b", command):
+                return hint
+    except (ValueError, OSError, RuntimeError):
+        pass
+    # Direct paths embedded in script fragments or shell expressions.
+    text = command.replace("'", "").replace('"', "")
+    if re.search(r"(?:" + re.escape(str(root)) + r"|\.xagent/agents/[^/\s]+)/[.*]*(?:memor|journal|messages)", text):
+        return hint
+    if re.search(r"\bxagent\s+(?:memory|messages)\b", command):
+        return hint
+    return ""
+
+
 class WorkspaceShellGuard:
     """Force ``run_command`` cwd to stay inside the agent workspace."""
 
@@ -81,7 +122,12 @@ class WorkspaceShellGuard:
             return ToolGuardResult.allow()
         working_directory = ctx.args.get("working_directory")
         try:
-            resolve_workspace_cwd(working_directory, self.workspace_dir)
+            cwd = resolve_workspace_cwd(working_directory, self.workspace_dir)
+            command = ctx.args.get("command")
+            if isinstance(command, str):
+                hint = memory_command_hint(command, cwd, self.workspace_dir)
+                if hint:
+                    return ToolGuardResult.deny(hint)
         except WorkspaceEscapeError as exc:
             return ToolGuardResult.deny(str(exc))
         return ToolGuardResult.allow()
