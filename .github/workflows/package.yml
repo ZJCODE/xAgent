@@ -6,18 +6,25 @@ jobs:
   distribution:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         python: ["3.11", "3.12"]
     env:
       UV_PYTHON: ${{ matrix.python }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v10
       - run: uv lock --check
-      - run: uv run --locked python -m unittest discover -s tests -q
+      - name: Run Python tests
+        shell: bash
+        run: |
+          if ! uv run --locked python -m unittest discover -s tests -q 2>&1 | tee "$RUNNER_TEMP/tests.log"; then
+            awk '/^(FAIL|ERROR): test[a-zA-Z0-9_]* / {print "::error title=Python " ENVIRON["UV_PYTHON"] " test failure::" $2}' "$RUNNER_TEMP/tests.log"
+            exit 1
+          fi
       - name: Reject a release without the Web UI
         run: |
           if uv build --wheel >"$RUNNER_TEMP/build.log" 2>&1; then exit 1; fi

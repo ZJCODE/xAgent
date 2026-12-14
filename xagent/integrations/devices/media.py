@@ -258,7 +258,10 @@ class DeviceMediaStore:
                         remaining = self.config.idle_timeout_seconds - (asyncio.get_running_loop().time() - last_data)
                         if remaining <= 0:
                             raise asyncio.TimeoutError
-                        chunk = await asyncio.wait_for(iterator.__anext__(), remaining)
+                        # Keep reads in the upload task so a simultaneous read completion
+                        # cannot swallow the outer upload deadline or revocation.
+                        async with asyncio.timeout(remaining):
+                            chunk = await iterator.__anext__()
                     except StopAsyncIteration:
                         break
                     if not authorized():

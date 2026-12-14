@@ -326,14 +326,17 @@ class ModelLimitsTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as root:
             agent = Agent(client=fake_client(endpoint), workspace=root,
                           model_api=MODEL_API_OPENAI_CHAT_COMPLETIONS)
-            agent.inbox.run_timeout = 0.03
-            agent.inbox.queue_timeout = 0.02
+            # Let admission and context assembly finish on a busy runner. The
+            # endpoint blocks forever, so the core must still enforce its deadline.
+            agent.inbox.run_timeout = 0.5
+            agent.inbox.queue_timeout = 1.0
             service = ChatService(agent, contacts_file=Path(root) / "contacts.json",
                                   limits=ChatLimits(chat_timeout=0.001))
             try:
-                with patch.object(AgentConfig, "TRANSPORT_TIMEOUT_GRACE_SECONDS", 0.1):
-                    with self.assertRaises(PublicHTTPException) as error:
-                        await service.run_chat_response(ChatInput(user_id="alice", user_message="hello"))
+                self.assertGreater(service.turn_timeout_seconds,
+                                   agent.inbox.queue_timeout + agent.inbox.run_timeout)
+                with self.assertRaises(PublicHTTPException) as error:
+                    await service.run_chat_response(ChatInput(user_id="alice", user_message="hello"))
                 self.assertEqual(error.exception.payload["error_code"], "timeout")
                 self.assertTrue(error.exception.payload["turn_id"])
                 records = await agent.turn_store.list_records()
