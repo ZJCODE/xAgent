@@ -283,6 +283,7 @@ class AgentCLI:
                         ui.print_panel("Usage: stream on/off", title="Chat Status")
                     continue
                 if command == "help":
+                    await self.agent._client()
                     self._show_terminal_help(ui)
                     continue
                 if not user_input:

@@ -9,10 +9,9 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, AsyncGenerator, Callable, Optional, Union
 
-import httpx
 import jsonschema
-from anthropic import AsyncAnthropic
-from openai import AsyncOpenAI
+from anthropic import AsyncAnthropic, Timeout as AnthropicTimeout
+from openai import AsyncOpenAI, Timeout as OpenAITimeout
 from referencing import Registry
 from tenacity import AsyncRetrying, retry_if_exception, wait_exponential
 
@@ -257,12 +256,13 @@ class ModelClient:
         )
         if self.request_timeout <= 0:
             raise ValueError("Model request timeout must be positive")
-        # SDK copies share the transport and preserve tracing wrappers. Feature
-        # clients (search/images) retain their own independent request policies.
+        # Each SDK exports the timeout type accepted by its HTTP transport
+        # (httpx or httpx2). Keep the original client for independent search calls.
+        timeout_type = AnthropicTimeout if isinstance(client, AsyncAnthropic) else OpenAITimeout
         self.client = (
             client.with_options(
                 max_retries=0,
-                timeout=httpx.Timeout(self.request_timeout, connect=min(5.0, self.request_timeout)),
+                timeout=timeout_type(self.request_timeout, connect=min(5.0, self.request_timeout)),
             )
             if isinstance(client, (AsyncOpenAI, AsyncAnthropic))
             else client
@@ -364,8 +364,20 @@ class ModelClient:
                 jsonschema.validate(value, fmt["json_schema"]["schema"], registry=Registry())
             elif fmt.get("type") == "json_object" and not isinstance(value, dict):
                 raise ValueError("expected a JSON object")
-        except (ValueError, KeyError, jsonschema.ValidationError, jsonschema.SchemaError):
-            raise _TurnOutputError("invalid_structured_output", "invalid_structured_output") from None
+        except (ValueError, KeyError, jsonschema.ValidationError, jsonschema.SchemaError) as exc:
+            error = _TurnOutputError("invalid_structured_output", "invalid_structured_output")
+            # Keep rejected drafts internal to the projection repair path. Never log model text.
+            if fmt.get("json_schema", {}).get("name") == "memory_projection":
+                error.partial_text = text
+                if isinstance(exc, jsonschema.ValidationError):
+                    # Dynamic keys can contain private display names or user identifiers.
+                    path = ".".join(str(k) if isinstance(k, int) or k in {
+                        "notes", "relationships", "title", "claims", "keys", "links", "id",
+                        "body", "previous", "messages"} else "*" for k in exc.absolute_path)
+                    error.args = (f"Invalid projection at {path or 'root'} ({exc.validator})",)
+                elif isinstance(exc, json.JSONDecodeError):
+                    error.args = (f"Invalid JSON at line {exc.lineno}, column {exc.colno}",)
+            raise error from None
 
     async def _create_response(
         self, messages: list, tool_specs: Optional[list],

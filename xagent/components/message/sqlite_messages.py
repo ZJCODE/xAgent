@@ -10,13 +10,13 @@ import threading
 import time
 from collections.abc import Iterator, Sequence
 from contextlib import closing, contextmanager
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Union
 
 from ...core.config import AgentConfig
 from ...schemas import Message, RoleType
-from ...utils.search_terms import normalize_terms, score_text
+from ...utils.search_terms import score_text
 
 
 MessageBatch = Union[Message, Sequence[Message]]
@@ -33,9 +33,6 @@ class MessageStorageConfig:
     CONNECT_TIMEOUT = 5.0
     TABLE_NAME = "messages"
     CURRENT_COLUMNS = {"id", "timestamp", "message_json"}
-    DEFAULT_SEARCH_MAX_RESULTS = 20
-    DEFAULT_SEARCH_MAX_CHARS = 6000
-    SEARCH_FETCH_LIMIT_CAP = 150
 
 
 def _message_with_storage_cursor(message: Message, cursor: int) -> Message:
@@ -670,126 +667,6 @@ class MessageStorage:
                 return list(islice(matches(rows), count))
             return heapq.nlargest(count, matches(db.execute(sql, args)))
 
-    async def search_messages(
-        self,
-        terms: list[str],
-        date_start: Optional[str] = None,
-        date_end: Optional[str] = None,
-        max_results: int = MessageStorageConfig.DEFAULT_SEARCH_MAX_RESULTS,
-        max_chars: int = MessageStorageConfig.DEFAULT_SEARCH_MAX_CHARS,
-    ) -> str:
-        """Search messages by verbatim terms using SQLite LIKE OR + hit scoring."""
-        terms = normalize_terms(terms)
-        if not terms:
-            return ""
-        max_results = max(1, int(max_results))
-        max_chars = max(1, int(max_chars))
-        return await asyncio.to_thread(
-            self._search_messages_sync,
-            terms,
-            date_start,
-            date_end,
-            max_results,
-            max_chars,
-        )
-
-    def _search_messages_sync(
-        self,
-        terms: list[str],
-        date_start: Optional[str],
-        date_end: Optional[str],
-        max_results: int,
-        max_chars: int,
-    ) -> str:
-        like_clauses = []
-        params: list = []
-        for term in terms:
-            pattern = f"%{self._escape_like(term)}%"
-            like_clauses.append(
-                "("
-                "json_extract(message_json, '$.content') LIKE ? ESCAPE '\\' "
-                "OR json_extract(message_json, '$.sender_id') LIKE ? ESCAPE '\\' "
-                "OR json_extract(message_json, '$.metadata.sender_name') LIKE ? ESCAPE '\\'"
-                ")"
-            )
-            params.extend([pattern, pattern, pattern])
-        conditions = [f"({' OR '.join(like_clauses)})"]
-
-        if date_start:
-            try:
-                start_dt = datetime.strptime(date_start, "%Y-%m-%d").replace(tzinfo=timezone.utc)
-                conditions.append("json_extract(message_json, '$.timestamp') >= ?")
-                params.append(start_dt.timestamp())
-            except (ValueError, OverflowError):
-                pass
-
-        if date_end:
-            try:
-                end_dt = datetime.strptime(date_end, "%Y-%m-%d").replace(
-                    hour=23, minute=59, second=59, tzinfo=timezone.utc
-                )
-                conditions.append("json_extract(message_json, '$.timestamp') <= ?")
-                params.append(end_dt.timestamp())
-            except (ValueError, OverflowError):
-                pass
-
-        where = " AND ".join(conditions)
-        table = MessageStorageConfig.TABLE_NAME
-        fetch_limit = min(max_results * 5, MessageStorageConfig.SEARCH_FETCH_LIMIT_CAP)
-
-        with self._connect() as connection:
-            rows = connection.execute(
-                f"""
-                SELECT id, message_json
-                FROM {table}
-                WHERE {where}
-                ORDER BY id DESC
-                LIMIT ?
-                """,
-                (*params, fetch_limit),
-            ).fetchall()
-
-        if not rows:
-            return ""
-
-        scored: list[tuple[int, float, int, Message]] = []
-        for row in rows:
-            try:
-                msg = Message.model_validate_json(row["message_json"])
-            except Exception:
-                continue
-            hit_score = score_text(self._searchable_message_text(msg), terms)
-            if hit_score <= 0:
-                continue
-            scored.append((hit_score, float(msg.timestamp), int(row["id"]), msg))
-
-        scored.sort(key=lambda item: (-item[0], -item[1], -item[2]))
-        matched: list[str] = []
-        used_chars = 0
-        for _, _, _, msg in scored:
-            if len(matched) >= max_results:
-                break
-            formatted = self._format_search_match(msg)
-            separator_len = len("\n---\n") if matched else 0
-            addition = separator_len + len(formatted)
-            if matched and used_chars + addition > max_chars:
-                break
-            if not matched and len(formatted) > max_chars:
-                matched.append(formatted[:max_chars])
-                break
-            matched.append(formatted)
-            used_chars += addition
-
-        matched.reverse()
-        return "\n---\n".join(matched)
-
-    @staticmethod
-    def _escape_like(query: str) -> str:
-        """Escape special LIKE wildcard characters in user query."""
-        for char in ("%", "_"):
-            query = query.replace(char, f"\\{char}")
-        return query
-
     def get_stream_info(self) -> Dict[str, str]:
         return {
             "stream": "local",
@@ -836,20 +713,3 @@ class MessageStorage:
             )
             if str(part).strip()
         )
-
-    @staticmethod
-    def _format_search_match(message: Message) -> str:
-        from ...components.memory.relationship_memory import format_speaker_label
-
-        ts = datetime.fromtimestamp(message.timestamp).strftime("%Y-%m-%d %H:%M:%S")
-        sender = format_speaker_label(
-            message.sender_id or "",
-            str((message.metadata or {}).get("sender_name") or ""),
-        ) or message.role.value
-        header = f"[{ts}][speaker={sender}]"
-        if message.channel:
-            header += f"[channel={message.channel}]"
-        if message.room_name:
-            safe_room = message.room_name.replace("\n", " ").replace("]", "")
-            header += f"[room={safe_room}]"
-        return f"{header}\n{message.content.strip()}"

@@ -69,7 +69,7 @@ _MODEL_CODE_MAP: Mapping[str, str] = {
     "empty_stream_response": ERROR_EMPTY_RESPONSE,
 }
 
-RETRYABLE_HTTP_STATUS_CODES = frozenset({408, 429, 500, 502, 503, 504})
+RETRYABLE_HTTP_STATUS_CODES = frozenset({408, 429, 500, 502, 503, 504, 522})
 
 
 def new_error_id() -> str:

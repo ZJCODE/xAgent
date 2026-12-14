@@ -261,12 +261,13 @@ class WeixinAdapter:
                 if self._stop_event.is_set():
                     raise
                 consecutive_failures += 1
-                self.logger.exception(
-                    "Weixin poll error (%s/%s): %s",
-                    consecutive_failures,
-                    self.config.max_consecutive_failures,
-                    exc,
-                )
+                if isinstance(exc, (httpx.TransportError, asyncio.TimeoutError)):
+                    self.logger.warning(
+                        "Weixin poll interrupted (%s/%s): %s. Reconnecting from saved cursor.",
+                        consecutive_failures, self.config.max_consecutive_failures, type(exc).__name__,
+                    )
+                else:
+                    self.logger.exception("Unexpected Weixin poll failure")
                 await self._poll_backoff(consecutive_failures)
                 if consecutive_failures >= self.config.max_consecutive_failures:
                     consecutive_failures = 0

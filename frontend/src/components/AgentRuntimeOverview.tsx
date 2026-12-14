@@ -29,6 +29,8 @@ export function AgentRuntimeOverview({ children }: { children?: ReactNode }) {
   const busy = Boolean(pending) || state === "starting" || state === "stopping";
   const ready = running && runtime?.runtime_ready;
   const journal = runtime?.journal ?? runtime?.memory;
+  const waiting = journal?.projection?.retry_waiting ?? 0;
+  const reviewBatches = journal?.projection?.review_batches ?? 0;
   const projectionError = journal?.projection?.error || journal?.last_maintenance?.projection_error;
   const review = runtime?.tasks?.needs_review;
   const reviewCount = Array.isArray(review) ? review.length : review || 0;
@@ -111,6 +113,12 @@ export function AgentRuntimeOverview({ children }: { children?: ReactNode }) {
         </p>
       ) : null}
 
+      {waiting + reviewBatches > 0 ? (
+        <div className="warning-strip" role="status">
+          {t(`记忆整理 · ${waiting} 批待重试，${reviewBatches} 批需复核。未通过的内容已保留为草稿。`,
+             `Memory updates · ${waiting} pending retry, ${reviewBatches} awaiting review. Rejected drafts are saved.`)}
+        </div>
+      ) : null}
       {projectionError ? (
         <div className="warning-strip" role="alert">
           {t(`记忆整理暂缓：${projectionError}`, `Memory update deferred: ${projectionError}`)}

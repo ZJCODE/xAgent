@@ -48,6 +48,18 @@ class WeixinClientTests(unittest.TestCase):
         self.assertEqual(body["msg"]["context_token"], "ctx-1")
         self.assertEqual(body["msg"]["item_list"][0]["text_item"]["text"], "hello")
 
+    def test_getupdates_connection_failures_are_not_successful_polls(self):
+        async def run_test(error):
+            def handler(request):
+                raise error("offline")
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+                client = WeixinClient(base_url="https://example.test", http_client=http)
+                await client.get_updates(sync_buf="cursor")
+
+        for error in (httpx.ConnectTimeout, httpx.PoolTimeout, httpx.WriteTimeout):
+            with self.assertRaises(error):
+                asyncio.run(run_test(error))
+
     def test_getupdates_timeout_returns_empty_poll(self):
         def handler(_request: httpx.Request) -> httpx.Response:
             raise httpx.ReadTimeout("timeout")

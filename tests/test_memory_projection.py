@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, patch
 from xagent.components.memory import MarkdownMemory, Note, RelationshipCard
 from xagent.components.message import MessageStorage
 from xagent.core.handlers.memory import MemoryHandler
-from xagent.core.journal import JournalLLMService
+from xagent.core.journal import JournalLLMService, ProjectionRejected
 from xagent.schemas import Message, RoleType
 
 
@@ -45,6 +45,120 @@ class ProjectionTests(unittest.IsolatedAsyncioTestCase):
         if previous is not None:
             claim["previous"] = previous
         return {"title": title, "claims": [claim], "keys": ["offline", "SQLite"], "links": [], **kwargs}
+
+    async def test_repair_reuses_rejected_text_and_preserves_valid_siblings(self):
+        await self.message()
+        valid = self.note()
+        raw = json.dumps({"relationships": {}, "notes": [valid, {"title": "Missing claim"}]})
+        self.llm.update_memory_projections.side_effect = [
+            ProjectionRejected("notes[1] requires claims", raw),
+            {"notes": [self.note(title="Missing claim", body="Back up SQLite.")]},
+        ]
+        await self.handler.run_maintenance(force=True)
+        repair = self.llm.update_memory_projections.call_args.kwargs
+        self.assertEqual(repair["rejected_draft"], raw)
+        self.assertIn("requires claims", repair["correction"])
+        self.assertEqual({n.title for n in await self.handler.note_store.list_notes()},
+                         {"Offline storage", "Missing claim"})
+        self.assertFalse(self.handler.projector._load().get("deferred"))
+
+    async def test_oversized_merge_preserves_original_and_splits_cited_additions(self):
+        await self.message()
+        old = await self.handler.note_store.create(Note(
+            id="", title="Offline storage", body="x" * 1990, keys=("SQLite", "offline"),
+            source={"diary": ["2025-01-01"]}))
+        self.llm.update_memory_projections.return_value = {"notes": [self.note(id=old.id)]}
+        await self.handler.run_maintenance(force=True)
+        self.assertEqual(self.llm.update_memory_projections.await_count, 2)
+        self.assertEqual((await self.handler.note_store.read(old.id)).body, old.body)
+        other, = [n for n in await self.handler.note_store.list_notes() if n.id != old.id]
+        self.assertEqual(other.source["claims"], {other.body: [1]})
+        self.assertNotIn("diary", other.source)
+        self.assertIn(old.id, other.links)
+        self.assertFalse(self.handler.projector._load().get("deferred"))
+
+    async def test_persistent_repair_resumes_once_after_restart(self):
+        await self.message()
+        self.llm.update_memory_projections.side_effect = [
+            ProjectionRejected("bad JSON", "private draft password=abc123"),
+            ProjectionRejected("bad JSON", "private draft password=abc123"),
+            {"notes": [self.note()]},
+        ]
+        await self.handler.run_maintenance(force=True)
+        state = self.handler.projector._load()
+        self.assertEqual(state["cursor"], 1)
+        self.assertNotIn("abc123", str(state))
+        self.assertEqual(await self.handler.note_store.count(), 0)
+        status = await self.handler.get_maintenance_status()
+        self.assertEqual(status["projection"]["retry_waiting"], 1)
+        self.assertNotIn("private draft", str(status))
+        fresh = self.make_handler().projector
+        await fresh.project_messages(1, self.storage, 20, {})
+        self.assertEqual(self.llm.update_memory_projections.await_count, 2)
+        with patch("xagent.core.memory_projection.time.time", return_value=state["deferred"][0]["retry_at"] + 1):
+            await fresh.project_messages(1, self.storage, 20, {})
+            await fresh.project_messages(1, self.storage, 20, {})
+        self.assertEqual(self.llm.update_memory_projections.await_count, 3)
+        self.assertFalse(fresh._load().get("deferred"))
+        self.assertEqual(await fresh.notes.count(), 1)
+
+    async def test_unresolved_sibling_survives_new_cursor_without_replaying_old_changes(self):
+        await self.message()
+        self.llm.update_memory_projections.return_value = {"notes": [
+            self.note(), self.note(title="Unsupported", messages=[999])]}
+        await self.handler.run_maintenance(force=True)
+        self.assertEqual(await self.handler.note_store.count(), 1)
+        await self.message("Later correction")
+        self.llm.update_memory_projections.return_value = {}
+        await self.handler.run_maintenance(force=True)
+        report = (await self.handler.get_maintenance_status())["projection"]
+        self.assertEqual(report["cursor"], 2)
+        self.assertEqual(report["review_batches"], 1)
+        self.assertEqual(report["retry_waiting"], 0)
+
+    async def test_retry_outage_and_failed_delayed_repair_keep_draft_and_valid_note(self):
+        await self.message()
+        change = {"notes": [self.note(), self.note(title="Long draft", body="y" * 2001)]}
+        self.llm.update_memory_projections.side_effect = [change, RuntimeError("offline"), {}]
+        await self.handler.run_maintenance(force=True)
+        self.assertEqual(await self.handler.note_store.count(), 1)
+        state = self.handler.projector._load()
+        batch, = state["deferred"]
+        self.assertIn("Long draft", batch["draft"])
+        with patch("xagent.core.memory_projection.time.time", return_value=batch["retry_at"] + 1):
+            await self.handler.projector.project_messages(1, self.storage, 20, {})
+            await self.handler.projector.project_messages(1, self.storage, 20, {})
+        self.assertEqual(self.llm.update_memory_projections.await_count, 3)
+        self.assertIsNone(self.handler.projector._load()["deferred"][0]["retry_at"])
+        self.assertEqual((await self.handler.get_maintenance_status())["projection"]["review_batches"], 1)
+
+    async def test_missing_source_prevents_deferred_replay(self):
+        await self.message()
+        self.llm.update_memory_projections.side_effect = ProjectionRejected("rejected", "draft")
+        await self.handler.run_maintenance(force=True)
+        batch, = self.handler.projector._load()["deferred"]
+        with self.storage._connect() as db:
+            db.execute("DELETE FROM messages")
+        with patch("xagent.core.memory_projection.time.time", return_value=batch["retry_at"] + 1):
+            await self.handler.projector.project_messages(1, self.storage, 20, {})
+        self.assertEqual(self.llm.update_memory_projections.await_count, 2)
+        self.assertIsNone(self.handler.projector._load()["deferred"][0]["retry_at"])
+
+    async def test_failed_batch_and_successful_sibling_share_crash_boundary(self):
+        await self.message()
+        self.llm.update_memory_projections.return_value = {"notes": [
+            self.note(), self.note(title="Invalid", messages=[888])]}
+        with patch.object(self.handler.note_store, "write", side_effect=OSError("disk")):
+            await self.handler.run_maintenance(force=True)
+        fresh = self.make_handler().projector
+        state = fresh._load()
+        self.assertEqual(state["cursor"], 0)
+        self.assertEqual(len(state["deferred"]), 1)
+        await fresh.project_messages(1, self.storage, 20, {})
+        self.assertEqual(fresh._load()["cursor"], 1)
+        self.assertEqual(len(fresh._load()["deferred"]), 1)
+        self.assertEqual(await fresh.notes.count(), 1)
+        self.assertEqual(self.llm.update_memory_projections.await_count, 2)
 
     async def test_one_call_after_commit_separates_person_from_topic_and_assigns_sources(self):
         await self.message("Lead with conclusions. We chose SQLite for offline use.")

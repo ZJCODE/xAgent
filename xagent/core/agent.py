@@ -211,9 +211,8 @@ class Agent:
         bound_tools = list(tools or [])
         memory_access = MemoryAccess(self.markdown_memory, self.message_storage, self.note_store,
                                      self.relationship_store)
-        bound_tools.extend([create_search_memory_tool(memory_access), create_read_memory_tool(memory_access)])
-        if self.supports_vision:
-            bound_tools.append(create_see_image_tool(workspace_dir=str(self.workspace_dir)))
+        factories = self.builtin_tool_factories(self.supports_vision, self.workspace_dir, memory_access)
+        bound_tools.extend(build() for build in factories.values())
         self.tool_manager = ToolManager(tools=bound_tools)
         self.model_client = ModelClient(
             client=self.client,
@@ -250,6 +249,16 @@ class Agent:
         self.system_prompt = identity or ""
         if hasattr(self, "message_handler"):
             self.message_handler.system_prompt = self.system_prompt
+
+    @staticmethod
+    def builtin_tool_factories(vision, workspace_dir, memory_access):
+        factories = {
+            "search_memory": lambda: create_search_memory_tool(memory_access),
+            "read_memory": lambda: create_read_memory_tool(memory_access),
+        }
+        if vision:
+            factories["see_image"] = lambda: create_see_image_tool(workspace_dir=str(workspace_dir))
+        return factories
 
     @property
     def tools(self) -> dict:
@@ -1185,12 +1194,6 @@ class Agent:
             payload = turn_error(code=ERROR_TURN_EXHAUSTED, cause=f"Failed to generate response after {loop_cap} attempts")
             for event in end_turn(payload):
                 yield event
-
-        # Flush after turn context exits
-        try:
-            await self._observability_runtime().flush()
-        except Exception as exc:
-            logger.warning("Failed to flush observability events: %s", exc)
 
     def _inbox_item_for_chat(
         self,

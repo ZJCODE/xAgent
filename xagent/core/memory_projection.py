@@ -1,7 +1,6 @@
 """Update private portraits and notebook claims from committed experience records.
 
-Operational state in ``.memory_projection.json`` holds only ``cursor`` (int) and
-``pending`` (crash-safe staged writes). The caller holds the maintenance lock.
+Operational state holds the cursor, crash-safe staged writes and deferred repairs. The caller holds the maintenance lock.
 """
 
 from __future__ import annotations
@@ -10,6 +9,7 @@ import asyncio
 import json
 import logging
 import re
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -17,11 +17,13 @@ from xagent.components.memory import Note, NoteStore, RelationshipCard, Relation
 from xagent.components.memory.markdown_files import claim_paragraphs, paragraph_citations, read_source
 from xagent.components.memory.note_memory import MAX_BODY_CHARS, MIN_KEY_CHARS
 from xagent.utils.file_lock import finish_write
+from xagent.core.journal import ProjectionRejected
 from xagent.core.experience import is_memory_worthy, participant
 from xagent.core.config import AgentConfig
 from xagent.core.inbox import is_scheduled_work
 from xagent.core.relationship_review import is_portrait, needs_review, review_relationship
 from xagent.core.journal_commits import atomic_write_bytes, read_bytes
+from xagent.core.projection_recovery import defer, draft_text, fingerprint, include_valid, salvage, validate_queue
 
 logger = logging.getLogger(__name__)
 
@@ -111,6 +113,7 @@ def _validate_refs(refs: object, current_ids: set[int], prior_ids=(), person_ids
 
 def _apply_note_claim_edits(
     existing: Note | None, edits: object, current_ids: set[int], *, link_targets: set[str],
+    overflow: list | None = None,
 ) -> tuple[str, dict]:
     """Apply one atomic batch against the original paragraphs and their citations."""
     if not isinstance(edits, list) or not edits:
@@ -151,9 +154,21 @@ def _apply_note_claim_edits(
             citations[body] = prior_citations.get(body, refs) if body == previous else refs
 
     kept = [replacements.get(paragraph, paragraph) for paragraph in original]
-    body = "\n\n".join([p for p in kept if p is not None] + additions)
+    body = "\n\n".join(p for p in kept if p is not None)
+    error = f"Body exceeds {MAX_BODY_CHARS} chars; condense the changed judgment."
     if len(body) > MAX_BODY_CHARS:
-        raise ValueError(f"Body exceeds {MAX_BODY_CHARS} chars; condense the changed judgment.")
+        raise ValueError(error)
+    for paragraph in additions:
+        merged = (body + "\n\n" + paragraph).strip()
+        if len(merged) <= MAX_BODY_CHARS and not overflow:
+            body = merged
+            continue
+        if overflow is None or len(paragraph) > MAX_BODY_CHARS:
+            raise ValueError(error)
+        # Move whole new paragraphs only. Old text and legacy provenance stay together.
+        if not overflow or sum(len(e["body"]) + 2 for e in overflow[-1]) + len(paragraph) > MAX_BODY_CHARS:
+            overflow.append([])
+        overflow[-1].append({"body": paragraph, "messages": citations[paragraph]})
     provenance = {"claims": citations}
     if any(paragraph not in citations for paragraph in claim_paragraphs(body)):
         legacy_key = "legacy_messages" if "claims" in source else "messages"
@@ -182,12 +197,16 @@ class MemoryProjector:
         if not raw:
             return {"cursor": None, "pending": None}
         state = json.loads(raw)
-        if not isinstance(state, dict) or set(state) - {"cursor", "pending"}:
+        if not isinstance(state, dict) or set(state) - {"cursor", "pending", "deferred"}:
             raise ValueError("Invalid memory projection state")
         cursor = state.get("cursor")
         if cursor is not None and (type(cursor) is not int or cursor < 0):
             raise ValueError("Invalid memory projection cursor")
-        return {"cursor": cursor, "pending": state.get("pending")}
+        staged = state.get("pending") or {}
+        validate_queue(state.get("deferred", []), staged.get("cursor", cursor) or 0)
+        state.setdefault("pending", None)
+        state.setdefault("cursor", None)
+        return state
 
     async def _save(self, state: dict) -> None:
         content = (json.dumps(state, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
@@ -294,8 +313,15 @@ class MemoryProjector:
             await finish_write(self._apply_pending(state))
         start = state["cursor"]
         end = min(processed, start + batch_size)
+        retry = None
         if start >= end:
-            return False
+            # Fresh work always wins. A later projection may contain a correction.
+            retry = next((r for r in state.get("deferred", [])
+                          if r["end"] == start and r["retry_at"] is not None
+                          and r["retry_at"] <= time.time()), None)
+            if retry is None:
+                return False
+            start, end = retry["start"], retry["end"]
 
         messages = await storage.get_messages_in_cursor_range(start, end)
         records: list[dict] = []
@@ -343,6 +369,10 @@ class MemoryProjector:
             records.append(record)
             size += cost
 
+        if retry and fingerprint(records) != retry["fingerprint"]:
+            retry.update(reason="Source records changed. Review required.", retry_at=None)
+            await self._save(state)
+            return False
         if not records:
             state["cursor"] = end
             await self._save(state)
@@ -350,9 +380,10 @@ class MemoryProjector:
 
         text = "\n".join(r["content"] for r in records)
         day = datetime.fromtimestamp(records[-1]["timestamp"]).date().isoformat()
-        pending = {"cursor": end, "relationships": [], "notes": []}
-        issues: list[str] = []
-        for attempt in range(2):
+        issues = [retry["reason"]] if retry else []
+        draft = retry["draft"] if retry else ""
+        accepted = {"relationships": {}, "notes": []}
+        for attempt in range(1 if retry else 0, 2):
             existing = {c.key: c for c in await self.relationships.read_cards(list(people))}
             persons, cards, notes, related, allowed = await self._context(text, list(people.values()), existing)
             editable = {n["id"] for n in notes}
@@ -364,17 +395,46 @@ class MemoryProjector:
                 related_notes=related,
             )
             if issues:
-                inputs["correction"] = "; ".join(issues)
-            changes = await self.llm.update_memory_projections(**inputs)
+                inputs.update(correction="; ".join(issues)[:1200], rejected_draft=draft)
+            rejected = None
+            try:
+                changes = await self.llm.update_memory_projections(**inputs)
+            except ProjectionRejected as exc:
+                rejected = str(exc)
+                changes = salvage(exc.draft)
+                if exc.draft:
+                    draft = draft_text(exc.draft)
+            except Exception as exc:
+                if not attempt:
+                    raise  # No draft yet. Leave the source cursor untouched.
+                rejected = f"Correction unavailable ({type(exc).__name__})."
+                changes = {}
+            if attempt and isinstance(changes, dict):
+                if not any(changes.values()) or changes == accepted:
+                    rejected = rejected or "Correction omitted the rejected update."
+                changes = include_valid(changes, accepted)
             pending, issues = await self._prepare(
                 changes, persons, cards, editable, allowed, day, end, records,
+                split=bool(attempt), accepted=accepted if not attempt else None,
             )
+            if retry and not pending["relationships"] and not pending["notes"]:
+                rejected = rejected or "No verified repair produced. Review required."
+            if rejected:
+                issues.insert(0, rejected)
             if not issues:
                 break
-            if attempt == 1:
-                summary = "; ".join(issues)
-                logger.warning("Dropped invalid projection items after retry: %s", summary)
-                status["projection_error"] = summary
+            if not rejected:
+                draft = draft_text(changes)
+
+        if issues:
+            summary = "; ".join(issues)
+            defer(state, start, end, records, summary, draft, retry)
+            status["projection_error"] = summary
+            logger.warning("Deferred projection repair for cursors (%d, %d], issues=%d", start, end, len(issues))
+        elif retry:
+            state["deferred"].remove(retry)
+            if not state["deferred"]:
+                del state["deferred"]
 
         await self._review_relationships(pending, existing, day)
         state["pending"] = pending
@@ -412,6 +472,7 @@ class MemoryProjector:
         journal_date: str,
         through: int,
         records: list[dict],
+        *, split: bool = False, accepted: dict | None = None,
     ) -> tuple[dict, list[str]]:
         writes = {"cursor": through, "relationships": [], "notes": []}
         issues: list[str] = []
@@ -422,6 +483,7 @@ class MemoryProjector:
         if not isinstance(cards, dict) or not isinstance(proposals, list):
             return writes, ["`relationships` must be an object and `notes` must be an array."]
 
+        proposals = list(proposals)
         people_by_key = {person["key"]: person for person in people}
         all_record_ids = {r["id"] for r in records}
 
@@ -457,6 +519,8 @@ class MemoryProjector:
             name = people_by_key[key].get("display_name") or (existing_card.display_name if existing_card else "")
             writes["relationships"].append({"key": key, "body": body, "display_name": name, "updated": journal_date})
 
+        if accepted is not None:
+            accepted["relationships"].update({item["key"]: cards[item["key"]] for item in writes["relationships"]})
         all_notes = {note.id: note for note in await self.notes.list_notes()}
         reserved = set(all_notes)
         seen: set[str] = set()
@@ -490,6 +554,8 @@ class MemoryProjector:
                     issues.append("Deleting a note requires an editable id and current evidence.")
                     continue
                 seen.add(note_id)
+                if accepted is not None:
+                    accepted["notes"].append(proposal)
                 writes["notes"].append({"id": note_id, "body": None})
                 continue
             if set(proposal) - {"id", "title", "claims", "keys", "links"}:
@@ -497,7 +563,11 @@ class MemoryProjector:
                 continue
             targets = (allowed | (set(existing_note.links) if existing_note else set())) - deleted - {note_id}
             try:
-                body, source = _apply_note_claim_edits(existing_note, proposal.get("claims"), all_record_ids, link_targets=targets)
+                overflow = []
+                body, source = _apply_note_claim_edits(
+                    existing_note, proposal.get("claims"), all_record_ids, link_targets=targets,
+                    overflow=overflow if split else None,
+                )
             except ValueError as exc:
                 issues.append(f"Note: {exc}")
                 continue
@@ -550,13 +620,21 @@ class MemoryProjector:
                     frozenset(note.links),
                 )
 
-            if existing_note and content(existing_note) == content(candidate) and existing_note.source == source:
+            duplicate = None if existing_note else next((
+                other.id for other in all_notes.values()
+                if (other.title.casefold(), other.body) == (candidate.title.casefold(), candidate.body)
+            ), None)
+            if overflow:
+                parent = duplicate or note_id
+                allowed = allowed | {parent}
+                for part, claims in enumerate(overflow, 2):
+                    proposals.append({"title": f"{title[:70]} ({part})", "claims": claims,
+                                      "keys": cleaned_keys, "links": [*links, parent]})
+            if duplicate or (existing_note and content(existing_note) == content(candidate)
+                             and existing_note.source == source):
                 continue
-            if not existing_note and any(
-                (other.title.casefold(), other.body) == (candidate.title.casefold(), candidate.body)
-                for other in all_notes.values()
-            ):
-                continue
+            if accepted is not None:
+                accepted["notes"].append(proposal)
             writes["notes"].append(candidate.to_dict())
             all_notes[note_id] = candidate
 

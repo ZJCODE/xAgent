@@ -46,7 +46,6 @@ from .config_editor import (
     ConfigChange,
     feature_api_key_available,
     load_config,
-    prepare_image_generation_provider_update,
     prepare_model_provider_update,
     prepare_observability_update,
     prepare_search_provider_update,
@@ -86,7 +85,6 @@ from .setup import (
     MEMORY_LIST_DAY_CHOICES,
     MESSAGE_LIST_COUNT_CHOICES,
     MODEL_PLACEHOLDER,
-    IMAGE_GENERATION_PROVIDERS,
     SEARCH_PROVIDERS,
     SETUP_EXIT_CANCELLED,
     _format_init_command,
@@ -386,7 +384,6 @@ def _partial_update_options(config_dir: Path) -> list[MenuOption]:
     return [
         MenuOption("model", "Model", "Update the main model provider, model, API key, or custom endpoint."),
         MenuOption("search", "Search", "Change provider-native web search."),
-        MenuOption("image_generation", "Image", "Enable or update image generation provider settings."),
         MenuOption(
             "observability",
             "Observability",
@@ -830,10 +827,7 @@ def _run_feature_config_launcher(ui: TerminalUI, config_dir: Path, section: str)
         ui.print_panel(f"Cannot load config: {exc}", title="Setup", border_style="red")
         return True
 
-    if section == "search":
-        providers, prepare_update = SEARCH_PROVIDERS, prepare_search_provider_update
-    else:
-        providers, prepare_update = IMAGE_GENERATION_PROVIDERS, prepare_image_generation_provider_update
+    providers, prepare_update = SEARCH_PROVIDERS, prepare_search_provider_update
     label = section.replace("_", " ")
     current = _current_feature_provider(config, section)
     choice = ui.select_menu(
@@ -1049,19 +1043,6 @@ def _run_model_config_launcher(ui: TerminalUI, config_dir: Path) -> bool:
         if search_api_key is None:
             return True
 
-    image_generation_api_key = None
-    image_provider = _current_feature_provider(config, "image_generation")
-    if (
-        image_provider != "none"
-        and image_provider != provider
-        and not feature_api_key_available(config, "image_generation", image_provider)
-    ):
-        image_generation_api_key = _required_feature_api_key(
-            ui, provider=image_provider, feature="image generation"
-        )
-        if image_generation_api_key is None:
-            return True
-
     try:
         update = prepare_model_provider_update(
             config,
@@ -1073,7 +1054,6 @@ def _run_model_config_launcher(ui: TerminalUI, config_dir: Path) -> bool:
             supports_vision=supports_vision,
             reasoning=reasoning,
             search_api_key=search_api_key,
-            image_generation_api_key=image_generation_api_key,
         )
     except Exception as exc:
         ui.print_panel(f"Model update is invalid: {exc}", title="Setup", border_style="red")
@@ -1255,7 +1235,7 @@ def _run_partial_update_launcher(ui: TerminalUI, config_dir: Path) -> None:
             should_pause = _run_model_config_launcher(ui, config_dir)
         elif option.key == "observability":
             should_pause = _run_observability_config_launcher(ui, config_dir)
-        elif option.key in {"search", "image_generation"}:
+        elif option.key == "search":
             should_pause = _run_feature_config_launcher(ui, config_dir, option.key)
         elif option.key == "voice":
             _run_voice_config_launcher(ui, config_dir)
@@ -1275,7 +1255,7 @@ def _run_resetup_launcher(config_dir: Path) -> int:
                     MenuOption(
                         "partial",
                         "Edit Setup",
-                        "Update model, search, image generation, observability, or voice settings.",
+                        "Update model, search, observability, or voice settings.",
                     ),
                     MenuOption("full", "Full Setup", "Run the full setup flow again."),
                     MenuOption("back", "Back", "Return to the main launcher."),

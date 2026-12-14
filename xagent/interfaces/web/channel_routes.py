@@ -209,7 +209,8 @@ def register_channel_routes(
     async def runtime_logs(lines: int = Query(80, ge=1, le=1000)):
         from ...core.runtime.ownership import runtime_paths
         path = runtime_paths(resolve_config_dir()).log_path
-        return {"log_path": str(path), "text": tail_text(path, max_lines=lines), "lines": lines}
+        text = await asyncio.to_thread(tail_text, path, max_lines=lines)
+        return {"log_path": str(path), "text": text, "lines": lines}
 
     @app.get("/api/channels/{channel}/logs", tags=["Channels"])
     async def channel_logs(channel: str, lines: int = Query(80, ge=1, le=1000)):

@@ -325,8 +325,11 @@ def handle_web_open(args: argparse.Namespace) -> int:
 
 
 def _follow_log(path: Path) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a+", encoding="utf-8", errors="replace") as handle:
+    from .processes import open_private_log
+    if not path.exists():
+        with open_private_log(path):
+            pass
+    with path.open("r", encoding="utf-8", errors="replace") as handle:
         handle.seek(0, os.SEEK_END)
         while True:
             line = handle.readline()
@@ -403,6 +406,16 @@ def _memory_scope_root(args: argparse.Namespace) -> Path:
 def handle_memory(args: argparse.Namespace) -> int:
     root = _memory_root(args)
     scope_root = _memory_scope_root(args)
+
+    if args.memory_command == "repairs":
+        from ...core.projection_recovery import review_repairs
+        try:
+            rows = review_repairs(root, args.show, args.resolve)
+        except (OSError, ValueError) as exc:
+            print(f"Cannot inspect deferred updates: {exc}", file=sys.stderr)
+            return 1
+        print(json.dumps(rows, ensure_ascii=False, indent=2))
+        return 0
 
     if args.memory_command == "stats":
         files = sorted(scope_root.rglob("*.md")) if scope_root.exists() else []

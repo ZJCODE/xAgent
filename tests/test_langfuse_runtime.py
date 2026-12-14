@@ -208,6 +208,7 @@ class LangfuseObservabilityRuntimeTests(unittest.TestCase):
 
         self.assertIs(client, constructed)
         langfuse_cls.assert_called_once_with(
+            timeout=2,
             public_key="pk-lf-test",
             secret_key="sk-lf-test",
             base_url="https://us.cloud.langfuse.com",
@@ -217,6 +218,17 @@ class LangfuseObservabilityRuntimeTests(unittest.TestCase):
             environment="dev",
             release="1.2.3",
         )
+
+
+class FlushTests(unittest.IsolatedAsyncioTestCase):
+    async def test_sync_flush_runs_off_the_event_loop(self):
+        import threading
+        threads = []
+        runtime = LangfuseObservabilityRuntime({})
+        runtime._client = SimpleNamespace(flush=lambda: threads.append(threading.get_ident()))
+        await runtime.flush()
+        self.assertEqual(len(threads), 1)
+        self.assertNotEqual(threads[0], threading.get_ident())
 
 
 if __name__ == "__main__":

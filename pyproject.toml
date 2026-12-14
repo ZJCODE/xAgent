@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "myxagent"
-version = "0.5.9"
+version = "0.5.12"
 description = "Independent AI Agent with Persistent First-Person Memory and Multi-User Interaction"
 readme = { file = "README.md", content-type = "text/markdown" }
 license-files = ["LICENSE*"]
@@ -15,11 +15,10 @@ classifiers = [
     "Intended Audience :: Developers",
     "License :: OSI Approved :: MIT License",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
 ]
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = [
     # Core frameworks
     "fastapi>=0.116.1",
@@ -38,11 +37,12 @@ dependencies = [
     "lark-channel-sdk>=1.4,<2",
     "lark-oapi>=1.9,<2",
     "trafilatura>=2.0.0",
+    "PySocks>=1.7.1,<2",  # urllib3 SOCKS support imported by Trafilatura
     
     # Utilities
     "lxml[html-clean]>=5.0.0",
     "qrcode[pil]>=7.4.2",
-    "pillow>=10.0.0",
+    "pillow>=13.0.0",
     "pyyaml>=6.0.2",
     "python-multipart>=0.0.20",
     "readchar>=4.2.1",

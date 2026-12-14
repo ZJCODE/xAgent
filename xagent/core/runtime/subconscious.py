@@ -364,7 +364,6 @@ class SubconsciousLoop:
         self._ledger: Dict[str, Any] = initial_ledger
         self._has_reflected: bool = bool(initial_ledger["has_reflected"])
         self._last_seen_cursor: int = int(initial_ledger["last_seen_cursor"])
-        self._last_reflection_at: Optional[datetime] = _parse_iso_dt(initial_ledger["last_reflection_at"])
         self._drift_offset: int = int(initial_ledger["drift_offset"])
         self._pending_cycle_cursor: int = 0
         self._pending_reflection_at: Optional[datetime] = None
@@ -719,11 +718,10 @@ class SubconsciousLoop:
         if ledger_block:
             iteration_messages.append({"role": "user", "name": "subconscious_ledger", "content": ledger_block})
 
-        cadence = self._format_reflection_cadence(now=effective_now, new_external_count=new_external_count)
+        source_context = f"New external events in view: {new_external_count}."
         if latest_external_dt is not None:
-            last_external = latest_external_dt.strftime("%Y-%m-%d %H:%M")
-            cadence += f" Last external interaction: {last_external}."
-        source_context = cadence
+            age = self._format_elapsed((effective_now - latest_external_dt).total_seconds())
+            source_context += f" Last external interaction: {latest_external_dt:%Y-%m-%d %H:%M} ({age} ago)."
         if sources:
             source_context += (
                 "\nRecent records (background context): `new` marks unseen items, `notified` lists recipients already sent the result, "
@@ -735,7 +733,10 @@ class SubconsciousLoop:
             recipients = [self._format_recipient_entry(c, ledger=ledger, now=effective_now) for c in contacts]
             iteration_messages.append({"role": "user", "name": "subconscious_recipients", "content":
                 "Reachable recipients (channel:user_id):\n" + json.dumps(recipients, ensure_ascii=False)})
-        input_messages = message_handler.sanitize_input_messages(list(iteration_messages))
+        # Finish with the decision, after the ledger and the exact addresses it can use.
+        context = [msg for msg in iteration_messages if msg.get("name") != AgentConfig.CURRENT_TASK_NAME]
+        context.extend(msg for msg in iteration_messages if msg.get("name") == AgentConfig.CURRENT_TASK_NAME)
+        input_messages = message_handler.sanitize_input_messages(context)
         return instructions, input_messages
 
     @staticmethod
@@ -888,7 +889,6 @@ class SubconsciousLoop:
         self._ledger = updated
         self._has_reflected = bool(updated["has_reflected"])
         self._last_seen_cursor = int(updated["last_seen_cursor"])
-        self._last_reflection_at = _parse_iso_dt(updated["last_reflection_at"])
         self._drift_offset = int(updated["drift_offset"])
 
     async def _reconcile_ledger(self, *, now: datetime, recent_messages: List[Any]) -> Dict[str, Any]:
@@ -897,11 +897,6 @@ class SubconsciousLoop:
         self._ledger = ledger
         self._has_reflected = bool(ledger["has_reflected"]) or self._has_reflected
         self._last_seen_cursor = max(self._last_seen_cursor, int(ledger["last_seen_cursor"]))
-        persisted_ref_at = _parse_iso_dt(ledger["last_reflection_at"])
-        if persisted_ref_at is not None and (
-            self._last_reflection_at is None or persisted_ref_at > self._last_reflection_at
-        ):
-            self._last_reflection_at = persisted_ref_at
         self._drift_offset = max(self._drift_offset, int(ledger["drift_offset"]))
 
         spoken = ledger.get("spoken") or []
@@ -1165,25 +1160,6 @@ class SubconsciousLoop:
             entry["last_proactive"] = "none"
         return entry
 
-    def _format_reflection_cadence(self, *, now: datetime, new_external_count: int) -> str:
-        event_noun = "event" if new_external_count == 1 else "events"
-        if not self._has_reflected or self._last_reflection_at is None:
-            return (
-                f"Reflection cadence: first quiet moment since startup · "
-                f"External activity in view: {new_external_count} {event_noun}."
-            )
-        elapsed = self._format_elapsed((now - self._last_reflection_at).total_seconds())
-        last_ts = self._last_reflection_at.strftime("%Y-%m-%d %H:%M")
-        if new_external_count == 0:
-            return (
-                f"Last reflection: {elapsed} ago ({last_ts}) · "
-                "External environment since then: quiet (0 new external events)."
-            )
-        return (
-            f"Last reflection: {elapsed} ago ({last_ts}) · "
-            f"External environment since then: {new_external_count} new external {event_noun}."
-        )
-
     @staticmethod
     def _format_elapsed(seconds: float) -> str:
         total_minutes = max(0, int(round(seconds / 60.0)))
@@ -1429,8 +1405,13 @@ class SubconsciousLoop:
         if not callable(getattr(handler, "get_relationship_context", None)):
             return ""
         people = participants(reversed(recent_messages))
-        keys = list(dict.fromkeys([p["key"] for p in people] +
-                                  [self._contact_key(c.channel, c.user_id) for c in contacts]))
+        # A busy group can otherwise crowd every reachable person's card out of view.
+        recent = [p["key"] for p in people]
+        reachable = [self._contact_key(c.channel, c.user_id) for c in contacts]
+        focus = [key for key in recent if key in reachable]
+        if reachable and not focus:
+            focus = [reachable[self._drift_offset % len(reachable)]]
+        keys = list(dict.fromkeys(focus + recent + reachable))
         if not keys:
             return ""
         try:

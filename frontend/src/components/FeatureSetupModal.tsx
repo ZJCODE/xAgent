@@ -57,14 +57,6 @@ function needsFeatureKey(modelProvider: string, featureProvider: string) {
   return featureProvider !== "none" && featureProvider !== modelProvider;
 }
 
-function isProviderFeature(feature: AgentEditSetupFeatureId): feature is "search" | "image_generation" {
-  return feature === "search" || feature === "image_generation";
-}
-
-function providerFeatureSchema(schema: AgentEditSetupSchema, feature: "search" | "image_generation") {
-  return feature === "search" ? schema.search : schema.image_generation;
-}
-
 function ProviderFeatureFields({
   label,
   providers,
@@ -140,8 +132,8 @@ export function FeatureSetupModal({ open, feature, schema, onClose, onSaved }: F
     setError("");
     setSubmitting(false);
     setApiKey("");
-    if (isProviderFeature(feature)) {
-      setProvider(providerFeatureSchema(schema, feature).current.provider || "none");
+    if (feature === "search") {
+      setProvider(schema.search.current.provider || "none");
     } else if (feature === "observability") {
       setObservabilityEnabled(schema.observability.current.enabled);
       setPublicKey("");
@@ -160,11 +152,9 @@ export function FeatureSetupModal({ open, feature, schema, onClose, onSaved }: F
   const title =
     feature === "search"
       ? t("设置联网搜索", "Edit Search")
-      : feature === "image_generation"
-        ? t("设置图像生成", "Edit Image")
-        : feature === "observability"
-          ? t("设置调用链追踪", "Edit Observability")
-          : t("设置大脑模型", "Edit Model");
+      : feature === "observability"
+        ? t("设置调用链追踪", "Edit Observability")
+        : t("设置大脑模型", "Edit Model");
 
   const models = schema.model.models[provider] || [];
   const capability = useMemo(
@@ -173,12 +163,11 @@ export function FeatureSetupModal({ open, feature, schema, onClose, onSaved }: F
   );
   const reasoningMode = reasoning?.enabled ? "custom" : "default";
   const reasoningControl = reasoning?.budget_tokens !== undefined ? "budget_tokens" : "effort";
-  const showFeatureKey = isProviderFeature(feature) && needsFeatureKey(schema.model_provider, provider);
-  const providerFeature = isProviderFeature(feature) ? providerFeatureSchema(schema, feature) : null;
+  const showFeatureKey = feature === "search" && needsFeatureKey(schema.model_provider, provider);
 
   const isDirty = useMemo(() => {
-    if (isProviderFeature(feature)) {
-      const current = providerFeatureSchema(schema, feature).current;
+    if (feature === "search") {
+      const current = schema.search.current;
       return provider !== current.provider || Boolean(apiKey.trim());
     }
     if (feature === "observability") {
@@ -231,7 +220,7 @@ export function FeatureSetupModal({ open, feature, schema, onClose, onSaved }: F
     setError("");
     try {
       let selection: Record<string, unknown> = {};
-      if (isProviderFeature(feature)) {
+      if (feature === "search") {
         selection = {
           provider,
           api_key: apiKey.trim() || undefined,
@@ -283,12 +272,12 @@ export function FeatureSetupModal({ open, feature, schema, onClose, onSaved }: F
       onClose={onClose}
       onSubmit={() => void submit()}
     >
-      {isProviderFeature(feature) && providerFeature ? (
+      {feature === "search" ? (
         <ProviderFeatureFields
-          label={feature === "search" ? t("联网搜索服务", "Search provider") : t("图像生成服务", "Image provider")}
-          providers={providerFeature.providers}
+          label={t("联网搜索服务", "Search provider")}
+          providers={schema.search.providers}
           provider={provider}
-          hasApiKey={providerFeature.current.has_api_key}
+          hasApiKey={schema.search.current.has_api_key}
           showFeatureKey={showFeatureKey}
           apiKey={apiKey}
           onProviderChange={setProvider}

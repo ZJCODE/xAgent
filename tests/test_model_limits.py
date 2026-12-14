@@ -11,7 +11,10 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 from anthropic import AsyncAnthropic
-from openai import AsyncOpenAI
+from openai import AsyncOpenAI, Timeout as OpenAITimeout
+
+if OpenAITimeout is not httpx.Timeout:
+    import httpx2 as httpx
 
 from xagent.core.agent import Agent
 from xagent.core.config import AgentConfig, ReplyType
@@ -117,7 +120,7 @@ class ModelLimitsTests(unittest.IsolatedAsyncioTestCase):
     async def test_sdk_retries_do_not_multiply_framework_attempts(self):
         for api in APIS:
             for stream in (False, True):
-                for status, expected in ((503, 3), (401, 1)):
+                for status, expected in ((503, 3), (522, 3), (401, 1)):
                     with self.subTest(api=api, stream=stream, status=status):
                         requests = []
 

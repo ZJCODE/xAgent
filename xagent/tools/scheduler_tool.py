@@ -28,43 +28,24 @@ def create_schedule_task_tool(*, tasks_dir: str):
     @function_tool(
         name="manage_scheduled_tasks",
         description=(
-            "Create, list, duplicate, update, pause, resume, or delete scheduled tasks "
-            "(`message` for fixed text, `agent` for due-time work with tools/reasoning). "
-            "Use `run_at`/`delay_seconds` for one-shot; `recurrence` (`daily`, `weekly`, `monthly`) for calendar repeats; "
-            "or `interval_seconds` with an explicit `duration_seconds` or `end_at` (and optional `start_at`) for bounded intervals."
+            "Schedule message (fixed text) or agent (work when due). Create needs task_type, content "
+            "and run_at (local YYYY-MM-DD HH:MM:SS), delay_seconds or recurrence. "
+            "Use task_id from list for existing tasks. Resolve without resending or retry using run_id from history."
         ),
+        # Keep accepting legacy top-level interval arguments on replay.
+        exposed_parameters={
+            "action", "task_type", "content", "run_at", "delay_seconds", "recurrence", "title",
+            "task_id", "scope", "query", "limit", "run_id", "timezone", "execution",
+        },
         param_descriptions={
-            "action": "Create/list/update/pause/resume/delete/duplicate a task, inspect history, resolve a run without resending, or retry safe preparation/delivery.",
-            "run_id": "Execution ID from history, required for resolve/retry_prepare/retry_delivery.",
-            "timezone": "Optional IANA timezone, e.g. Asia/Shanghai; defaults to the Agent timezone at creation.",
-            "execution": "Optional settings: max_lateness_seconds (default 86400), block_on_uncertain (default false).",
-            "task_type": "'message' for fixed text, or 'agent' for a due-time agent turn.",
-            "content": "Text to send or instruction to execute when due.",
-            "run_at": "One-time local datetime, e.g. 20260601-143000 or 2026-06-01 14:30:00.",
-            "delay_seconds": "One-time delay from now in seconds, or first run delay for interval schedules.",
             "recurrence": (
-                "Structured recurrence rules. Examples: "
-                "{\"kind\":\"daily\",\"time\":\"09:00:00\"}; "
-                "{\"kind\":\"weekly\",\"time\":\"13:28:00\",\"weekdays\":[\"wed\",\"fri\"]}; "
-                "{\"kind\":\"monthly\",\"time\":\"09:00:00\",\"day\":1}; "
-                "{\"kind\":\"monthly\",\"time\":\"18:00:00\",\"day\":-1}; "
-                "{\"kind\":\"monthly\",\"time\":\"10:00:00\",\"weekday\":\"mon\",\"nth\":2}; "
-                "{\"kind\":\"monthly\",\"time\":\"10:00:00\",\"weekday\":\"fri\",\"nth\":-1}; "
-                "{\"kind\":\"interval\",\"every_seconds\":600,\"end_at\":\"2026-06-01 12:00:00\"}. "
-                "Monthly day and weekday/nth are mutually exclusive; day=-1 is month end; day=31 skips short months."
+                'Rules: {"kind":"daily","time":"09:00:00"}. Weekly adds weekdays:["mon"]. '
+                'Monthly adds day (-1 last) or weekday+nth. '
+                f'Interval: kind=interval, every_seconds>={MIN_INTERVAL_EVERY_SECONDS}, optional start_at. '
+                'Require user-specified duration_seconds or end_at. Never invent a stop.'
             ),
-            "interval_seconds": (
-                f"Repeat every N seconds (minimum {MIN_INTERVAL_EVERY_SECONDS} seconds). "
-                "Requires user-provided duration_seconds or end_at."
-            ),
-            "duration_seconds": "Required for interval unless end_at is set. Must come from the user; do not invent.",
-            "start_at": "Optional interval window start. Use for requests like from 10:00 to 12:00 every 10 minutes.",
-            "end_at": "Required for interval unless duration_seconds is set. Must come from the user; do not invent.",
-            "title": "Optional short label.",
-            "task_id": "Task id for duplicate, update, pause, resume, or delete; obtain from list or create.",
-            "scope": "List scope: current, scheduled, attention, or archive. Defaults to current.",
-            "query": "Optional text filter for list.",
-            "limit": "Maximum list results. Defaults to 20 for archive and 100 for current tasks.",
+            "timezone": "IANA zone, defaults to agent zone.",
+            "execution": "max_lateness_seconds, block_on_uncertain.",
         },
     )
     def manage_scheduled_tasks(

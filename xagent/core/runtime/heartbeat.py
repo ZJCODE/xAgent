@@ -89,21 +89,14 @@ class RuntimeHeartbeat:
                 self._logger.warning("Could not wake memory maintenance", exc_info=True)
         if self._reflection_task is None or self._reflection_task.done():
             self._reflection_task = asyncio.create_task(
-                self._reflect_and_flush(), name="xagent-reflection")
+                self._reflect(), name="xagent-reflection")
 
-    async def _reflect_and_flush(self) -> None:
+    async def _reflect(self) -> None:
         try:
             if self._subconscious_loop is not None:
                 await self._subconscious_loop.maybe_think()
         except Exception:
             self._logger.warning("Subconscious cycle failed", exc_info=True)
-        finally:
-            observability = getattr(self.agent, "observability", None)
-            if observability is not None:
-                try:
-                    await observability.flush()
-                except Exception:
-                    self._logger.warning("Observability flush failed", exc_info=True)
 
     async def _run_loop(self) -> None:
         while True:

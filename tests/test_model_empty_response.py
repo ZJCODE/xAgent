@@ -5,8 +5,6 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import httpx
-
 from tests import test_model_limits as fixtures
 from xagent.core.agent import Agent
 from xagent.core.config import AgentConfig, ReplyType
@@ -18,7 +16,7 @@ API = MODEL_API_OPENAI_CHAT_COMPLETIONS
 
 
 def response(*, reason='stop', text=None, reasoning='private reasoning', refusal=None, tools=None):
-    return httpx.Response(200, json={
+    return fixtures.httpx.Response(200, json={
         'id': 'response-test', 'object': 'chat.completion', 'created': 1, 'model': 'test',
         'choices': [{'index': 0, 'finish_reason': reason, 'message': {
             'role': 'assistant', 'content': text, 'reasoning_content': reasoning,
@@ -101,7 +99,7 @@ class EmptyModelResponseTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(requests), 2)
 
     async def test_empty_and_http_errors_share_one_attempt_budget(self):
-        unavailable = httpx.Response(503, json={'error': {'message': 'unavailable'}})
+        unavailable = fixtures.httpx.Response(503, json={'error': {'message': 'unavailable'}})
         events, requests, _ = await self.run_sequence([response(), unavailable, response()])
         self.assertEqual(len(requests), 3)
         self.assertEqual(events[-1].error.code, 'empty_model_response')

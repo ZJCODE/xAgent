@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
+import os
 import json
 import logging
 from contextlib import contextmanager
@@ -365,7 +367,7 @@ class LangfuseObservabilityRuntime:
             flush = getattr(client, "flush", None)
             if flush is None:
                 return
-            result = flush()
+            result = await asyncio.to_thread(flush)
             if inspect.isawaitable(result):
                 await result
         except Exception as exc:
@@ -375,9 +377,12 @@ class LangfuseObservabilityRuntime:
         if self._client is not None:
             return self._client
 
+        # The SDK reads this setting during resource manager construction.
+        os.environ.setdefault("LANGFUSE_MEDIA_UPLOAD_ENABLED", "false")
         from langfuse import Langfuse
 
         kwargs: dict[str, Any] = {
+            "timeout": 2,
             "public_key": str(self.config.get("public_key") or "").strip() or None,
             "secret_key": str(self.config.get("secret_key") or "").strip() or None,
         }

@@ -139,13 +139,13 @@ class RuntimeHeartbeatTests(unittest.IsolatedAsyncioTestCase):
         reflection.maybe_think.assert_awaited_once()
         await heartbeat.stop()
 
-    async def test_reflection_failure_still_flushes_observability(self):
+    async def test_reflection_failure_never_forces_export(self):
         observability = SimpleNamespace(flush=AsyncMock())
         heartbeat = RuntimeHeartbeat(SimpleNamespace(observability=observability),
             subconscious_loop=SimpleNamespace(maybe_think=AsyncMock(side_effect=RuntimeError('model failed'))))
         await heartbeat.run_once()
         await heartbeat._reflection_task
-        observability.flush.assert_awaited_once()
+        observability.flush.assert_not_awaited()
         await heartbeat.stop()
 
     async def test_interval_and_idempotent_stop(self):

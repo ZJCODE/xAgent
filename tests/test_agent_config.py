@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import tomllib
 import yaml
@@ -704,7 +704,6 @@ provider:
             self.assertNotIn("model_api", config["provider"])
             self.assertNotIn("sdk", config["provider"])
             self.assertEqual(config["search"], {"provider": "openai"})
-            self.assertEqual(config["image_generation"]["provider"], "none")
             self.assertNotIn("enabled", config["channels"]["api"])
             self.assertEqual(config["channels"]["api"]["host"], "127.0.0.1")
             self.assertIsInstance(config["channels"]["api"]["port"], int)
@@ -792,7 +791,6 @@ provider:
             self.assertNotIn("model_api", config["provider"])
             self.assertNotIn("sdk", config["provider"])
             self.assertEqual(config["search"], {"provider": "deepseek"})
-            self.assertEqual(config["image_generation"]["provider"], "none")
             self.assertEqual(result.identity_path.read_text(encoding="utf-8"), "# Identity\n\nYou report weather.\n")
 
     def test_init_writes_model_api_only_for_custom_provider(self):
@@ -882,7 +880,6 @@ provider:
             self.assertNotIn("voice", config["channels"])
             self.assertNotIn("observability", config)
             self.assertEqual(config["search"], {"provider": "openai"})
-            self.assertEqual(config["image_generation"], {"provider": "none"})
 
     def test_init_search_defaults_load_with_main_provider_credentials(self):
         schema = build_setup_schema()
@@ -1210,7 +1207,7 @@ search:
                     with self.assertRaisesRegex(ValueError, "Unsupported search provider: qwen"):
                         runner._validate_config(config)
 
-    def test_qwen_model_and_images_remain_available_without_search(self):
+    def test_qwen_model_ignores_legacy_image_config(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             config = {
                 "provider": {
@@ -1229,10 +1226,7 @@ search:
 
             self.assertEqual(runner.agent.model, "qwen3.6-flash")
             self.assertNotIn("web_search", runner.agent.tools)
-            self.assertIn("generate_image", runner.agent.tools)
-            image_config = runner._image_generation_config_for_tools(runner.config)
-            self.assertEqual(image_config["provider"], "qwen")
-            self.assertEqual(image_config["api_key"], "qwen-key")
+            self.assertNotIn("generate_image", runner.agent.tools)
 
     def test_config_rejects_deepseek_search_for_non_deepseek_provider_without_search_key(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1253,7 +1247,7 @@ search:
             with self.assertRaisesRegex(ValueError, "requires search.api_key"):
                 BaseAgentRunner(config_dir=tmpdir)
 
-    def test_config_loads_deepseek_search_tool_with_main_key_and_wires_fetch_fallback(self):
+    def test_config_loads_deepseek_search_tool_with_main_key(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             config_path = Path(tmpdir) / "config.yaml"
             config_path.write_text(
@@ -1280,10 +1274,6 @@ search:
             self.assertIsNone(search_provider.model)
             self.assertEqual(search_provider.config["api_key"], "deepseek-main-key")
             self.assertEqual(search_provider.config["base_url"], "https://api.deepseek.com")
-            self.assertEqual(
-                runner._fetch_config_for_tools(runner.config),
-                {"api_key": "deepseek-main-key", "base_url": "https://api.deepseek.com"},
-            )
 
     def test_config_accepts_image_generation_none_and_skips_tool(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1302,71 +1292,6 @@ image_generation:
 
             runner = BaseAgentRunner(config_dir=tmpdir)
             self.assertNotIn("generate_image", runner.agent.tools)
-
-    def test_config_rejects_openai_image_generation_for_non_openai_provider_without_key(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            config_path = Path(tmpdir) / "config.yaml"
-            config_path.write_text(
-                """
-provider:
-    name: "deepseek"
-    model: "deepseek-v4-pro"
-    api_key: "test-key"
-image_generation:
-    provider: "openai"
-""",
-                encoding="utf-8",
-            )
-            write_identity(tmpdir)
-
-            with self.assertRaisesRegex(ValueError, "requires image_generation.api_key"):
-                BaseAgentRunner(config_dir=tmpdir)
-
-    def test_config_binds_openai_image_generation_with_feature_key(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            config_path = Path(tmpdir) / "config.yaml"
-            config_path.write_text(
-                """
-provider:
-    name: "deepseek"
-    model: "deepseek-v4-pro"
-    base_url: "https://api.deepseek.com"
-    api_key: "deepseek-key"
-image_generation:
-    provider: "openai"
-    api_key: "openai-image-key"
-""",
-                encoding="utf-8",
-            )
-            write_identity(tmpdir)
-
-            runner = BaseAgentRunner(config_dir=tmpdir)
-            self.assertIn("generate_image", runner.agent.tools)
-
-    def test_config_loads_qwen_image_generation_tool_with_main_key(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            config_path = Path(tmpdir) / "config.yaml"
-            config_path.write_text(
-                """
-provider:
-    name: "qwen"
-    base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1"
-    model: "qwen3-max-2026-01-23"
-    api_key: "qwen-key"
-image_generation:
-    provider: "qwen"
-""",
-                encoding="utf-8",
-            )
-            write_identity(tmpdir)
-
-            runner = BaseAgentRunner(config_dir=tmpdir)
-            image_tool = runner.agent.tools["generate_image"]
-            image_provider = inspect.unwrap(image_tool).__self__
-
-            self.assertIn("generate_image", runner.agent.tools)
-            self.assertEqual(image_provider.provider, "qwen")
-            self.assertEqual(image_provider.config["api_key"], "qwen-key")
 
     def test_config_rejects_name_key(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1514,6 +1439,7 @@ channels:
         self.assertNotIn("optional-dependencies", pyproject["project"])
         self.assertNotIn("sounddevice", dependencies)
         self.assertIn("python-socks", dependencies)
+        self.assertIn("PySocks>=1.7.1,<2", dependencies)
         self.assertIn("websockets", dependencies)
         self.assertIn("soniox>=2.8,<3", dependencies)
 

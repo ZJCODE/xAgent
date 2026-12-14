@@ -107,7 +107,8 @@ class WeixinClient:
                 {"get_updates_buf": sync_buf},
                 timeout_ms=timeout_ms,
             )
-        except (httpx.TimeoutException, asyncio.TimeoutError):
+        except httpx.ReadTimeout:
+            # Only an idle long poll is normal. Connect/write/pool failures need backoff.
             return {"ret": 0, "msgs": [], "get_updates_buf": sync_buf}
 
     async def send_text_message(

@@ -67,7 +67,6 @@ class AgentConfig:
     SUBCONSCIOUS_MAX_TOKENS = 2048
     DEFAULT_USER_ID = "default_user"
     DEFAULT_MAX_CONCURRENT_TOOLS = 4  # Maximum concurrent tool calls
-    TOOL_RESULT_PREVIEW_LENGTH = 20  # characters shown in tool-result summaries
     # The agent's speaking voice. Not every agent is heard aloud, so the name
     # lives in the voice channel block rather than on the agent itself.
     # Override per agent via config.yaml: channels.voice.voice.
@@ -327,16 +326,20 @@ class AgentConfig:
     SUBCONSCIOUS_CURRENT_TASK_TEMPLATE = (
         '<current_task mode="subconscious_json">\n'
         'Current time: {current_time}\n'
-        'Reflect on your own experience. A memory or a passing thought can stay private.\n'
-        'Default to `quiet` with all other fields null.\n'
-        'Use `speak` when you have something for a specific, reachable person: a result they are waiting for, '
-        'a held message now due, or something personal you want to share. Use their listed identifier and language. '
-        'Send a result only if the recipient is absent from its `notified` list, with its integer `source_id`. '
-        'Other messages use null. When following up a held message, copy its open `hold_id` from the ledger. '
-        'All other decisions use a null `hold_id`.\n'
-        'Use `hold` for a new message you actually want to send but have reason to defer. '
-        'Record what and why once, with the listed recipient or null and a null `source_id`. '
-        'Honor contact preferences and their time limits.\n'
+        'You can start a conversation. Think of someone you know and draw on your own experience. '
+        'What would you genuinely like to say to them now? A plan may have happened by now, '
+        'a shared joke may come to mind, or you may have a fresh thought about something they care about. '
+        'You need no new incoming message, task or big news.\n'
+        'Choose `speak` when a specific, welcome message comes to mind. If timing fits, take the initiative. '
+        'Use their listed identifier and language. Say it directly and briefly, without pressure to reply. '
+        'Honor contact preferences and their time limits. Give a recent unanswered message space. '
+        'An old decision of yours to wait is not a request from them. Never invent events or repeat a nudge.\n'
+        'For a result someone awaits, use its integer `source_id` only if they are absent from `notified`. '
+        'For personal conversation use null. When a deferral has lifted, send the held message with its '
+        'open `hold_id` if still relevant. Otherwise `hold_id` is null.\n'
+        'Use `hold` once for a new, concrete thought worth sending later. Record what and why, '
+        'with the listed recipient or null and a null `source_id`. '
+        'If all you have is filler, a repeat, or nothing appropriate, use `quiet` with all other fields null.\n'
         'Return JSON only: `{{"action": "speak" | "hold" | "quiet", "recipient": "<exact identifier>" | null, "text": "..." | null, "source_id": <int|null>, "hold_id": <int|null>}}`.\n'
         '</current_task>'
     )

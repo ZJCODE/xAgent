@@ -70,6 +70,17 @@ Each model duration sums time waiting for events in one model round. Tool calls 
 
 Use `python -m scripts.benchmark_live_chat --case diary --samples 1` for a synthetic day recap or `--case both` for a rewrite and a skill-assisted lookup. These use the configured model and may incur charges. Compare calls, time to first text and answer quality across several samples.
 
+### Optional telemetry
+
+With Langfuse enabled, the SDK exports batches on its worker thread. Chat
+turns and heartbeat cycles never force a flush. The SDK request timeout is
+two seconds. Media upload defaults to off unless the operator explicitly
+sets `LANGFUSE_MEDIA_UPLOAD_ENABLED=true` before startup. The SDK controls
+its own retry and process-exit behavior. On normal runtime shutdown xAgent
+waits up to two seconds for a worker-thread flush. A timeout stops the
+application-level wait and cannot interrupt an SDK call already in progress.
+Telemetry may be incomplete when the collector is unavailable.
+
 ## Explicit history tools
 
 Use current context when it answers the question. Choose the most direct available tool for missing information or requested actions. Batch independent work, reuse valid results and verify consequential outcomes. There is no new call limit or result cache.

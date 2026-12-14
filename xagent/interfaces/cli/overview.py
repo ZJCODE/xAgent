@@ -9,7 +9,6 @@ from typing import Any
 from ...core.providers import provider_model_api
 from ...core.runtime import list_task_records
 from ...core.runtime.ownership import runtime_is_active, runtime_paths
-from ...tools.image_generation_tool import normalize_image_generation_provider
 from ...tools.search_tool import is_placeholder_api_key, normalize_search_provider
 from ...core.config import BaseAgentConfig
 from ..configuration import validate_agent_config
@@ -102,7 +101,6 @@ def build_runtime_overview(config_dir: Path) -> RuntimeOverview:
                 _voice_item(config_dir, config, runtime=runtime),
                 _model_item(config),
                 _search_item(config),
-                _image_item(config),
                 _task_item(config_dir),
             )
         )
@@ -212,21 +210,6 @@ def _search_item(config: dict[str, Any]) -> OverviewItem:
         return OverviewItem("Search", provider, STATUS_ERROR, _api_key_detail())
     detail = "Own key" if api_key and not is_placeholder_api_key(api_key) else "Model key"
     return OverviewItem("Search", provider, STATUS_OK, detail)
-
-
-def _image_item(config: dict[str, Any]) -> OverviewItem:
-    image = config.get("image_generation") if isinstance(config.get("image_generation"), dict) else {}
-    try:
-        provider = normalize_image_generation_provider(image.get("provider") if isinstance(image, dict) else None)
-    except ValueError as exc:
-        return OverviewItem("Image", "invalid", STATUS_ERROR, str(exc))
-    if provider == "none":
-        return OverviewItem("Image", "not set", STATUS_DISABLED)
-    api_key = str(image.get("api_key") or "").strip() if isinstance(image, dict) else ""
-    if _feature_needs_key(config, provider) and is_placeholder_api_key(api_key):
-        return OverviewItem("Image", provider, STATUS_ERROR, _api_key_detail())
-    detail = "Own key" if api_key and not is_placeholder_api_key(api_key) else "Model key"
-    return OverviewItem("Image", provider, STATUS_OK, detail)
 
 
 def _voice_item(config_dir: Path, config: dict[str, Any], *, runtime: dict[str, Any] | None = None) -> OverviewItem:

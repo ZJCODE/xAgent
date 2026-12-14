@@ -66,7 +66,6 @@ from xagent.interfaces.cli.agents import (
 )
 from xagent.interfaces.cli.channels import enabled_channels_from_config
 from xagent.interfaces.cli.config_editor import (
-    prepare_image_generation_provider_update,
     prepare_model_provider_update,
     prepare_observability_update,
     prepare_search_provider_update,
@@ -130,6 +129,21 @@ def _write_runtime(directory: str, *, weixin: bool = False, voice: bool = False)
 
 
 class CLICommandTests(unittest.TestCase):
+    def test_private_log_tail_is_bounded_and_handles_utf8(self):
+        from xagent.interfaces.cli.processes import open_private_log, tail_text
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "runtime.log"
+            self.assertEqual(tail_text(log), "")
+            log.write_bytes(b"z" * (2 * 1024 * 1024))
+            log.chmod(0o644)
+            self.assertTrue(tail_text(log).startswith("[truncated]"))
+            with open_private_log(log) as output:
+                output.write("\n第一行\r\n第二行\n第三行".encode())
+            if sys.platform != "win32":
+                self.assertEqual(log.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(tail_text(log, 2), "第二行\n第三行")
+            self.assertEqual(tail_text(log, 0), "")
+
     def test_cli_formats_workspace_blob_links_as_local_paths(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             workspace = Path(tmpdir).resolve() / "workspace"
@@ -869,6 +883,23 @@ class CLICommandTests(unittest.TestCase):
         self.assertEqual(messages.messages_command, "list")
         self.assertEqual(messages.count, 5)
 
+    def test_memory_repairs_hide_drafts_until_requested_and_archive_without_rewinding(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir) / "memory"
+            root.mkdir()
+            state = root / ".memory_projection.json"
+            item = {"start": 2, "end": 3, "reason": "validation", "fingerprint": "abc",
+                    "draft": "private", "retry_at": None}
+            state.write_text(json.dumps({"cursor": 7, "pending": None, "deferred": [item]}))
+            for flags in ([], ["--show", "3"], ["--resolve", "3"]):
+                args = build_parser().parse_args(["memory", "repairs", *flags])
+                args.config_dir = tmpdir
+                with patch("sys.stdout", new_callable=io.StringIO) as stdout:
+                    self.assertEqual(handle_memory(args), 0)
+                self.assertEqual("private" in stdout.getvalue(), "--show" in flags)
+            self.assertEqual(json.loads(state.read_text()), {"cursor": 7, "pending": None, "deferred": []})
+            self.assertEqual(json.loads((root / ".projection-reviewed/3.json").read_text()), item)
+
     def test_memory_list_prints_recent_daily_journals(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
@@ -977,7 +1008,7 @@ class CLICommandTests(unittest.TestCase):
         self.assertIn("Web        running", subtitle)
         self.assertIn("99999", subtitle)
         self.assertIn("Weixin     running", subtitle)
-        self.assertIn("Not configured: Feishu, Image", subtitle)
+        self.assertIn("Not configured: Feishu", subtitle)
         displayed_names = [line.split()[0] for line in subtitle.splitlines()
                            if line and line.split()[0] in {"Runtime", "Web", "API", "Weixin", "Voice", "Model", "Search", "Tasks"}]
         self.assertEqual(displayed_names, ["Runtime", "Web", "API", "Weixin", "Voice", "Model", "Search", "Tasks"])
@@ -1078,26 +1109,9 @@ class CLICommandTests(unittest.TestCase):
         self.assertEqual(web_item.status, "idle")
         self.assertEqual(web_item.value, "stopped")
         self.assertIn(str(DEFAULT_WEB_CLIENT_PORT), web_item.detail)
-        image_item = next(item for item in overview.items if item.name == "Image")
-        self.assertEqual(image_item.value, "not set")
-        self.assertEqual(image_item.status, "disabled")
         voice = next(item for item in overview.items if item.name == "Voice")
         self.assertEqual(voice.value, "not set")
         self.assertEqual(voice.detail, "")
-
-    def test_runtime_overview_flags_image_generation_missing_key(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            _write_runtime(tmpdir)
-            config_path = Path(tmpdir) / "config.yaml"
-            config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
-            config["image_generation"] = {"provider": "qwen"}
-            config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
-
-            overview = build_runtime_overview(Path(tmpdir))
-
-        image = next(item for item in overview.items if item.name == "Image")
-        self.assertEqual(image.status, STATUS_ERROR)
-        self.assertEqual(image.detail, "API key")
 
     def test_runtime_overview_shows_api_and_web_client_when_running(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1228,20 +1242,6 @@ class CLICommandTests(unittest.TestCase):
             output = stdout.getvalue()
         self.assertEqual(exit_code, 1)
         self.assertIn("placeholder api_key", output)
-
-    def test_config_editor_updates_image_generation_provider_with_validation(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            _write_runtime(tmpdir)
-            root = Path(tmpdir)
-            config = yaml.safe_load((root / "config.yaml").read_text(encoding="utf-8"))
-
-            update = prepare_image_generation_provider_update(config, provider="qwen", api_key="qwen-key")
-            write_config(root, update.data)
-            saved = yaml.safe_load((root / "config.yaml").read_text(encoding="utf-8"))
-
-        self.assertEqual(saved["image_generation"]["provider"], "qwen")
-        self.assertEqual(saved["image_generation"]["api_key"], "qwen-key")
-        self.assertIn("image_generation.provider", [change.path for change in update.changes])
 
     def test_config_editor_updates_model_provider_and_feature_keys(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1474,7 +1474,7 @@ class CLICommandTests(unittest.TestCase):
 
         self.assertEqual(
             fake_ui.option_titles,
-            ["Model", "Search", "Image", "Observability", "Voice", "Back"],
+            ["Model", "Search", "Observability", "Voice", "Back"],
         )
         observability_launcher.assert_called_once_with(fake_ui, config_dir)
 
@@ -1651,7 +1651,7 @@ class CLICommandTests(unittest.TestCase):
             _write_runtime(tmpdir)
             _run_partial_update_launcher(fake_ui, Path(tmpdir))
 
-        self.assertEqual(fake_ui.option_keys, ["model", "search", "image_generation", "observability", "voice", "back"])
+        self.assertEqual(fake_ui.option_keys, ["model", "search", "observability", "voice", "back"])
         self.assertNotIn("weixin", fake_ui.option_keys)
 
     def test_voice_config_launcher_disables_dependent_actions_when_voice_not_enabled(self):

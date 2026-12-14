@@ -832,7 +832,14 @@ class MemoryHandler:
         try:
             state = await asyncio.to_thread(self.projector._load)
             cursor = state["cursor"] or 0
+            deferred = state.get("deferred", [])
+            staged_cursor = (state["pending"] or {}).get("cursor", cursor)
+            waiting = sum(r["end"] == staged_cursor and r["retry_at"] is not None for r in deferred)
+            if deferred:
+                last.pop("projection_error", None)  # Draft details stay local to the operator.
             projection = {
+                "retry_waiting": waiting,
+                "review_batches": len(deferred) - waiting,
                 "cursor": cursor,
                 "backlog": max(0, self._last_processed_message_id - cursor),
                 "pending_write": state["pending"] is not None,

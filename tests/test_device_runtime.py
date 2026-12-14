@@ -467,7 +467,7 @@ class DeviceRuntimeTests(unittest.IsolatedAsyncioTestCase):
         service = host.device_service
         initial_config = (root / "config.yaml").read_text()
         self.assertNotIn("devices", yaml.safe_load(initial_config))
-        self.assertIn("device", host.agent.tools)
+        self.assertNotIn("device", host.agent.tools)
         async with httpx.AsyncClient(base_url=url.replace("ws://", "http://"), trust_env=False) as client:
             created = await client.post("/api/devices/pairing")
             self.assertEqual(created.status_code, 200)
@@ -476,6 +476,7 @@ class DeviceRuntimeTests(unittest.IsolatedAsyncioTestCase):
                 await device.send(json.dumps(device_test.manifest("new-id").model_dump()))
                 credential = json.loads(await device.recv())["credential"]
                 await self.wait_for(lambda: "new-id" in service.devices)
+                self.assertIn("device", host.agent.tools)
                 for user_id, channel, room in (("alice", "cli", None), ("new-user", "api", None), ("another", "weixin", "group"), ("", "api", None)):
                     messages = []
                     attribution = {"user_id": user_id, "channel": channel, "room_name": room}

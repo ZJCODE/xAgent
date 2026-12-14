@@ -17,6 +17,17 @@ class InstallScriptTests(unittest.TestCase):
     def test_install_script_syntax(self):
         subprocess.run(["bash", "-n", str(INSTALL_SCRIPT)], check=True)
 
+    def test_installer_rejects_unsupported_python_before_install(self):
+        for version in ("3.10", "3.10.14", "python3.9"):
+            with self.subTest(version=version):
+                result = subprocess.run(
+                    ["bash", str(INSTALL_SCRIPT)],
+                    env={**os.environ, "XAGENT_PYTHON_VERSION": version, "PATH": "/usr/bin:/bin"},
+                    capture_output=True, text=True,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("requires Python 3.11", result.stderr)
+
     def test_installer_prefers_uv_tool_over_python_pip(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             home = Path(tmpdir)

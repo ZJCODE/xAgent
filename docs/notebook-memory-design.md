@@ -142,8 +142,40 @@ Neither an internal thought nor an existing note proves that a message was sent.
 write batch containing the chosen IDs, exact bodies and citations. The projector
 persists the batch before writing files. After a restart it can replay those writes
 and advance the cursor without generating new claims or IDs. Generation failures
-are retried by maintenance. Invalid items receive one correction attempt; valid
-items from the final response can be committed while errors are recorded.
+before any draft exists leave the cursor in place for a future maintenance pass.
+
+An invalid projection receives one immediate repair attempt with original messages,
+validation feedback and a bounded, untrusted draft. Independently valid siblings
+still go through the usual citation and edit checks. If condensing a note fails,
+whole new paragraphs can move into linked continuation notes with their own
+citations. Existing paragraphs are never cut to fit. An indivisible oversized
+judgment stays in review. Free text cannot authorize changes or deletions.
+
+Remaining failures enter the private `deferred` queue in the same atomic state
+write as the successful siblings. Each entry contains an exclusive starting
+cursor, inclusive ending cursor, source fingerprint, reason, draft and retry
+time. Drafts use best-effort credential filtering and a 24,000-character cap.
+Treat these files and any archives as sensitive. The runtime shows counts only.
+
+After five minutes, an idle maintenance pass can attempt one more repair if
+the batch is still at the projection cursor and its source fingerprint matches.
+If later updates have advanced the cursor, the source changed or the delayed
+attempt failed, the draft stays available for operator review. No older batch
+can overwrite a later correction automatically.
+
+Use the local operator CLI to inspect a batch. Replace 123 with the ending
+cursor shown by the first command. The second command displays private text.
+
+```sh
+xagent memory repairs --agent assistant
+xagent memory repairs --agent assistant --show 123
+```
+
+After checking the original messages and resolving the issue, use
+`xagent memory repairs --agent assistant --resolve 123` to archive the draft
+under `memory/.projection-reviewed/`. This action leaves cards and the cursor
+unchanged. Releases that discarded drafts recorded no exact recovery ranges.
+Avoid rewinding a live projection cursor to reconstruct those updates.
 
 ## Verification and goal check
 

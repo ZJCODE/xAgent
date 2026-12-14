@@ -27,9 +27,6 @@ interface LocaleContextValue {
 const BACKEND_ZH_MAP: Record<string, string> = {
   Model: "大脑模型",
   Search: "联网搜索",
-  Image: "图像生成",
-  "Image Generation": "图像生成",
-  "Image generation": "图像生成",
   Observability: "调用追踪 (Langfuse)",
   Voice: "语音音色与唤醒",
   Configured: "已配置",

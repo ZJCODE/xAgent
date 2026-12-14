@@ -2,6 +2,7 @@ import asyncio
 import functools
 import logging
 import os
+import signal
 from pathlib import Path
 from typing import Dict, Optional
 
@@ -125,11 +126,8 @@ async def _run_shell_command(
                 "return_code": -1,
             }
 
-    logger.warning(
-        "[SHELL AUDIT] Executing command: %s | cwd: %s | timeout: %ds",
-        command, cwd or "(inherit)", timeout,
-    )
-
+    logger.info("[SHELL AUDIT] Starting command, timeout=%ds", timeout)
+    process = None
     try:
         process = await asyncio.create_subprocess_shell(
             command,
@@ -137,6 +135,7 @@ async def _run_shell_command(
             stderr=asyncio.subprocess.PIPE,
             cwd=cwd,
             env=_build_subprocess_env(),
+            start_new_session=os.name == "posix",
         )
         stdout_bytes, stderr_bytes = await asyncio.wait_for(
             process.communicate(), timeout=timeout
@@ -145,7 +144,7 @@ async def _run_shell_command(
         stdout = _truncate(stdout_bytes.decode("utf-8", errors="replace"), max_output)
         stderr = _truncate(stderr_bytes.decode("utf-8", errors="replace"), max_output)
 
-        logger.warning(
+        logger.info(
             "[SHELL AUDIT] Command finished: return_code=%s | stdout_len=%d | stderr_len=%d",
             process.returncode, len(stdout), len(stderr),
         )
@@ -156,13 +155,20 @@ async def _run_shell_command(
             "return_code": process.returncode,
         }
 
-    except asyncio.TimeoutError:
-        # Kill the timed-out process
-        try:
-            process.kill()  # type: ignore[possibly-undefined]
-            await process.wait()  # type: ignore[possibly-undefined]
-        except Exception:
-            pass
+    except (asyncio.TimeoutError, asyncio.CancelledError) as exc:
+        # Shell pipelines can outlive the shell and hold both output pipes open.
+        if process is not None:
+            try:
+                if os.name == "posix":
+                    os.killpg(process.pid, signal.SIGKILL)
+                elif process.returncode is None:
+                    process.kill()
+            except ProcessLookupError:
+                pass
+            await process.wait()
+        if isinstance(exc, asyncio.CancelledError):
+            raise
+        logger.warning("[SHELL AUDIT] Command timed out after %ds", timeout)
         return {
             "stdout": "",
             "stderr": (
@@ -173,7 +179,7 @@ async def _run_shell_command(
             "return_code": -1,
         }
     except Exception as e:
-        logger.error("Command execution error: %s", e)
+        logger.error("Command execution error: %s", type(e).__name__)
         return {
             "stdout": "",
             "stderr": str(e),

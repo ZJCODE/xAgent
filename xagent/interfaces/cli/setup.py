@@ -161,12 +161,6 @@ SEARCH_PROVIDERS = (
     "openai",
     "deepseek",
 )
-IMAGE_GENERATION_PROVIDERS = (
-    "none",
-    "openai",
-    "qwen",
-)
-
 _PROVIDER_DESCRIPTIONS = {
     PROVIDER_OPENAI: "GPT models for reasoning, writing, coding, and visual tasks.",
     PROVIDER_DEEPSEEK: "DeepSeek Flash (vision) and V4 Pro.",
@@ -585,7 +579,6 @@ def _config_yaml(selection: InitSelection, port: int) -> str:
             else "none"
         ),
     }
-    config["image_generation"] = {"provider": "none"}
     yaml_str = yaml.safe_dump(config, sort_keys=False, allow_unicode=False)
     yaml_str = yaml_str.replace(
         f"recent_messages: {AgentConfig.DEFAULT_RECENT_MESSAGES}\n",

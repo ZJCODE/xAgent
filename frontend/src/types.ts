@@ -76,7 +76,6 @@ export interface AgentCapabilities {
   vision: boolean;
   vision_input?: boolean;
   web_search: boolean;
-  generate_image?: boolean;
 }
 
 export interface ChatEvent {
@@ -250,7 +249,7 @@ export interface AgentRuntimeStatus {
 }
 
 export interface JournalRuntimeStatus {
-  projection?: { cursor?: number; backlog?: number; pending_write?: boolean; migration_pending?: boolean; error?: string };
+  projection?: { retry_waiting?: number; review_batches?: number; cursor?: number; backlog?: number; pending_write?: boolean; migration_pending?: boolean; error?: string };
   backlog: number;
   needs_review?: Array<{ reason?: string }>;
   last_maintenance?: { projection_error?: string; status?: string; finished_at?: string | null; error?: string };
@@ -452,7 +451,7 @@ export interface CreateAgentInput {
   selection: InitSelectionInput;
 }
 
-export type AgentEditSetupFeatureId = "model" | "search" | "image_generation" | "observability";
+export type AgentEditSetupFeatureId = "model" | "search" | "observability";
 
 export interface AgentEditSetupFeature {
   id: AgentEditSetupFeatureId;
@@ -486,11 +485,6 @@ export interface AgentEditSetupSchema {
     placeholders: Record<string, string>;
   };
   search: {
-    providers: SetupOption[];
-    current: { provider: string; has_api_key: boolean };
-    placeholders: Record<string, string>;
-  };
-  image_generation: {
     providers: SetupOption[];
     current: { provider: string; has_api_key: boolean };
     placeholders: Record<string, string>;

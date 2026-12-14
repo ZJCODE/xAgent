@@ -2579,34 +2579,6 @@ class AgentChatFlowTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(storage.messages[-1].content, "Both reports are attached.")
             self.assertEqual([event["type"] for event in events].count("done"), 1)
 
-    async def test_generation_makes_image_available_without_automatically_delivering_it(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            workspace = Path(tmpdir).resolve()
-            self._write_png(workspace / "assets" / "shot.png")
-            attachment = {"kind": "image", "path": "assets/shot.png"}
-            model_client = SnapshotModelClient([
-                (ReplyType.TOOL_CALL, [FakeToolCall(name="generate_image")]),
-                (ReplyType.SIMPLE_REPLY, "The image shows a desk."),
-            ])
-            async def generate_image():
-                return {"status": "ok", "type": "generated_image", "image": attachment}
-
-            storage = InMemoryMessageStorage()
-            agent = self._build_agent(
-                storage, model_client,
-                tool_executor=ToolExecutor(
-                    tool_manager=FakeToolManager(tools={"generate_image": generate_image}),
-                    message_storage=storage, client=None,
-                ),
-            )
-            reply = await Agent.chat(agent, user_message="Generate an image and explain it", user_id="alice")
-
-            self.assertEqual(reply, "The image shows a desk.")
-            self.assertEqual(len(model_client.calls), 2)
-            self.assertIn("Image generated", model_client.calls[1][-1]["content"])
-            self.assertEqual(len(storage.messages), 2)
-            self.assertFalse(any(msg.metadata.get("attachments") for msg in storage.messages))
-
     async def test_chat_events_preserves_delivery_when_continuation_fails_or_exhausts(self):
         for continuation in ("error", "empty", "exhausted", "cancelled"):
             with self.subTest(continuation=continuation), tempfile.TemporaryDirectory() as tmpdir:
@@ -2664,6 +2636,17 @@ class ToolExecutorTransientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(tool_message["content"], '{"value":"ok"}')
         self.assertIsNone(display_result)
         self.assertEqual(storage.messages, [])
+
+    async def test_runtime_log_omits_tool_payloads(self):
+        async def lookup(value):
+            return "private-output"
+        executor = ToolExecutor(tool_manager=FakeToolManager(tools={"lookup": lookup}),
+                                message_storage=InMemoryMessageStorage(), client=None)
+        with self.assertLogs("xagent.core.tooling.executor", level="INFO") as logs:
+            message, _ = await executor.execute_single(FakeToolCall(arguments='{"value":"private-input"}'))
+        self.assertEqual(message["content"], "private-output")
+        self.assertNotIn("private-", str(logs.output))
+        self.assertIn("output_chars=14", str(logs.output))
 
     async def test_execute_single_records_tool_observation(self):
         async def lookup(value: str) -> dict:

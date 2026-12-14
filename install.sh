@@ -337,6 +337,12 @@ success_message() {
 main() {
     banner
 
+    if [[ "$PYTHON_VERSION" =~ ^(python)?([0-9]+)\.([0-9]+)(\.|$) ]]; then
+        if (( BASH_REMATCH[2] < 3 || (BASH_REMATCH[2] == 3 && BASH_REMATCH[3] < 11) )); then
+            error "xAgent requires Python 3.11 or later. Update or unset XAGENT_PYTHON_VERSION."
+        fi
+    fi
+
     if has_command "$COMMAND_NAME"; then
         upgrade_xagent
         verify_install

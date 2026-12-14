@@ -20,7 +20,6 @@ from ..core.providers import (
     provider_model_api,
     provider_supports_vision,
     resolved_provider_name,
-    PROVIDER_DEEPSEEK,
 )
 from ..components import MessageStorage
 from ..components.skills import SkillsStorageBase, SkillsStorageLocal
@@ -30,24 +29,16 @@ from ..integrations.devices.service import DeviceService
 from ..tools import (
     create_attach_artifact_tool,
     create_device_tool,
-    create_image_generation_tool,
     create_read_skill_tool,
     create_schedule_task_tool,
     create_web_fetch_tool,
     create_web_search_tool,
     create_workspace_run_command_tool,
 )
-from ..tools.image_generation_tool import (
-    IMAGE_GENERATION_PROVIDER_NONE,
-    IMAGE_GENERATION_PROVIDER_OPENAI,
-    IMAGE_GENERATION_PROVIDER_QWEN,
-    normalize_image_generation_provider,
-)
 from ..tools.search_tool import (
     SEARCH_PROVIDER_DEEPSEEK,
     SEARCH_PROVIDER_NONE,
     SEARCH_PROVIDER_OPENAI,
-    _get_deepseek_api_key,
     is_placeholder_api_key,
     normalize_search_provider,
 )
@@ -272,98 +263,31 @@ class BaseAgentRunner:
             return None
         return (provider_cfg.get("model") or None) if isinstance(provider_cfg, dict) else None
     
-    @classmethod
-    def configured_tool_names(
-        cls,
-        agent_cfg: Dict[str, Any],
-        *,
-        supports_vision: Optional[bool] = None,
-    ) -> List[str]:
-        """Return the canonical list of built-in tool names for a configuration."""
-        names = ["run_command", "manage_scheduled_tasks", "attach_artifact", "web_fetch"]
+    def _tool_factories(self, agent_cfg, client=None):
+        """Share registration with offline inspection without constructing clients."""
+        workspace = str(self.workspace_dir)
+        factories = {
+            "run_command": lambda: create_workspace_run_command_tool(default_working_directory=workspace),
+            "manage_scheduled_tasks": lambda: create_schedule_task_tool(tasks_dir=str(self.tasks_dir)),
+            "attach_artifact": lambda: create_attach_artifact_tool(workspace_dir=workspace),
+            "web_fetch": create_web_fetch_tool,
+        }
         search = agent_cfg.get("search") or {}
-        images = agent_cfg.get("image_generation") or {}
         if isinstance(search, dict) and normalize_search_provider(search.get("provider")) != SEARCH_PROVIDER_NONE:
-            names.append("web_search")
-        if isinstance(images, dict) and normalize_image_generation_provider(images.get("provider")) != IMAGE_GENERATION_PROVIDER_NONE:
-            names.append("generate_image")
-        names.extend(["read_skill", "device", "search_memory", "read_memory"])
-        vision_enabled = (
-            supports_vision
-            if supports_vision is not None
-            else provider_supports_vision(
-                agent_cfg.get("provider") if isinstance(agent_cfg.get("provider"), dict) else {}
+            factories["web_search"] = lambda: create_web_search_tool(
+                self._search_config_for_tools(agent_cfg),
+                client=self._initialize_search_client(agent_cfg, model_client=client),
+                model=self._get_search_model(agent_cfg),
             )
-        )
-        if vision_enabled:
-            names.append("see_image")
-        return names
+        if self.skills_storage is not None:
+            factories["read_skill"] = lambda: create_read_skill_tool(self.skills_storage)
+        factories["device"] = lambda: create_device_tool(self.device_service)
+        return factories
 
-    def _load_agent_tools(
-        self,
-        agent_cfg: Dict[str, Any],
-        *,
-        client: Optional[Any] = None,
-    ) -> List[Any]:
-        """Load default built-in tools."""
+    def _load_agent_tools(self, agent_cfg: Dict[str, Any], *, client=None) -> List[Any]:
         if "capabilities" in agent_cfg or "tools" in agent_cfg:
             self.logger.warning("Configured tools are ignored; default built-in tools are loaded automatically.")
-
-        tools = [
-            create_workspace_run_command_tool(
-                default_working_directory=str(self.workspace_dir),
-            ),
-            create_schedule_task_tool(
-                tasks_dir=str(self.tasks_dir),
-            ),
-            create_attach_artifact_tool(
-                workspace_dir=str(self.workspace_dir),
-            ),
-            create_web_fetch_tool(self._fetch_config_for_tools(agent_cfg)),
-        ]
-        search_client = self._initialize_search_client(agent_cfg, model_client=client)
-        search_tool = create_web_search_tool(
-            self._search_config_for_tools(agent_cfg),
-            client=search_client,
-            model=self._get_search_model(agent_cfg),
-        )
-        if search_tool is not None:
-            tools.append(search_tool)
-        image_generation_client = self._initialize_image_generation_client(agent_cfg, model_client=client)
-        image_generation_config = self._image_generation_config_for_tools(agent_cfg)
-        image_generation_tool = create_image_generation_tool(
-            image_generation_config,
-            client=image_generation_client,
-            workspace_dir=str(self.workspace_dir),
-        )
-        if image_generation_tool is not None:
-            tools.append(image_generation_tool)
-        if getattr(self, "skills_storage", None) is not None:
-            tools.append(create_read_skill_tool(self.skills_storage))
-        tools.append(create_device_tool(self.device_service))
-        return tools
-
-    def _initialize_image_generation_client(
-        self,
-        agent_cfg: Dict[str, Any],
-        *,
-        model_client: Optional[Any],
-    ) -> Optional[Any]:
-        """Build the client used by OpenAI image generation."""
-        image_generation_cfg = agent_cfg.get("image_generation") or {}
-        if not isinstance(image_generation_cfg, dict):
-            return model_client
-
-        image_generation_provider = normalize_image_generation_provider(image_generation_cfg.get("provider"))
-        if image_generation_provider != IMAGE_GENERATION_PROVIDER_OPENAI:
-            return model_client
-
-        provider_cfg = agent_cfg.get("provider") or {}
-        return self._initialize_openai_feature_client(
-            image_generation_cfg,
-            provider_cfg,
-            model_client=model_client,
-        )
+        return [build() for build in self._tool_factories(agent_cfg, client).values()]
 
     def _search_config_for_tools(self, agent_cfg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         search_cfg = agent_cfg.get("search")
@@ -377,7 +301,7 @@ class BaseAgentRunner:
         return search_cfg
 
     @staticmethod
-    def _inherit_feature_credentials(feature: dict, model: dict, provider: str, *, endpoint=None) -> dict:
+    def _inherit_feature_credentials(feature: dict, model: dict, provider: str) -> dict:
         if not isinstance(model, dict) or normalize_provider_name(model.get("name")) != provider:
             return feature
         merged = dict(feature)
@@ -386,54 +310,9 @@ class BaseAgentRunner:
             if not is_placeholder_api_key(key):
                 merged["api_key"] = key
         base_url = str(model.get("base_url") or "").strip()
-        if base_url and not feature.get("base_url") and not endpoint:
+        if base_url and not feature.get("base_url"):
             merged["base_url"] = base_url
         return merged
-
-    def _fetch_config_for_tools(self, agent_cfg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-        """Resolve optional DeepSeek credentials for web_fetch L2 fallback."""
-        search_cfg = agent_cfg.get("search")
-        if isinstance(search_cfg, dict):
-            try:
-                search_provider = normalize_search_provider(search_cfg.get("provider"))
-            except ValueError:
-                search_provider = SEARCH_PROVIDER_NONE
-            if search_provider == SEARCH_PROVIDER_DEEPSEEK:
-                search_key = str(search_cfg.get("api_key") or "").strip()
-                if search_key and not is_placeholder_api_key(search_key):
-                    fetch_cfg: Dict[str, Any] = {"api_key": search_key}
-                    base_url = str(search_cfg.get("base_url") or "").strip()
-                    if base_url:
-                        fetch_cfg["base_url"] = base_url
-                    return fetch_cfg
-
-        provider_cfg = agent_cfg.get("provider")
-        if isinstance(provider_cfg, dict) and normalize_provider_name(provider_cfg.get("name")) == PROVIDER_DEEPSEEK:
-            provider_key = str(provider_cfg.get("api_key") or "").strip()
-            if provider_key and not is_placeholder_api_key(provider_key):
-                fetch_cfg = {"api_key": provider_key}
-                base_url = str(provider_cfg.get("base_url") or "").strip()
-                if base_url:
-                    fetch_cfg["base_url"] = base_url
-                return fetch_cfg
-
-        env_key = _get_deepseek_api_key({})
-        if env_key:
-            return {"api_key": env_key}
-        return None
-
-    def _image_generation_config_for_tools(self, agent_cfg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-        image_generation_cfg = agent_cfg.get("image_generation")
-        if not isinstance(image_generation_cfg, dict):
-            return image_generation_cfg
-
-        image_generation_provider = normalize_image_generation_provider(image_generation_cfg.get("provider"))
-        if image_generation_provider == IMAGE_GENERATION_PROVIDER_QWEN:
-            return self._inherit_feature_credentials(
-                image_generation_cfg, agent_cfg.get("provider") or {}, image_generation_provider,
-                endpoint=image_generation_cfg.get("endpoint"),
-            )
-        return image_generation_cfg
 
     def _initialize_message_storage(self) -> MessageStorage:
         """

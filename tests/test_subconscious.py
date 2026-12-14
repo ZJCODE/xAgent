@@ -209,12 +209,12 @@ class SubconsciousLoopTests(unittest.TestCase):
             names = [msg.get("name") for msg in messages]
             self.assertNotIn("subconscious_ledger", names)
             self.assertNotIn("subconscious_recipients", names)
-            self.assertEqual(sum(msg["content"].count("Reflection cadence:") for msg in messages), 1)
+            self.assertEqual(names[-1], AgentConfig.CURRENT_TASK_NAME)
 
             current_task = next(msg for msg in messages if msg.get("name") == AgentConfig.CURRENT_TASK_NAME)
             self.assertIn('mode="subconscious_json"', current_task["content"])
             self.assertIn("Return JSON only", current_task["content"])
-            self.assertIn("Default to `quiet`", current_task["content"])
+            self.assertIn("use `quiet` with all other fields null", current_task["content"])
             self.assertIn('"action": "speak" | "hold" | "quiet"', current_task["content"])
             self.assertNotIn("Private `note`", current_task["content"])
             self.assertIn("Honor contact preferences", current_task["content"])
@@ -872,8 +872,8 @@ class FixedIntervalAndLedgerTests(unittest.IsolatedAsyncioTestCase):
         loop._next_think_at = 0
         await loop.maybe_think()
         self.assertIn(
-            "Reflection cadence: first quiet moment since startup · External activity in view: 1 event.",
-            calls[0]["messages"][-2]["content"],
+            "New external events in view: 1.",
+            calls[0]["messages"][-3]["content"],
         )
 
         # Scheduled automation running for alice must NOT count as alice replying to proactive message.
@@ -892,7 +892,9 @@ class FixedIntervalAndLedgerTests(unittest.IsolatedAsyncioTestCase):
         await loop.maybe_think()
         second_ledger = next(m["content"] for m in calls[1]["messages"] if m.get("name") == "subconscious_ledger")
         self.assertIn("no_reply_yet (30m elapsed)", second_ledger)
-        sources_payload = json.loads(calls[1]["messages"][-2]["content"].split("\n", 2)[2])
+        self.assertEqual(calls[1]["messages"][-1]["name"], AgentConfig.CURRENT_TASK_NAME)
+        self.assertNotIn("Last reflection:", calls[1]["messages"][-3]["content"])
+        sources_payload = json.loads(calls[1]["messages"][-3]["content"].split("\n", 2)[2])
         self.assertEqual(sources_payload[0]["notified"], ["api:alice"])
 
         # Real reply from alice reconciles spoken echo to replied with latency and excerpt.
@@ -910,7 +912,7 @@ class FixedIntervalAndLedgerTests(unittest.IsolatedAsyncioTestCase):
         await loop.maybe_think()
         third_ledger = next(m["content"] for m in calls[2]["messages"] if m.get("name") == "subconscious_ledger")
         self.assertIn('replied after 34m ("Awesome, deploying now!")', third_ledger)
-        recipients_payload = json.loads(calls[2]["messages"][-1]["content"].split("\n", 1)[1])
+        recipients_payload = json.loads(calls[2]["messages"][-2]["content"].split("\n", 1)[1])
         alice_entry = next(r for r in recipients_payload if r["recipient"] == "api:alice")
         self.assertIn("(replied)", alice_entry["last_proactive"])
 
@@ -1091,7 +1093,7 @@ class FixedIntervalAndLedgerTests(unittest.IsolatedAsyncioTestCase):
         await loop.maybe_think()
         second_ledger_text = next(m["content"] for m in calls[1]["messages"] if m.get("name") == "subconscious_ledger")
         self.assertIn("not_delivered (unavailable)", second_ledger_text)
-        second_sources = json.loads(calls[1]["messages"][-2]["content"].split("\n", 2)[2])
+        second_sources = json.loads(calls[1]["messages"][-3]["content"].split("\n", 2)[2])
         self.assertTrue(second_sources[0]["new"])
 
     async def test_quiet_period_associative_drift_surfaces_older_notes_and_people(self):

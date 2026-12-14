@@ -1,6 +1,6 @@
 # xAgent
 
-[![Python](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](https://www.python.org/)
+[![Python](https://img.shields.io/badge/Python-3.11%2B-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 xAgent is a local-first AI agent platform that gives each agent its own identity, memory, workspace, and ongoing life.
@@ -8,6 +8,24 @@ xAgent is a local-first AI agent platform that gives each agent its own identity
 An Agent remains the same individual across conversations with one or many people, observations, and private reflection. Its diary is one continuing experience stream, with clear attribution to people and settings; what it remembers and what it chooses to share with a particular audience are separate decisions.
 
 Interact with your agents through the terminal, Web UI, voice, Weixin, or Feishu, and manage them from a unified interactive launcher.
+
+## What changed in 0.5.12
+
+xAgent now requires Python 3.11 or later and Pillow 13 or later. The installation includes PySocks for Trafilatura. Model requests use the timeout type exported by each provider SDK.
+
+During idle moments the agent can follow up on shared interests or plans even without a new message. It considers contact preferences and unanswered messages before reaching out. The default interval remains 30 minutes. Set `agent.subconscious_interval_seconds` to 0 to disable proactive outreach.
+
+## What changed in 0.5.11
+
+`web_fetch` now reads long pages in sections of about 4,000 estimated tokens. It shares concurrent requests, caches eligible pages for up to five minutes and checks each redirect. Fetching uses direct public connections with a 12-second deadline. The DeepSeek fetch fallback is gone. DeepSeek web search remains available.
+
+The device tool appears when a device is paired. Scheduled tasks use a shorter tool definition and still accept existing interval arguments. Built-in image generation has been removed. Existing image settings are ignored, and agents can still inspect and share saved images. Code calling the old storage methods `MarkdownMemory.search_keyword` or `MessageStorage.search_messages` should migrate to `search_memory`.
+
+## What changed in 0.5.10
+
+Failed memory updates now retain drafts for repair and review. Oversized notes can split at paragraph boundaries while keeping their citations. The runtime overview shows pending repairs. Use `xagent memory repairs` to list them.
+
+Chat and heartbeat cycles no longer force telemetry exports. Langfuse media uploads default to off. This release also improves Weixin reconnection, retries transient HTTP 522 model errors, cleans up timed-out shell pipelines on POSIX and limits runtime log reads.
 
 ## What changed in 0.5.9
 
@@ -71,7 +89,7 @@ Every conversation now uses [dynamic context](docs/dynamic-context.md). The Agen
 
 ## Requirements
 
-- Python 3.10 or later
+- Python 3.11 or later
 
 ## Installation
 
@@ -118,12 +136,6 @@ Each Agent connects its own bot. Send the bot a text message privately or @menti
 The bot can receive images, files, video, and voice messages in direct messages and groups. Received files are saved in the Agent workspace. The Agent can inspect images when its model supports vision and can reply with workspace attachments in the same conversation. In the [Feishu developer console](https://open.feishu.cn/app), enable `im:message:readonly` to download attachments from incoming messages. To upload attachments for replies, enable `im:resource`. Publish a new app version after changing the scopes.
 
 Add the bot to a group and it will use that group's recent conversation to decide when to speak. Mention it or reply to its message to request an action. If an existing app only receives mentions, enable the tenant scope `im:message.group_msg` in the Feishu developer console and publish a new version. To show group speakers by name, enable `im:chat.members:read` and publish the app. Group messages still work if a name is unavailable.
-
-### Image generation
-
-Enable **Image** in the agent settings to use OpenAI or Qwen. OpenAI defaults to `gpt-image-2.6-flare` for everyday generation. Set `image_generation.model` to `gpt-image-2.6-sunburst` for more detailed compositions. Qwen defaults to `qwen-image-3.0-pro`. With `size: auto`, Qwen 3.0 chooses dimensions from the prompt.
-
-If an existing agent has a model pinned in `config.yaml`, update `image_generation.model` or remove that key to follow the provider default, then restart the agent.
 
 ## Updating
 

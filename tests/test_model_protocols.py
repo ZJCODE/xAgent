@@ -3,10 +3,8 @@ import json
 import unittest
 from unittest.mock import AsyncMock
 
-import httpx
-
 from tests import test_agent_chat_flow as chat
-from tests.test_model_limits import sdk_client, success_response
+from tests.test_model_limits import httpx, sdk_client, success_response
 from xagent.core.config import ReplyType
 from xagent.core.handlers.model import ModelClient
 from xagent.core.providers import (
@@ -310,6 +308,20 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
                 events = await self.events(api, httpx.Response(200, json=payload), stream=False)
                 self.assertEqual([e.type for e in events], ["text", "error"])
                 self.assertEqual(events[-1].error.details, "unsupported_tool_call")
+
+    async def test_rejected_projection_retains_private_repair_input_only(self):
+        from xagent.core.journal import JournalLLMService, ProjectionRejected
+        draft = '{"notes":"private draft","relationships":{}}'
+        async with sdk_client(CHAT, lambda _: success_response(CHAT, draft)) as client:
+            service = JournalLLMService(client=client)
+            service._model_client = ModelClient(client, "test", CHAT)
+            with self.assertLogs("xagent.core.handlers.model", level="WARNING") as logs:
+                with self.assertRaises(ProjectionRejected) as error:
+                    await service.update_memory_projections(messages=[{"id": 1}], participants=[],
+                        existing_cards={}, existing_notes=[], related_notes=[])
+        self.assertEqual(error.exception.draft, draft)
+        self.assertIn("notes", str(error.exception))
+        self.assertNotIn("private draft", str(logs.output))
 
     async def test_legacy_call_exposes_truncated_text_only_on_error(self):
         async with sdk_client(CHAT, lambda _: incomplete(CHAT, "half")) as client:

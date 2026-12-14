@@ -28,7 +28,10 @@ class ExperiencePerspectiveTests(unittest.IsolatedAsyncioTestCase):
         task = AgentConfig.build_subconscious_current_task()
         self.assertIn('your own experience', task)
         self.assertIn('private matters in confidence', rules)
-        self.assertIn('Default to `quiet`', task)
+        self.assertNotIn('Default to `quiet`', task)
+        self.assertIn('take the initiative', task)
+        self.assertIn('no new incoming message', task)
+        self.assertIn('recent unanswered message space', task)
 
     async def test_outbound_audience_survives_history_diary_and_compaction(self):
         with tempfile.TemporaryDirectory() as root:
@@ -96,6 +99,23 @@ class ExperiencePerspectiveTests(unittest.IsolatedAsyncioTestCase):
             targets = json.loads(addresses.split('\n', 1)[1])
             self.assertNotIn('weixin:jun', [t['recipient'] for t in targets])
             self.assertIn('api:jun', [t['recipient'] for t in targets])
+
+    async def test_busy_room_leaves_space_for_a_reachable_person(self):
+        with tempfile.TemporaryDirectory() as root:
+            agent = Agent(client=object(), workspace=root)
+            loop = SubconsciousLoop(agent, workspace=Path(root), deliverable_channels={"weixin"})
+            for name in ("alice", "bob"):
+                loop.record_interaction("weixin", name, {})
+                await agent.relationship_store.write_card(RelationshipCard(
+                    key=f"weixin:{name}", body=f"I know {name} from the pottery class.", display_name=name))
+            contacts = load_contacts(loop.contacts_file)
+            room = [Message(role=RoleType.USER, sender_id=f"visitor{i}", channel="api",
+                            room_name="Group", content="Hello") for i in range(8)]
+            with patch.object(AgentConfig, "RELATIONSHIP_SUBCONSCIOUS_MAX_CARDS", 2):
+                for offset, contact in enumerate(contacts):
+                    loop._drift_offset = offset
+                    context = await loop._collect_relationship_context(contacts, room)
+                    self.assertIn(f"[person: weixin:{contact.user_id}]", context)
 
     async def test_synthetic_review_cases_build_with_the_production_context(self):
         from scripts.subconscious_review import SCENARIOS, review_scenario

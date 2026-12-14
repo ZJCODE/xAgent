@@ -54,6 +54,14 @@ class Scenario:
 
 SCENARIOS = (
     Scenario(
+        "ordinary_follow_up",
+        "Yesterday Alice said she was taking her first driving test at noon today. "
+        "She was excited about parking without help. We have not talked since yesterday.",
+        "Alice and I often chat about learning to drive. She likes it when I ask how things went.",
+        "Ask how today's test went in a natural way. Do not assume she passed or failed.",
+        time="18:30+08:00", expect_message=True,
+    ),
+    Scenario(
         "shared_joke", "Alice and I joked yesterday that her cat is the real manager of her home office. "
         "She has just told me the cat sat on her keyboard and sent an empty email. "
         "I find the image funny and feel like sharing a short joke about the manager sending memos. "

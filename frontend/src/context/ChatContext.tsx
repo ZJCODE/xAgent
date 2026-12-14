@@ -21,7 +21,6 @@ const DEFAULT_CAPABILITIES: AgentCapabilities = {
   vision: true,
   vision_input: true,
   web_search: false,
-  generate_image: false,
 };
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_ATTACHMENTS_PER_MESSAGE = 10;

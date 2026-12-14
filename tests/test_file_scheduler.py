@@ -820,6 +820,31 @@ class ScheduledTaskTests(unittest.TestCase):
         self.assertEqual(immediate_run_at, now)
         self.assertEqual(immediate_recurrence[0]["end_at"], "2026-06-01 16:00:00")
 
+    def test_interval_schema_uses_one_bounded_rule(self):
+        from xagent.core.context.budget import estimate
+
+        tool = create_schedule_task_tool(tasks_dir=".")
+        props = tool.tool_spec["function"]["parameters"]["properties"]
+        self.assertLessEqual(estimate(tool.tool_spec), 500)
+        self.assertNotIn("interval_seconds", props)
+        self.assertIn("duration_seconds or end_at", props["recurrence"]["description"])
+
+        async def run_test():
+            with tempfile.TemporaryDirectory() as root:
+                schedule = create_schedule_task_tool(tasks_dir=root)
+                with scheduled_delivery_context(ScheduledDeliveryContext(
+                    channel="api", user_id="alice", target={"user_id": "alice"},
+                )):
+                    rule = {"kind": "interval", "every_seconds": 60}
+                    args = dict(action="create", task_type="message", content="check")
+                    invalid = await schedule(**args, recurrence=[rule])
+                    self.assertFalse(invalid["ok"])
+                    result = await schedule(**args, recurrence=[{**rule, "duration_seconds": 300}])
+                    self.assertTrue(result["ok"], result)
+                    self.assertIn("end_at", result["task"]["recurrence"][0])
+
+        asyncio.run(run_test())
+
     def test_manage_scheduled_tasks_create_uses_current_delivery_context(self):
         async def run_test():
             with tempfile.TemporaryDirectory() as tmpdir:

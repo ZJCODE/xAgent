@@ -22,17 +22,6 @@ from ...core.providers import (
     provider_model_api,
     provider_supports_vision,
 )
-from ...tools.image_generation_tool import (
-    DEFAULT_IMAGE_GENERATION_MODEL,
-    DEFAULT_IMAGE_GENERATION_QUALITY,
-    DEFAULT_IMAGE_GENERATION_SIZE,
-    DEFAULT_QWEN_IMAGE_GENERATION_MODEL,
-    DEFAULT_QWEN_IMAGE_GENERATION_SIZE,
-    IMAGE_GENERATION_PROVIDER_NONE,
-    IMAGE_GENERATION_PROVIDER_OPENAI,
-    IMAGE_GENERATION_PROVIDER_QWEN,
-    normalize_image_generation_provider,
-)
 from ...tools.search_tool import is_placeholder_api_key, normalize_search_provider
 from ...core.config import BaseAgentConfig
 from ..configuration import validate_agent_config
@@ -43,11 +32,6 @@ from ..voice.config import (
 
 SEARCH_PROVIDER_NONE = "none"
 SEARCH_PROVIDERS = (SEARCH_PROVIDER_NONE, PROVIDER_OPENAI, PROVIDER_DEEPSEEK)
-IMAGE_GENERATION_PROVIDERS = (
-    IMAGE_GENERATION_PROVIDER_NONE,
-    IMAGE_GENERATION_PROVIDER_OPENAI,
-    IMAGE_GENERATION_PROVIDER_QWEN,
-)
 VOICE_PRESETS = ("none", "soniox")
 MODEL_PLACEHOLDER = "your_model_here"
 API_KEY_PLACEHOLDER = "your_api_key_here"
@@ -203,7 +187,6 @@ def provider_needs_feature_key(config: dict[str, Any], provider: str) -> bool:
     return provider != SEARCH_PROVIDER_NONE and provider != model_provider
 
 
-image_generation_provider_needs_feature_key = provider_needs_feature_key
 
 
 def feature_api_key_available(config: dict[str, Any], section: str, provider: str) -> bool:
@@ -211,23 +194,6 @@ def feature_api_key_available(config: dict[str, Any], section: str, provider: st
     return bool(
         _existing_feature_key(config, section, provider) or _provider_api_key(config.get("provider"), provider)
     )
-
-
-def _image_generation_defaults(provider: str) -> dict[str, Any]:
-    if provider == IMAGE_GENERATION_PROVIDER_OPENAI:
-        return {
-            "provider": provider,
-            "model": DEFAULT_IMAGE_GENERATION_MODEL,
-            "size": DEFAULT_IMAGE_GENERATION_SIZE,
-            "quality": DEFAULT_IMAGE_GENERATION_QUALITY,
-        }
-    if provider == IMAGE_GENERATION_PROVIDER_QWEN:
-        return {
-            "provider": provider,
-            "model": DEFAULT_QWEN_IMAGE_GENERATION_MODEL,
-            "size": DEFAULT_QWEN_IMAGE_GENERATION_SIZE,
-        }
-    return {"provider": IMAGE_GENERATION_PROVIDER_NONE}
 
 
 def _existing_feature_key(config: dict[str, Any], section: str, provider: str) -> str | None:
@@ -287,7 +253,6 @@ def prepare_model_provider_update(
     supports_vision: bool | None = None,
     reasoning: Any = _REASONING_UNSET,
     search_api_key: str | None = None,
-    image_generation_api_key: str | None = None,
 ) -> ConfigUpdate:
     normalized_provider = normalize_provider_name(provider)
     if normalized_provider not in KNOWN_PROVIDERS:
@@ -350,18 +315,6 @@ def prepare_model_provider_update(
                 )
                 search["api_key"] = feature_key
 
-        image_generation = data.get("image_generation")
-        if isinstance(image_generation, dict):
-            image_provider = normalize_image_generation_provider(image_generation.get("provider"))
-            if image_provider != IMAGE_GENERATION_PROVIDER_NONE:
-                feature_key = _resolve_feature_api_key(
-                    data,
-                    section="image_generation",
-                    provider=image_provider,
-                    explicit_api_key=image_generation_api_key,
-                    provider_fallbacks=(provider_config, current_provider),
-                )
-                image_generation["api_key"] = feature_key
 
         data["provider"] = provider_config
 
@@ -379,7 +332,6 @@ def prepare_model_provider_update(
             "provider.reasoning.effort",
             "provider.reasoning.budget_tokens",
             "search.api_key",
-            "image_generation.api_key",
         ),
     )
 
@@ -408,48 +360,6 @@ def prepare_search_provider_update(
         data["search"] = search
 
     return prepare_update(config, mutate, ("search.provider", "search.api_key"))
-
-
-def prepare_image_generation_provider_update(
-    config: dict[str, Any],
-    *,
-    provider: str,
-    api_key: str | None = None,
-) -> ConfigUpdate:
-    normalized_provider = normalize_image_generation_provider(provider)
-    if normalized_provider not in IMAGE_GENERATION_PROVIDERS:
-        raise ValueError(f"Unsupported image generation provider: {provider}")
-
-    def mutate(data: dict[str, Any]) -> None:
-        current = data.get("image_generation") if isinstance(data.get("image_generation"), dict) else {}
-        if normalize_image_generation_provider(current.get("provider")) == normalized_provider:
-            image_generation = dict(current)
-            image_generation["provider"] = normalized_provider
-        else:
-            image_generation = _image_generation_defaults(normalized_provider)
-        if normalized_provider != IMAGE_GENERATION_PROVIDER_NONE:
-            current_provider = data.get("provider") if isinstance(data.get("provider"), dict) else {}
-            image_generation["api_key"] = _resolve_feature_api_key(
-                data,
-                section="image_generation",
-                provider=normalized_provider,
-                explicit_api_key=api_key,
-                provider_fallbacks=(current_provider,),
-            )
-        data["image_generation"] = image_generation
-
-    return prepare_update(
-        config,
-        mutate,
-        (
-            "image_generation.provider",
-            "image_generation.api_key",
-            "image_generation.model",
-            "image_generation.size",
-            "image_generation.quality",
-            "image_generation.aspect_ratio",
-        ),
-    )
 
 
 def prepare_observability_update(
@@ -578,16 +488,11 @@ def prepare_voice_preset_update(
     )
 
 
-AGENT_SETUP_FEATURES = ("model", "search", "image_generation", "observability", "voice")
+AGENT_SETUP_FEATURES = ("model", "search", "observability", "voice")
 _SEARCH_PROVIDER_DESCRIPTIONS = {
     "none": "Do not enable a provider-native web search tool.",
     "openai": "Use OpenAI web search.",
     "deepseek": "Use DeepSeek native web search.",
-}
-_IMAGE_GENERATION_DESCRIPTIONS = {
-    "none": "Do not enable image generation.",
-    "openai": "Use OpenAI image generation.",
-    "qwen": "Use Qwen image generation via DashScope.",
 }
 
 
@@ -614,11 +519,6 @@ def build_agent_edit_setup_schema(config: dict[str, Any]) -> dict[str, Any]:
 
     search_cfg = config.get("search") if isinstance(config.get("search"), dict) else {}
     search_provider = normalize_search_provider(search_cfg.get("provider"))
-    image_cfg = config.get("image_generation") if isinstance(config.get("image_generation"), dict) else {}
-    try:
-        image_provider = normalize_image_generation_provider(image_cfg.get("provider"))
-    except ValueError:
-        image_provider = IMAGE_GENERATION_PROVIDER_NONE
     observability_cfg = config.get("observability") if isinstance(config.get("observability"), dict) else {}
     observability_enabled = bool(observability_cfg.get("enabled", False))
 
@@ -638,15 +538,6 @@ def build_agent_edit_setup_schema(config: dict[str, Any]) -> dict[str, Any]:
             "label": "Search",
             "description": "Change provider-native web search.",
             "status": search_provider,
-            "disabled": False,
-            "disabled_reason": "",
-        },
-        {
-            "id": "image_generation",
-            "kind": "agent",
-            "label": "Image",
-            "description": "Enable or update image generation provider settings.",
-            "status": image_provider,
             "disabled": False,
             "disabled_reason": "",
         },
@@ -705,17 +596,6 @@ def build_agent_edit_setup_schema(config: dict[str, Any]) -> dict[str, Any]:
             },
             "placeholders": {"api_key": API_KEY_PLACEHOLDER},
         },
-        "image_generation": {
-            "providers": [
-                {"id": provider, "description": _IMAGE_GENERATION_DESCRIPTIONS.get(provider, "")}
-                for provider in IMAGE_GENERATION_PROVIDERS
-            ],
-            "current": {
-                "provider": image_provider,
-                "has_api_key": _has_usable_secret(image_cfg.get("api_key")),
-            },
-            "placeholders": {"api_key": API_KEY_PLACEHOLDER},
-        },
         "observability": {
             "available": observability_available,
             "current": {
@@ -767,12 +647,6 @@ def apply_agent_edit_setup(
             provider=str(selection.get("provider") or SEARCH_PROVIDER_NONE),
             api_key=selection.get("api_key"),
         )
-    elif normalized == "image_generation":
-        update = prepare_image_generation_provider_update(
-            config,
-            provider=str(selection.get("provider") or IMAGE_GENERATION_PROVIDER_NONE),
-            api_key=selection.get("api_key"),
-        )
     elif normalized == "observability":
         update = prepare_observability_update(
             config,
@@ -795,14 +669,13 @@ def apply_agent_edit_setup(
             supports_vision=selection.get("supports_vision"),
             reasoning=reasoning,
             search_api_key=selection.get("search_api_key"),
-            image_generation_api_key=selection.get("image_generation_api_key"),
         )
 
     write_config(config_dir, update.data)
     return {
         "status": "ok",
         "feature": normalized,
-        "restart_required": normalized in {"model", "search", "image_generation", "observability", "voice"},
+        "restart_required": normalized in {"model", "search", "observability", "voice"},
         "restart_channel": "api",
         "changed": bool(update.changes),
         "changes": [

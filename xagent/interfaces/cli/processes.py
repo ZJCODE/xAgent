@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import os
 import signal
+import stat
 import subprocess
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterator, Mapping, Optional, Sequence
@@ -127,12 +129,44 @@ def running_pid(pid_path: Path) -> Optional[int]:
     return None
 
 
+@contextmanager
+def open_private_log(path: Path):
+    """Create and reopen managed logs with owner-only permissions on POSIX."""
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags, 0o600)
+    with os.fdopen(fd, "ab") as output:
+        if os.name == "posix":
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise OSError("Expected a regular log file without other links")
+            os.fchmod(fd, 0o600)
+        yield output
+
+
 def tail_text(path: Path, max_lines: int = 20) -> str:
+    """Read backwards, with a 1 MiB bound even for a single huge log line."""
+    if max_lines <= 0:
+        return ""
+    blocks = []
+    remaining = max_lines
     try:
-        text = path.read_text(encoding="utf-8", errors="replace")
+        with path.open("rb") as stream:
+            end = stream.seek(0, os.SEEK_END)
+            floor = max(0, end - 1024 * 1024)
+            while end > floor and remaining >= 0:
+                size = min(end - floor, 16384)
+                end -= size
+                stream.seek(end)
+                block = stream.read(size)
+                blocks.append(block)
+                remaining -= block.count(b"\n")
     except OSError:
         return ""
-    return "\n".join(text.splitlines()[-max_lines:]).strip()
+    text = b"".join(reversed(blocks)).decode("utf-8", errors="replace")
+    lines = text.splitlines()
+    prefix = "[truncated] " if end and len(lines) <= max_lines else ""
+    return prefix + "\n".join(lines[-max_lines:]).strip()
 
 
 def wait_for_process_exit(pid: int, timeout: float = DEFAULT_STOP_TIMEOUT) -> bool:
@@ -160,7 +194,7 @@ def start_background(
 
     log_path.parent.mkdir(parents=True, exist_ok=True)
     env = {**os.environ, "PYTHONUNBUFFERED": "1", **(dict(extra_env) if extra_env else {})}
-    with log_path.open("ab") as log_handle:
+    with open_private_log(log_path) as log_handle:
         try:
             process = subprocess.Popen(
                 list(command),

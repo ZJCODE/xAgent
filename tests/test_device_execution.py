@@ -468,7 +468,21 @@ class DeviceConfigurationTests(unittest.TestCase):
             with patch("xagent.interfaces.base.DeviceService", side_effect=AssertionError("Offline view created device service")):
                 admin = AdminService(config_dir=directory)
                 self.assertEqual(admin._get_agent_tool_names(), list(runner.agent.tools))
-            self.assertIn("device", runner.agent.tools)
+            manager = runner.agent.tool_manager
+            credentials = runner.device_service.credentials
+            for paired in (False, True, False):
+                if paired:
+                    credentials.add("desk", "token")
+                else:
+                    credentials.revoke("desk")
+                self.assertEqual("device" in runner.agent.tools, paired)
+                self.assertEqual(manager.get_tool("device") is not None, paired)
+                self.assertEqual(admin._get_agent_tool_names(), list(runner.agent.tools))
+                specs = manager.select_tool_specs(channel="voice")
+                names = [spec["function"]["name"] for spec in specs]
+                self.assertEqual(names, manager.select_tool_names(channel="voice"))
+                self.assertEqual("device" in names, paired)
+                self.assertNotIn("attach_artifact", names)
             self.assertNotIn("device_list", runner.agent.tools)
             self.assertFalse(runner.device_service.accepting)
             self.assertTrue(runner.device_service.resources_closed)

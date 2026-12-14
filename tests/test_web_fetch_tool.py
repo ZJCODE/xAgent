@@ -1,413 +1,247 @@
-"""Tests for the built-in web_fetch tool."""
+"""Offline tests for bounded public web reading."""
 
+import asyncio
+import gzip
+import socket
 import unittest
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import patch
 
 import httpx
 
-from xagent.tools.web_fetch_tool import (
-    create_web_fetch_tool,
-    _is_private_or_reserved_ip,
-    _resolve_to_private,
-    _validate_url,
-    _MAX_CONTENT_LENGTH,
-    _REQUEST_TIMEOUT,
-)
+from xagent.tools import web_fetch_tool as web
+from xagent.core.context.budget import estimate
 
 
-class WebFetchToolCreationTests(unittest.IsolatedAsyncioTestCase):
-    """Tests for tool creation and metadata."""
+class Stream(httpx.AsyncByteStream):
+    def __init__(self, chunks):
+        self.chunks = chunks
+        self.closed = False
+        self.count = 0
 
-    def test_create_returns_callable(self):
-        tool = create_web_fetch_tool()
-        self.assertIsNotNone(tool)
-        self.assertTrue(callable(tool))
+    async def __aiter__(self):
+        for chunk in self.chunks:
+            self.count += 1
+            yield chunk
 
-    def test_has_tool_spec(self):
-        tool = create_web_fetch_tool()
-        spec = getattr(tool, "tool_spec", None)
-        self.assertIsNotNone(spec)
-        self.assertEqual(spec["type"], "function")
-        self.assertEqual(spec["function"]["name"], "web_fetch")
-        # url should be required
-        self.assertIn("url", spec["function"]["parameters"]["required"])
-        self.assertIn("url", spec["function"]["parameters"]["properties"])
+    async def aclose(self):
+        self.closed = True
 
 
-class URLValidationTests(unittest.IsolatedAsyncioTestCase):
-    """Tests for URL validation and SSRF prevention."""
+class WebFetchTests(unittest.IsolatedAsyncioTestCase):
+    url = "https://example.com/path"
 
-    async def test_valid_https_url(self):
-        result = await _validate_url("https://example.com/page")
-        self.assertEqual(result, "https://example.com/page")
+    async def asyncSetUp(self):
+        self.tool = web.create_web_fetch_tool()
+        self.requests = []
+        self.response = lambda request: httpx.Response(200, text="Hello world.")
+        client = httpx.AsyncClient
 
-    async def test_valid_http_url(self):
-        result = await _validate_url("http://example.com")
-        self.assertEqual(result, "http://example.com")
+        async def handler(request):
+            self.requests.append(request)
+            response = self.response(request)
+            return await response if asyncio.iscoroutine(response) else response
 
-    async def test_strips_whitespace(self):
-        result = await _validate_url("  https://example.com  ")
-        self.assertEqual(result, "https://example.com")
+        def factory(**kwargs):
+            self.assertFalse(kwargs["follow_redirects"])
+            self.assertFalse(kwargs["trust_env"])
+            self.assertEqual(kwargs["limits"].max_keepalive_connections, 0)
+            return client(transport=httpx.MockTransport(handler), **kwargs)
 
-    async def test_rejects_empty_url(self):
-        with self.assertRaises(ValueError):
-            await _validate_url("")
+        self.enter_patch(patch.object(web.httpx, "AsyncClient", factory))
+        self.dns = self.enter_patch(patch.object(asyncio.get_running_loop(), "getaddrinfo"))
+        self.dns.return_value = self.addresses("1.1.1.1")
 
-    async def test_rejects_whitespace_only_url(self):
-        with self.assertRaises(ValueError):
-            await _validate_url("   ")
+    def enter_patch(self, mock):
+        self.addCleanup(mock.stop)
+        return mock.start()
 
-    async def test_rejects_file_scheme(self):
-        with self.assertRaises(ValueError) as ctx:
-            await _validate_url("file:///etc/passwd")
-        self.assertIn("Unsupported URL scheme", str(ctx.exception))
+    @staticmethod
+    def addresses(*ips):
+        return [(None, None, None, "", (ip, 443)) for ip in ips]
 
-    async def test_rejects_javascript_scheme(self):
-        with self.assertRaises(ValueError) as ctx:
-            await _validate_url("javascript:alert(1)")
-        self.assertIn("Unsupported URL scheme", str(ctx.exception))
+    def test_schema(self):
+        spec = self.tool.tool_spec["function"]
+        self.assertEqual(spec["name"], "web_fetch")
+        self.assertEqual(spec["parameters"]["required"], ["url"])
+        self.assertEqual(set(spec["parameters"]["properties"]), {"url", "offset"})
 
-    async def test_rejects_no_hostname(self):
-        with self.assertRaises(ValueError):
-            await _validate_url("https:///path")
-
-    async def test_rejects_embedded_credentials(self):
-        with self.assertRaisesRegex(ValueError, "credentials"):
-            await _validate_url("https://user:password@example.com/private")
-
-    async def test_rejects_loopback_ip(self):
-        with self.assertRaises(ValueError) as ctx:
-            await _validate_url("http://127.0.0.1:8080/admin")
-        self.assertIn("private/reserved IP", str(ctx.exception))
-
-    async def test_rejects_private_ip_10(self):
-        with self.assertRaises(ValueError):
-            await _validate_url("http://10.0.0.1/secret")
-
-    async def test_rejects_private_ip_192_168(self):
-        with self.assertRaises(ValueError):
-            await _validate_url("http://192.168.1.1/admin")
-
-    async def test_rejects_private_ip_172_16(self):
-        with self.assertRaises(ValueError):
-            await _validate_url("http://172.16.0.1/api")
-
-    async def test_rejects_link_local(self):
-        with self.assertRaises(ValueError):
-            await _validate_url("http://169.254.1.1/")
-
-
-class IPCheckTests(unittest.TestCase):
-    """Tests for _is_private_or_reserved_ip (sync) and _resolve_to_private (async)."""
-
-    def test_loopback_is_private(self):
-        self.assertTrue(_is_private_or_reserved_ip("127.0.0.1"))
-        self.assertTrue(_is_private_or_reserved_ip("::1"))
-
-    def test_private_range_is_private(self):
-        self.assertTrue(_is_private_or_reserved_ip("192.168.1.1"))
-        self.assertTrue(_is_private_or_reserved_ip("10.10.10.10"))
-        self.assertTrue(_is_private_or_reserved_ip("172.16.0.1"))
-
-    def test_public_ip_is_not_private(self):
-        self.assertFalse(_is_private_or_reserved_ip("8.8.8.8"))
-        self.assertFalse(_is_private_or_reserved_ip("1.1.1.1"))
-
-
-class ResolveToPrivateTests(unittest.IsolatedAsyncioTestCase):
-    """Tests for the async _resolve_to_private function."""
-
-    async def test_localhost_resolves_to_private(self):
-        ip = await _resolve_to_private("localhost")
-        self.assertIsNotNone(ip)
-
-    async def test_public_domain_does_not_resolve_to_private(self):
-        ip = await _resolve_to_private("example.com")
-        self.assertIsNone(ip)
-
-
-class WebFetchToolExecutionTests(unittest.IsolatedAsyncioTestCase):
-    """Tests for the async web_fetch function behavior."""
-
-    def setUp(self):
-        self.tool = create_web_fetch_tool()
-
-    async def test_successful_fetch(self):
+    async def test_single_parse_html(self):
         html = "<html><head><title>Test Page</title></head><body><p>Hello world.</p></body></html>"
+        self.response = lambda _: httpx.Response(200, html=html)
+        with patch.object(web, "load_html", wraps=web.load_html) as parse:
+            result = await self.tool("  " + self.url + "#intro ")
+        self.assertEqual(result, {"url": self.url, "title": "Test Page", "content": "Hello world."})
+        parse.assert_called_once()
+        req = self.requests[0]
+        self.assertEqual(req.url.host, "1.1.1.1")
+        self.assertEqual(req.headers["host"], "example.com")
+        self.assertEqual(req.extensions["sni_hostname"], "example.com")
+        self.assertEqual(req.extensions["timeout"]["connect"], 4)
+        self.assertEqual(req.extensions["timeout"]["read"], 8)
 
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_response.reason_phrase = "OK"
-        mock_response.text = html
-        mock_response.headers = {}
-        mock_response.raise_for_status = MagicMock()
+    async def test_non_html(self):
+        with patch.object(web.trafilatura, "extract", side_effect=AssertionError):
+            for mime in ("text/plain", "text/markdown", "application/json", "application/ld+json"):
+                self.response = lambda _: httpx.Response(
+                    200, content=b'{"name":"caf\xe9"}', headers={"content-type": mime + "; charset=latin1"})
+                result = await self.tool(self.url + "?type=" + mime)
+                self.assertEqual(result["content"], '{"name":"café"}')
 
-        mock_client = AsyncMock()
-        mock_client.__aenter__.return_value = mock_client
-        mock_client.get.return_value = mock_response
+    async def test_invalid_inputs(self):
+        for url in ("", " ", None, "file:///etc", "javascript:alert(1)", "https:///path",
+                    "https://user:password@example.com", "https://example.com/" + "a" * 8200):
+            self.assertEqual((await self.tool(url))["status"], "error")
+        for offset in (-1, 0.5, True, "0"):
+            self.assertEqual((await self.tool(self.url, offset))["status"], "error")
+        self.assertFalse(self.requests)
 
-        class FakeAsyncClient:
-            def __init__(self, *args, **kwargs):
-                pass
+    async def test_private_and_mixed_dns_blocked(self):
+        for ip in ("127.0.0.1", "10.0.0.1", "192.168.1.1", "172.16.0.1", "169.254.1.1",
+                   "0.0.0.0", "::1", "fe80::1", "::ffff:127.0.0.1", "224.0.0.1"):
+            self.dns.return_value = self.addresses("1.1.1.1", ip)
+            self.assertIn("public", (await self.tool(self.url))["message"])
+        self.assertFalse(self.requests)
 
-            async def __aenter__(self):
-                return mock_client
+    async def test_dns_failure(self):
+        self.dns.side_effect = socket.gaierror()
+        self.assertEqual((await self.tool(self.url))["status"], "error")
+        self.assertFalse(self.requests)
 
-            async def __aexit__(self, *args):
-                pass
+    async def test_redirect_revalidates(self):
+        self.response = lambda _: httpx.Response(302, headers={"location": "http://internal.test/"})
+        self.dns.side_effect = [self.addresses("1.1.1.1"), self.addresses("127.0.0.1")]
+        self.assertIn("public", (await self.tool(self.url))["message"])
+        self.assertEqual(len(self.requests), 1)
 
-        with patch("xagent.tools.web_fetch_tool.httpx.AsyncClient", new=FakeAsyncClient):
-            result = await self.tool(url="https://example.com")
+    async def test_redirect_on_shared_ip_changes_identity_and_drops_cookies(self):
+        responses = iter([httpx.Response(302, headers={
+            "location": "https://other.example.com/news", "set-cookie": "session=test",
+        }), httpx.Response(200, text="news"), httpx.Response(200, text="updated")])
+        self.response = lambda _: next(responses)
+        page = await self.tool(self.url)
+        self.assertEqual(page["url"], "https://other.example.com/news")
+        redirected = self.requests[1]
+        self.assertEqual(redirected.extensions["sni_hostname"], "other.example.com")
+        self.assertEqual(redirected.headers["host"], "other.example.com")
+        self.assertNotIn("cookie", redirected.headers)
+        self.assertEqual((await self.tool(self.url))["content"], "updated")
 
-        self.assertEqual(result["status"], "ok")
-        self.assertEqual(result["url"], "https://example.com")
-        self.assertIn("Hello world", result["content"])
-        self.assertEqual(result["title"], "Test Page")
-        self.assertFalse(result["truncated"])
-        self.assertGreater(result["content_length"], 0)
+    async def test_redirect_limit(self):
+        self.response = lambda _: httpx.Response(302, headers={"location": "/again"})
+        self.assertIn("redirects", (await self.tool(self.url))["message"])
+        self.assertEqual(len(self.requests), 4)
 
-    async def test_content_truncation(self):
-        # Generate content longer than _MAX_CONTENT_LENGTH
-        long_text = "word " * (_MAX_CONTENT_LENGTH // 5 + 100)
-        html = f"<html><body><p>{long_text}</p></body></html>"
+    async def test_final_url_and_continuation(self):
+        text = "长" * 3500 + "\n\n" + "word 🍎 " * 3500 + "end"
+        responses = iter([httpx.Response(302, headers={"location": "/article"}),
+                          httpx.Response(200, text=text)])
+        self.response = lambda _: next(responses)
+        page = await self.tool(self.url)
+        self.assertEqual(page["url"], "https://example.com/article")
+        self.assertEqual(page["next_offset"], 3502)
+        result = page["content"]
+        while "next_offset" in page:
+            self.assertEqual(page["next_offset"], len(result))
+            page = await self.tool(page["url"], page["next_offset"])
+            self.assertLessEqual(estimate(page["content"]), 4000)
+            result += page["content"]
+        self.assertEqual(result, text)
+        self.assertEqual(len(self.requests), 2)
+        self.assertIn("Offset", (await self.tool(self.url, len(text)))["message"])
 
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_response.reason_phrase = "OK"
-        mock_response.text = html
-        mock_response.headers = {}
-        mock_response.raise_for_status = MagicMock()
+    async def test_early_stop_before_download(self):
+        for headers in ({"content-length": str(web._MAX_BODY + 1)}, {"content-type": "image/jpeg"},
+                        {"content-type": "application/zip"}, {"content-type": "video/mp4"}):
+            stream = Stream([b"ignored"])
+            self.response = lambda _: httpx.Response(200, headers=headers, stream=stream)
+            self.assertEqual((await self.tool(self.url))["status"], "error")
+            self.assertTrue(stream.closed)
+            self.assertEqual(stream.count, 0)
 
-        mock_client = AsyncMock()
-        mock_client.__aenter__.return_value = mock_client
-        mock_client.get.return_value = mock_response
+    async def test_stream_limits_without_length(self):
+        with patch.object(web, "_MAX_BODY", 100):
+            for headers, chunks in [({}, [b"a" * 70, b"b" * 31]),
+                                    ({"content-encoding": "gzip"}, [gzip.compress(b"a" * 101)])]:
+                stream = Stream(chunks + [b"unread"])
+                self.response = lambda _: httpx.Response(200, headers=headers, stream=stream)
+                self.assertIn("exceeds", (await self.tool(self.url))["message"])
+                self.assertTrue(stream.closed)
+                self.assertLess(stream.count, len(stream.chunks))
 
-        class FakeAsyncClient:
-            def __init__(self, *args, **kwargs):
-                pass
+    async def test_gzip_and_malformed_input(self):
+        valid = gzip.compress(b"content")
+        for data in (b"invalid", valid[:-2], valid):
+            self.response = lambda _: httpx.Response(
+                200, stream=Stream([data]), headers={"content-encoding": "gzip"})
+            result = await self.tool(self.url)
+            if data == valid:
+                self.assertEqual(result["content"], "content")
+            else:
+                self.assertEqual(result["status"], "error")
 
-            async def __aenter__(self):
-                return mock_client
+    async def test_empty_or_restricted(self):
+        for body in ("", "<p>Loading...</p>", "<p>Please enable JavaScript</p>",
+                     '<form><input type="password"></form>', "<title>Just a moment...</title>"):
+            self.response = lambda _: httpx.Response(200, html="<html><body>" + body + "</body></html>")
+            self.assertEqual((await self.tool(self.url))["status"], "error")
 
-            async def __aexit__(self, *args):
-                pass
+    async def test_failures_never_retried_or_cached(self):
+        self.response = lambda _: httpx.Response(404)
+        self.assertIn("404", (await self.tool(self.url))["message"])
+        for exc in (httpx.ConnectError("failed"), httpx.ReadTimeout("timeout")):
+            def fail(_):
+                raise exc
+            self.response = fail
+            self.assertEqual((await self.tool(self.url))["status"], "error")
+        self.assertEqual(len(self.requests), 3)
 
-        with patch("xagent.tools.web_fetch_tool.httpx.AsyncClient", new=FakeAsyncClient):
-            result = await self.tool(url="https://example.com/long")
-
-        self.assertEqual(result["status"], "ok")
-        self.assertTrue(result["truncated"])
-        self.assertEqual(len(result["content"]), _MAX_CONTENT_LENGTH)
-
-    async def test_http_404_error(self):
-        mock_response = MagicMock()
-        mock_response.status_code = 404
-        mock_response.reason_phrase = "Not Found"
-        mock_response.raise_for_status = MagicMock(
-            side_effect=httpx.HTTPStatusError(
-                "Not Found", request=MagicMock(), response=mock_response
-            )
-        )
-
-        mock_client = AsyncMock()
-        mock_client.__aenter__.return_value = mock_client
-        mock_client.get.return_value = mock_response
-
-        class FakeAsyncClient:
-            def __init__(self, *args, **kwargs):
-                pass
-
-            async def __aenter__(self):
-                return mock_client
-
-            async def __aexit__(self, *args):
-                pass
-
-        with patch("xagent.tools.web_fetch_tool.httpx.AsyncClient", new=FakeAsyncClient):
-            result = await self.tool(url="https://example.com/not-found")
-
-        self.assertEqual(result["status"], "error")
-        self.assertEqual(result["url"], "https://example.com/not-found")
-        self.assertIn("HTTP 404", result["message"])
-
-    async def test_timeout_error(self):
-        mock_client = AsyncMock()
-        mock_client.__aenter__.return_value = mock_client
-        mock_client.get.side_effect = httpx.TimeoutException("timed out")
-
-        class FakeAsyncClient:
-            def __init__(self, *args, **kwargs):
-                pass
-
-            async def __aenter__(self):
-                return mock_client
-
-            async def __aexit__(self, *args):
-                pass
-
-        with patch("xagent.tools.web_fetch_tool.httpx.AsyncClient", new=FakeAsyncClient):
-            result = await self.tool(url="https://example.com/slow")
-
-        self.assertEqual(result["status"], "error")
+    async def test_deadline_includes_dns(self):
+        async def slow(*args, **kwargs):
+            await asyncio.sleep(1)
+        self.dns.side_effect = slow
+        with patch.object(web, "_DEADLINE", 0.01):
+            result = await asyncio.wait_for(self.tool(self.url), 0.3)
         self.assertIn("timed out", result["message"])
+        self.assertFalse(self.requests)
 
-    async def test_ssrf_blocked(self):
-        result = await self.tool(url="http://127.0.0.1:8080/admin")
-        self.assertEqual(result["status"], "error")
-        self.assertIn("private/reserved IP", result["message"])
+    async def test_inflight_and_cache(self):
+        ready, release = asyncio.Event(), asyncio.Event()
 
-    async def test_invalid_scheme_blocked(self):
-        result = await self.tool(url="file:///etc/passwd")
-        self.assertEqual(result["status"], "error")
-        self.assertIn("Unsupported URL scheme", result["message"])
+        async def slow(_):
+            ready.set()
+            await release.wait()
+            return httpx.Response(200, text="shared")
 
-    async def test_empty_content_extraction(self):
-        # HTML that Trafilatura cannot extract meaningful text from
-        html = "<html><body></body></html>"
+        self.response = slow
+        first = asyncio.create_task(self.tool(self.url))
+        await asyncio.wait_for(ready.wait(), 1)
+        other = asyncio.create_task(self.tool(self.url))
+        await asyncio.sleep(0)
+        first.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await first
+        release.set()
+        self.assertEqual((await other)["content"], "shared")
+        self.assertEqual((await self.tool(self.url + "#section"))["content"], "shared")
+        self.assertEqual(len(self.requests), 1)
 
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_response.reason_phrase = "OK"
-        mock_response.text = html
-        mock_response.headers = {}
-        mock_response.raise_for_status = MagicMock()
+    async def test_cache_controls(self):
+        for directive in ("no-store", "private", "no-cache", "max-age=0"):
+            self.response = lambda _: httpx.Response(200, text="fresh", headers={"cache-control": directive})
+            await self.tool(self.url)
+        self.assertEqual(len(self.requests), 4)
 
-        mock_client = AsyncMock()
-        mock_client.__aenter__.return_value = mock_client
-        mock_client.get.return_value = mock_response
-
-        class FakeAsyncClient:
-            def __init__(self, *args, **kwargs):
-                pass
-
-            async def __aenter__(self):
-                return mock_client
-
-            async def __aexit__(self, *args):
-                pass
-
-        with patch("xagent.tools.web_fetch_tool.httpx.AsyncClient", new=FakeAsyncClient):
-            result = await self.tool(url="https://example.com/empty")
-
-        self.assertEqual(result["status"], "error")
-        self.assertIn("no readable content", result["message"].lower())
-
-    async def test_request_error(self):
-        mock_client = AsyncMock()
-        mock_client.__aenter__.return_value = mock_client
-        mock_client.get.side_effect = httpx.ConnectError("Connection refused")
-
-        class FakeAsyncClient:
-            def __init__(self, *args, **kwargs):
-                pass
-
-            async def __aenter__(self):
-                return mock_client
-
-            async def __aexit__(self, *args):
-                pass
-
-        with patch("xagent.tools.web_fetch_tool.httpx.AsyncClient", new=FakeAsyncClient):
-            result = await self.tool(url="https://example.com")
-
-        self.assertEqual(result["status"], "error")
-        self.assertIn("Request failed", result["message"])
-
-    async def test_deepseek_fallback_when_local_http_403_fails(self):
-        tool = create_web_fetch_tool({"api_key": "ds-fetch-key", "base_url": "https://api.deepseek.com/v1"})
-
-        mock_get_response = MagicMock()
-        mock_get_response.status_code = 403
-        mock_get_response.reason_phrase = "Forbidden"
-        mock_get_response.raise_for_status = MagicMock(
-            side_effect=httpx.HTTPStatusError(
-                "Forbidden", request=MagicMock(), response=mock_get_response
-            )
-        )
-
-        mock_post_response = MagicMock()
-        mock_post_response.status_code = 200
-        mock_post_response.json.return_value = {
-            "title": "Cloudflare Protected Article",
-            "content": "# Protected Heading\n\nFetched via DeepSeek /v1/tools/fetch.",
-        }
-
-        mock_client = AsyncMock()
-        mock_client.__aenter__.return_value = mock_client
-        mock_client.get.return_value = mock_get_response
-        mock_client.post.return_value = mock_post_response
-
-        class FakeAsyncClient:
-            def __init__(self, *args, **kwargs):
-                pass
-
-            async def __aenter__(self):
-                return mock_client
-
-            async def __aexit__(self, *args):
-                pass
-
-        with patch("xagent.tools.web_fetch_tool.httpx.AsyncClient", new=FakeAsyncClient):
-            result = await tool(url="https://example.com/protected")
-
-        self.assertEqual(result["status"], "ok")
-        self.assertEqual(result["url"], "https://example.com/protected")
-        self.assertEqual(result["title"], "Cloudflare Protected Article")
-        self.assertIn("# Protected Heading", result["content"])
-        mock_client.post.assert_called_once_with(
-            "https://api.deepseek.com/v1/tools/fetch",
-            headers={
-                "Authorization": "Bearer ds-fetch-key",
-                "Content-Type": "application/json",
-            },
-            json={"url": "https://example.com/protected"},
-        )
-
-    async def test_deepseek_fallback_when_local_extraction_is_empty(self):
-        tool = create_web_fetch_tool({"api_key": "ds-fetch-key"})
-
-        mock_get_response = MagicMock()
-        mock_get_response.status_code = 200
-        mock_get_response.reason_phrase = "OK"
-        mock_get_response.text = "<html><body><div id='app'></div></body></html>"
-        mock_get_response.headers = {}
-        mock_get_response.raise_for_status = MagicMock()
-
-        mock_post_response = MagicMock()
-        mock_post_response.status_code = 200
-        mock_post_response.json.return_value = {
-            "title": "SPA Rendered Page",
-            "content": "Rendered dynamic content from DeepSeek Fetch API.",
-        }
-
-        mock_client = AsyncMock()
-        mock_client.__aenter__.return_value = mock_client
-        mock_client.get.return_value = mock_get_response
-        mock_client.post.return_value = mock_post_response
-
-        class FakeAsyncClient:
-            def __init__(self, *args, **kwargs):
-                pass
-
-            async def __aenter__(self):
-                return mock_client
-
-            async def __aexit__(self, *args):
-                pass
-
-        with patch("xagent.tools.web_fetch_tool.httpx.AsyncClient", new=FakeAsyncClient):
-            result = await tool(url="https://example.com/spa")
-
-        self.assertEqual(result["status"], "ok")
-        self.assertEqual(result["title"], "SPA Rendered Page")
-        self.assertIn("Rendered dynamic content", result["content"])
-
-    async def test_deepseek_fallback_never_bypasses_ssrf_validation(self):
-        tool = create_web_fetch_tool({"api_key": "ds-fetch-key"})
-        result = await tool(url="http://127.0.0.1:8080/admin")
-        self.assertEqual(result["status"], "error")
-        self.assertIn("private/reserved IP", result["message"])
-
-
-if __name__ == "__main__":
-    unittest.main()
+    async def test_cache_expiration_and_eviction(self):
+        with patch.object(web, "time") as clock, patch.object(web, "_CACHE_PAGES", 2):
+            clock.monotonic.return_value = 0
+            for suffix in ("a", "b", "a", "c", "a", "b"):
+                await self.tool(self.url + suffix)
+            self.assertEqual(len(self.requests), 4)
+            clock.monotonic.return_value = 300
+            await self.tool(self.url + "b")
+            self.assertEqual(len(self.requests), 5)
+        with patch.object(web, "_CACHE_BYTES", 45):
+            tool = web.create_web_fetch_tool()
+            for suffix in ("a", "b", "a"):
+                await tool(self.url + suffix)
+            self.assertEqual(len(self.requests), 8)

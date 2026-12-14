@@ -977,6 +977,13 @@ class RuntimeHost:
                     await asyncio.wait_for(self.agent.memory_handler.run_maintenance(force=True, trigger="shutdown"), timeout=10.0)
                 except Exception:
                     logger.warning("Final memory maintenance did not complete", exc_info=True)
+            # Normal turns rely on SDK batching. Only drain at runtime shutdown.
+            observability = getattr(self.agent, "observability", None)
+            if observability is not None and not self._restarting:
+                try:
+                    await asyncio.wait_for(observability.flush(), timeout=2.0)
+                except Exception:
+                    logger.warning("Final telemetry flush did not complete")
             # Turn receipts are finalized once by _shutdown; startup recovers
             # prepared diary writes. Restart never starts a new model turn.
             close = getattr(getattr(self.agent, "client", None), "close", None)

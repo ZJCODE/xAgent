@@ -129,10 +129,13 @@ class AdminService(BaseAgentRunner):
 
         # Describe the standard runtime without constructing an Agent, tool
         # clients, or background work in this read-only data view.
-        return self.configured_tool_names(
-            self.config,
-            supports_vision=self._provider_supports_vision(self.config),
-        )
+        from ...integrations.devices.credentials import DeviceCredentials
+
+        factories = self._tool_factories(self.config)
+        if not DeviceCredentials(self.config_dir / ".devices.json").digests:
+            factories.pop("device")
+        factories.update(Agent.builtin_tool_factories(self.agent.supports_vision, self.workspace_dir, None))
+        return list(factories)
 
     def _get_memory_root(self) -> Path:
         memory = self.agent.markdown_memory

@@ -69,4 +69,5 @@ def create_device_tool(service: DeviceService, *, before_send=None):
             return await service.call(request, before_send=before_send)
         return await service.call(request)
 
+    device.is_available = lambda: bool(service.credentials.digests)
     return device

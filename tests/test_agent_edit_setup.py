@@ -42,7 +42,7 @@ def _write_agent(root: Path, *, anthropic: bool = False) -> Path:
             {
                 "provider": provider,
                 "search": {"provider": "none"},
-                "image_generation": {"provider": "none"},
+                "image_generation": {"provider": "removed-provider", "api_key": "legacy-image-key"},
                 "channels": {"api": {"host": "127.0.0.1", "port": 8010}},
                 "web": {"api_url": "http://127.0.0.1:8010"},
             },
@@ -73,10 +73,12 @@ class AgentEditSetupHelperTests(unittest.TestCase):
 
         self.assertEqual(
             [row["id"] for row in schema["features"]],
-            ["model", "search", "image_generation", "observability"],
+            ["model", "search", "observability"],
         )
         self.assertIn("gpt-5.4-mini", schema["model"]["models"]["openai"])
-        self.assertFalse(schema["features"][3]["disabled"])
+        self.assertFalse(schema["features"][2]["disabled"])
+        self.assertNotIn("image_generation", schema)
+        self.assertNotIn("legacy-image-key", str(schema))
         self.assertNotIn("voice", schema)
 
     def test_legacy_voice_apply_preserves_other_channel_settings(self):
@@ -112,9 +114,8 @@ class AgentEditSetupHelperTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             agent_dir = _write_agent(Path(tmpdir))
             search = apply_agent_edit_setup(agent_dir, "search", {"provider": "openai"})
-            image = apply_agent_edit_setup(agent_dir, "image_generation", {"provider": "openai"})
             with self.assertRaisesRegex(ValueError, "Unsupported setup feature"):
-                apply_agent_edit_setup(agent_dir, "image", {"provider": "openai"})
+                apply_agent_edit_setup(agent_dir, "image_generation", {"provider": "openai"})
             observability = apply_agent_edit_setup(
                 agent_dir,
                 "observability",
@@ -128,10 +129,9 @@ class AgentEditSetupHelperTests(unittest.TestCase):
             config = load_config(agent_dir)
 
         self.assertTrue(search["restart_required"])
-        self.assertTrue(image["changed"])
         self.assertTrue(observability["changed"])
         self.assertEqual(config["search"]["provider"], "openai")
-        self.assertEqual(config["image_generation"]["provider"], "openai")
+        self.assertEqual(config["image_generation"]["api_key"], "legacy-image-key")
         self.assertTrue(config["observability"]["enabled"])
 
     def test_apply_model_update(self):
@@ -232,10 +232,6 @@ class AgentEditSetupRouteTests(unittest.TestCase):
                     self.assertEqual(load_config(agent_dir), original_config)
 
             apply_response = client.post("/api/agent/setup/search", json={"provider": "deepseek", "api_key": "deepseek-key"})
-            image_response = client.post(
-                "/api/agent/setup/image_generation",
-                json={"provider": "openai"},
-            )
             voice_response = client.post(
                 "/api/agent/setup/voice",
                 json={
@@ -249,18 +245,14 @@ class AgentEditSetupRouteTests(unittest.TestCase):
             schema = schema_response.json()
             self.assertEqual([row["id"] for row in schema["search"]["providers"]], ["none", "openai", "deepseek"])
             self.assertIn("qwen", [row["id"] for row in schema["model"]["providers"]])
-            self.assertIn("qwen", [row["id"] for row in schema["image_generation"]["providers"]])
             feature_ids = [row["id"] for row in schema_response.json()["features"]]
-            self.assertEqual(feature_ids, ["model", "search", "image_generation", "observability"])
+            self.assertEqual(feature_ids, ["model", "search", "observability"])
             self.assertEqual(apply_response.status_code, 200)
             self.assertEqual(apply_response.json()["feature"], "search")
             self.assertTrue(apply_response.json()["restart_required"])
-            self.assertEqual(image_response.status_code, 200)
-            self.assertEqual(image_response.json()["feature"], "image_generation")
             self.assertEqual(voice_response.status_code, 200)
             self.assertEqual(voice_response.json()["feature"], "voice")
             self.assertEqual(voice_response.json()["restart_channel"], "api")
-            self.assertEqual(load_config(agent_dir)["image_generation"]["provider"], "openai")
             voice = load_config(agent_dir)["channels"]["voice"]
             self.assertEqual(voice["voice"], "Nina")
             self.assertIs(voice["interruptions"], True)

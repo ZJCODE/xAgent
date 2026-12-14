@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from xagent.components.memory import MarkdownMemory
+from xagent.tools.memory_tool import create_search_memory_tool
 
 
 class MarkdownMemoryTests(unittest.IsolatedAsyncioTestCase):
@@ -79,28 +80,34 @@ class MarkdownMemoryTests(unittest.IsolatedAsyncioTestCase):
         text = await self.memory.read_file(wp)
         self.assertIn("Weekly summary content", text)
 
+    async def search_diary(self, query):
+        tool = create_search_memory_tool(self.memory)
+        page = await tool(query=query, source="diary")
+        self.assertEqual(page["status"], "ok")
+        return "\n".join(f'{hit["ref"]} {hit["text"]}' for hit in page["results"])
+
     async def test_search_keyword(self):
         await self.memory.append_daily("Important meeting with Alice")
         await self.memory.append_daily("Lunch with Bob")
 
-        result = await self.memory.search_keyword(["Alice"])
+        result = await self.search_diary(["Alice"])
         self.assertIn("Alice", result)
         today = date.today().isoformat()
-        self.assertIn(f"[daily {today}]", result)
+        self.assertIn(f"diary:{today}", result)
         self.assertNotIn(str(self.memory.root), result)
         self.assertNotIn(".md:", result)
 
     async def test_search_keyword_no_matches(self):
         await self.memory.append_daily("Something unrelated")
-        result = await self.memory.search_keyword(["nonexistent_xyz_term"])
+        result = await self.search_diary(["nonexistent_xyz_term"])
         self.assertEqual(result.strip(), "")
 
     async def test_search_keyword_multi_terms(self):
         await self.memory.append_daily("Jun 推荐阅读几本书")
-        result = await self.memory.search_keyword(["Jun", "书", "阅读", "推荐"])
+        result = await self.search_diary(["Jun", "书", "阅读", "推荐"])
         self.assertIn("Jun", result)
         self.assertIn("书", result)
-        self.assertIn(f"[daily {date.today().isoformat()}]", result)
+        self.assertIn(f"diary:{date.today().isoformat()}", result)
         self.assertNotIn(str(self.memory.root), result)
 
     async def test_search_date_range(self):
@@ -146,16 +153,13 @@ class MarkdownMemoryTests(unittest.IsolatedAsyncioTestCase):
     async def test_search_same_score_prefers_newer_daily(self):
         older = date(2026, 1, 1)
         newer = date(2026, 8, 1)
-        await self.memory.append_daily("shared-token note", target_date=older)
-        await self.memory.append_daily("shared-token note", target_date=newer)
-        result = await self.memory.search_keyword(
-            ["shared-token"],
-            context_lines=0,
-            max_results=2,
-            max_chars=100_000,
+        await self.memory.append_daily("shared-topic note", target_date=older)
+        await self.memory.append_daily("shared-topic note", target_date=newer)
+        result = await self.search_diary(
+            ["shared-topic"],
         )
-        newer_pos = result.find("[daily 2026-08-01]")
-        older_pos = result.find("[daily 2026-01-01]")
+        newer_pos = result.find("diary:2026-08-01")
+        older_pos = result.find("diary:2026-01-01")
         self.assertGreaterEqual(newer_pos, 0)
         self.assertGreaterEqual(older_pos, 0)
         self.assertLess(newer_pos, older_pos)
@@ -165,39 +169,14 @@ class MarkdownMemoryTests(unittest.IsolatedAsyncioTestCase):
         newer = date(2026, 8, 1)
         await self.memory.append_daily("Alpha Beta Gamma all three", target_date=older)
         await self.memory.append_daily("Alpha only", target_date=newer)
-        result = await self.memory.search_keyword(
+        result = await self.search_diary(
             ["Alpha", "Beta", "Gamma"],
-            context_lines=0,
-            max_results=2,
-            max_chars=100_000,
         )
         old_pos = result.find("Alpha Beta Gamma")
         new_pos = result.find("Alpha only")
         self.assertGreaterEqual(old_pos, 0)
         self.assertGreaterEqual(new_pos, 0)
         self.assertLess(old_pos, new_pos)
-
-    async def test_event_time_for_path_variants(self):
-        daily = self.memory.daily_path(date(2026, 8, 3))
-        weekly = self.memory.weekly_path(date(2026, 7, 28), date(2026, 8, 3))
-        monthly = self.memory.monthly_path(2026, 8)
-        yearly = self.memory.yearly_path(2026)
-        self.assertGreater(
-            self.memory._event_time_for_path(daily),
-            0.0,
-        )
-        self.assertEqual(
-            self.memory._event_time_for_path(daily),
-            self.memory._event_time_for_path(weekly),
-        )
-        self.assertGreater(
-            self.memory._event_time_for_path(monthly),
-            self.memory._event_time_for_path(daily),
-        )
-        self.assertGreater(
-            self.memory._event_time_for_path(yearly),
-            self.memory._event_time_for_path(monthly),
-        )
 
     async def test_week_range_for(self):
         d = date(2025, 7, 9)  # Wednesday

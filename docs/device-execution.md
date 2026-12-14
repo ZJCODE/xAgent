@@ -72,7 +72,9 @@ retains it, reset or disable the code to prevent re-enrollment.
 management boundary. Generation requires a connected API; disabling requires
 the Runtime. Single-use pairing remains available independently.
 
-The `device` tool is always present. With no paired online devices, discovery
+The `device` tool appears on the next turn after pairing and remains available
+while a device is paired, even offline. Removing the last pairing hides it
+without a restart. With no paired online devices, discovery
 returns an empty list and execution returns an unavailable result. After
 pairing, CLI, Web chat, and other channels use the same discovery and execution
 path. Private conversations, groups, and new users all have the same device

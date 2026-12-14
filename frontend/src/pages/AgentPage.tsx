@@ -392,7 +392,7 @@ export function AgentPage() {
             <div className="mt-5 pt-5 border-t border-[var(--border)]">
               <h4 className="settings-section-title">{t("大脑与感官", "Brain & Senses")}</h4>
               <p className="settings-section-subtitle">
-                {t("选择思考模型，开启联网搜索、绘图与语音音色。", "Choose the reasoning model, web search, image generation, and voice.")}
+                {t("选择思考模型，开启联网搜索与语音音色。", "Choose the reasoning model, web search, and voice.")}
               </p>
               <div className="agent-setting-list">
                 {(setupSchema?.features || [])

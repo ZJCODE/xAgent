@@ -15,7 +15,7 @@ from ...core.runtime.client import RuntimeClient, RuntimeUnavailable
 from ...core.runtime.ownership import runtime_is_active, runtime_paths
 from .channels import VALID_CHANNELS, load_config_file, normalize_channel_values, restart_channels_from_status
 from .paths import runtime_dir
-from .processes import stop_managed_process, tail_text
+from .processes import open_private_log, stop_managed_process, tail_text
 
 START_TIMEOUT = 30.0
 STOP_TIMEOUT = 35.0
@@ -79,13 +79,12 @@ def start_runtime(root: Path, channels: list[str] | None = None) -> dict:
                 return asyncio.run(runtime_status(root))
             time.sleep(0.1)
         raise RuntimeError("Agent owns its runtime but is not ready; inspect xagent logs.")
-    paths.log_path.parent.mkdir(parents=True, exist_ok=True)
     command = [sys.executable, "-m", "xagent.interfaces.cli", "_run-agent", "--config-dir", str(root)]
     if channels == []:
         command.append("--no-channels")
     elif channels is not None:
         command += ["--channels", ",".join(channels)]
-    with paths.log_path.open("ab") as output:
+    with open_private_log(paths.log_path) as output:
         process = subprocess.Popen(
             command, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
             start_new_session=True, close_fds=True,

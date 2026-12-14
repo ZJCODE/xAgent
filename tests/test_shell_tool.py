@@ -1,5 +1,6 @@
 """Tests for run_command shell tool behavior."""
 
+import asyncio
 import os
 import unittest
 from unittest.mock import patch
@@ -9,6 +10,18 @@ from xagent.tools.shell_tool import run_command
 
 
 class ShellTimeoutMessageTests(unittest.IsolatedAsyncioTestCase):
+    async def test_commands_are_not_written_to_audit_log(self):
+        with self.assertLogs("xagent.tools.shell_tool", level="INFO") as logs:
+            result = await run_command(command="printf private-4321")
+        self.assertEqual(result["stdout"], "private-4321")
+        self.assertNotIn("private-4321", str(logs.output))
+        self.assertIn("return_code=0", str(logs.output))
+
+    @unittest.skipUnless(os.name == "posix", "POSIX process groups")
+    async def test_timeout_closes_pipeline_inherited_pipes(self):
+        result = await asyncio.wait_for(run_command("sleep 8 | cat", timeout=1), timeout=4)
+        self.assertEqual(result["return_code"], -1)
+
     async def test_timeout_stderr_is_actionable(self):
         result = await run_command(command="sleep 2", timeout=1)
 

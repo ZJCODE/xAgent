@@ -17,14 +17,19 @@ class ToolManager:
         self._tools: dict = {}
 
         self._tool_specs_cache: Optional[list] = None
-        self._cache_dirty: bool = True
+        self._cached_names = ()
 
         self.register_tools(tools or [])
 
     @property
     def tools(self) -> dict:
         """Registered tools keyed by tool name."""
-        return dict(self._tools)
+        return {name: fn for name, fn in self._tools.items() if self._available(fn)}
+
+    @staticmethod
+    def _available(fn):
+        check = getattr(fn, "is_available", None)
+        return check is None or check()
 
     def register_tools(self, tools: Optional[list]) -> None:
         """Register tool functions. Each must be async and have a ``tool_spec``."""
@@ -34,29 +39,26 @@ class ToolManager:
                 raise TypeError(f"Tool function '{tool_name}' must be async.")
             if tool_name not in self._tools:
                 self._tools[tool_name] = fn
-        self._cache_dirty = True
 
     def get_tool(self, name: str):
         """Look up a tool by name."""
-        return self._tools.get(name)
+        fn = self._tools.get(name)
+        return fn if fn is not None and self._available(fn) else None
 
     @property
     def cached_tool_specs(self) -> Optional[list]:
         """Returns cached tool specifications, rebuilding only when dirty."""
-        if self._cache_dirty:
-            self._rebuild_tool_cache()
+        names = tuple(self.tools)
+        if names != self._cached_names:
+            self._tool_specs_cache = [self._tools[name].tool_spec for name in names] or None
+            self._cached_names = names
         return self._tool_specs_cache
-
-    def _rebuild_tool_cache(self) -> None:
-        tools = list(self._tools.values())
-        self._tool_specs_cache = [fn.tool_spec for fn in tools] if tools else None
-        self._cache_dirty = False
 
     def select_tool_names(self, *, channel: Optional[str] = None) -> List[str]:
         excluded = CHANNEL_INCOMPATIBLE_TOOLS.get((channel or "").strip().lower(), frozenset())
         if not excluded:
-            return list(self._tools)
-        return [name for name in self._tools if name not in excluded]
+            return list(self.tools)
+        return [name for name in self.tools if name not in excluded]
 
     def select_tool_specs(self, *, channel: Optional[str] = None) -> Optional[list]:
         specs = self.cached_tool_specs

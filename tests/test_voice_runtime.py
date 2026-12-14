@@ -381,8 +381,6 @@ def event(*tokens, finished=False, error_code=None, error_type=None):
 
 class SonioxSDKAdapterTests(unittest.TestCase):
     def test_stt_close_releases_sdk_socket_and_blocked_audio_sender(self):
-        from soniox.realtime.stt import RealtimeSTTSession
-
         released = threading.Event()
         sending = threading.Event()
         receiving = threading.Event()
@@ -395,7 +393,7 @@ class SonioxSDKAdapterTests(unittest.TestCase):
                     sending.set()
                     released.wait(2)
 
-            def recv(self):
+            def recv(self, timeout=None):
                 receiving.set()
                 released.wait(2)
                 return ""
@@ -404,10 +402,7 @@ class SonioxSDKAdapterTests(unittest.TestCase):
                 released.set()
 
         socket = Socket()
-        client = SimpleNamespace(realtime=SimpleNamespace(stt=SimpleNamespace(
-            connect=lambda config: RealtimeSTTSession("wss://stt.test", config),
-        )))
-        stt = SonioxRealtimeSTT(api_key="key", config=voice_config(), client=client)
+        stt = SonioxRealtimeSTT(api_key="key", config=voice_config())
 
         def recognize():
             try:

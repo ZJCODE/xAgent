@@ -196,12 +196,6 @@ class MemoryToolTests(unittest.IsolatedAsyncioTestCase):
             )
             await msg_storage.add_messages(msg)
 
-            raw_results = await msg_storage.search_messages(
-                terms=["API documentation"],
-                date_start=today_str,
-            )
-            self.assertIn("API documentation", raw_results)
-
             tool = create_search_memory_tool(
                 self.memory,
                 is_enabled=True,
@@ -234,9 +228,8 @@ class MemoryToolTests(unittest.IsolatedAsyncioTestCase):
                         sender_id="alice",
                     )
                 )
-            raw = await msg_storage.search_messages(terms=["unique-token"], max_results=20)
-            # Each match is one block separated by ---
-            blocks = [block for block in raw.split("\n---\n") if block.strip()]
+            tool = create_search_memory_tool(self.memory, message_storage=msg_storage)
+            blocks = (await tool(query=["unique-token"], limit=100))["results"]
             self.assertLessEqual(len(blocks), 20)
             self.assertGreaterEqual(len(blocks), 1)
         finally:
@@ -247,7 +240,7 @@ class MemoryToolTests(unittest.IsolatedAsyncioTestCase):
             db_path = tmp.name
         try:
             msg_storage = MessageStorage(path=db_path)
-            long_body = "TOKEN " + ("x" * 3000)
+            long_body = "Meeting " + ("x" * 3000)
             for _ in range(5):
                 await msg_storage.add_messages(
                     Message.create(
@@ -256,13 +249,12 @@ class MemoryToolTests(unittest.IsolatedAsyncioTestCase):
                         sender_id="alice",
                     )
                 )
-            raw = await msg_storage.search_messages(
-                terms=["TOKEN"],
-                max_results=20,
-                max_chars=6000,
-            )
-            self.assertLessEqual(len(raw), 6000 + 16)  # small slack for separators
-            self.assertIn("TOKEN", raw)
+            tool = create_search_memory_tool(self.memory, message_storage=msg_storage)
+            hits = (await tool(query=["Meeting"]))["results"]
+            self.assertTrue(hits)
+            for hit in hits:
+                self.assertIn("Meeting", hit["text"])
+                self.assertLessEqual(len(hit["text"]), 201)  # 200 characters plus ellipsis
         finally:
             os.unlink(db_path)
 
@@ -297,15 +289,11 @@ class MemoryToolTests(unittest.IsolatedAsyncioTestCase):
     async def test_diary_search_caps_result_count(self):
         for index in range(25):
             await self.memory.append_daily(f"diary-cap marker {index}")
-        result = await self.memory.search_keyword(
-            ["diary-cap"],
-            context_lines=0,
-            max_results=20,
-            max_chars=100_000,
-        )
-        blocks = [block for block in result.split("\n---\n") if block.strip()]
+        tool = create_search_memory_tool(self.memory)
+        blocks = (await tool(query=["diary-cap"], limit=100))["results"]
+        self.assertTrue(blocks)
         self.assertLessEqual(len(blocks), 20)
-        self.assertIn("[daily ", result)
+        self.assertTrue(all(hit["ref"].startswith("diary:") for hit in blocks))
 
     async def test_search_messages_same_score_prefers_newer_timestamp(self):
         with tempfile.NamedTemporaryFile(suffix=".sqlite3", delete=False) as tmp:
@@ -324,11 +312,8 @@ class MemoryToolTests(unittest.IsolatedAsyncioTestCase):
             ).model_copy(update={"timestamp": 1_800_000_000.0})
             await msg_storage.add_messages(older)
             await msg_storage.add_messages(newer)
-            raw = await msg_storage.search_messages(
-                terms=["same-score"],
-                max_results=1,
-                max_chars=100_000,
-            )
+            tool = create_search_memory_tool(self.memory, message_storage=msg_storage)
+            raw = str((await tool(query=["same-score"], limit=1))["results"])
             self.assertIn("marker new", raw)
             self.assertNotIn("marker old", raw)
         finally:
@@ -351,11 +336,8 @@ class MemoryToolTests(unittest.IsolatedAsyncioTestCase):
             ).model_copy(update={"timestamp": 1_800_000_000.0})
             await msg_storage.add_messages(older_rich)
             await msg_storage.add_messages(newer_thin)
-            raw = await msg_storage.search_messages(
-                terms=["Alpha", "Beta", "Gamma"],
-                max_results=1,
-                max_chars=100_000,
-            )
+            tool = create_search_memory_tool(self.memory, message_storage=msg_storage)
+            raw = str((await tool(query=["Alpha", "Beta", "Gamma"], limit=1))["results"])
             self.assertIn("trio", raw)
             self.assertNotIn("alone", raw)
         finally:

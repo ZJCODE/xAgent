@@ -17,10 +17,6 @@ from ...tools.artifact_tool import (
     artifact_attachments,
     is_artifact_attachment_result,
 )
-from ...tools.image_generation_tool import (
-    generated_image_description,
-    is_generated_image_result,
-)
 from ...tools.see_image_tool import is_see_image_result, see_image_observation
 
 
@@ -225,7 +221,7 @@ class ToolExecutor:
 
         from ..runtime.task_receipts import note_task_tool
         note_task_tool(name, getattr(func, "retry_safety", "external"))
-        logger.info("Calling tool: %s with args: %s", name, args)
+        logger.info("Calling tool: %s", name)
 
         observe = getattr(self.observability, "tool_call", None)
         if not callable(observe):
@@ -235,7 +231,7 @@ class ToolExecutor:
                 result = await func(**args)
                 result = await self._post_execute(call_ctx, result)
             except Exception as e:
-                logger.error("Tool call error: %s", e)
+                logger.error("Tool %s failed: %s", name, type(e).__name__)
                 result = f"Tool error: {e}"
                 tool_obs.set_error(str(e))
 
@@ -250,16 +246,14 @@ class ToolExecutor:
                     json.dumps(result, ensure_ascii=False, separators=(",", ":"))
                     if isinstance(result, (dict, list)) else str(result)
                 )
-                if is_generated_image_result(result):
-                    output = generated_image_description(name, result)
-                elif is_artifact_attachment_result(result):
+                if is_artifact_attachment_result(result):
                     output = artifact_attachment_description(name, result)
                     display = ToolDisplayResult("", output, artifact_attachments(result))
                 elif is_image_output(preview):
                     output = self._image_result_description(name, args.get("prompt", ""))
                     display = ToolDisplayResult(preview, output)
 
-            logger.info("Tool `%s` result: %s", name, self._format_preview(preview))
+            logger.info("Tool %s completed, output_chars=%d", name, len(output))
             tool_obs.set_output(output)
             return self._tool_result_message(call_id, output), display
 
@@ -311,9 +305,3 @@ class ToolExecutor:
             "call_id": tool_message.get("tool_call_id") or "call_0",
             "output": tool_message.get("content") or "",
         }
-
-    @staticmethod
-    def _format_preview(text: str) -> str:
-        if len(text) <= AgentConfig.TOOL_RESULT_PREVIEW_LENGTH:
-            return text
-        return text[:AgentConfig.TOOL_RESULT_PREVIEW_LENGTH] + "..."

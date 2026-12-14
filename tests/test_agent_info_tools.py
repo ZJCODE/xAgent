@@ -74,7 +74,7 @@ class AgentInfoToolsTests(unittest.IsolatedAsyncioTestCase):
                 self.write_config()
                 with patch.object(BaseAgentRunner, "_initialize_client", return_value=object()), patch.object(
                     BaseAgentRunner, "_initialize_search_client", return_value=object()
-                ), patch.object(BaseAgentRunner, "_initialize_image_generation_client", return_value=object()):
+                ):
                     runner = BaseAgentRunner(config_dir=str(self.agent_dir))
                 with TestClient(self.web().app) as client:
                     response = client.get("/api/agent/info")
@@ -83,7 +83,6 @@ class AgentInfoToolsTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(info["tools"], list(runner.agent.tools))
                 self.assertEqual(info["capabilities"]["vision"], vision)
                 self.assertEqual(info["capabilities"]["web_search"], "web_search" in runner.agent.tools)
-                self.assertEqual(info["capabilities"]["generate_image"], "generate_image" in runner.agent.tools)
 
     async def test_live_tools_use_owner_even_with_public_api_disabled_and_pending_config(self):
         with patch.object(BaseAgentRunner, "_initialize_client", return_value=object()):

@@ -5,14 +5,6 @@ from typing import Any
 
 from ..core.providers import normalize_model_api, normalize_provider_name, normalize_reasoning_config, resolved_provider_name
 from ..integrations.devices.config import DeviceConfig
-from ..tools.image_generation_tool import (
-    DEFAULT_QWEN_IMAGE_GENERATION_MODEL,
-    IMAGE_GENERATION_PROVIDER_OPENAI,
-    IMAGE_GENERATION_PROVIDER_QWEN,
-    normalize_image_generation_provider,
-    openai_image_parameters,
-    qwen_image_parameters,
-)
 from ..tools.search_tool import is_placeholder_api_key, normalize_search_provider
 
 
@@ -41,7 +33,7 @@ def validate_agent_config(config: dict[str, Any]) -> dict[str, Any]:
         "agent",
         "provider",
         "search",
-        "image_generation",
+        "image_generation",  # Ignored legacy section. Keep existing config files loadable.
         "channels",
         "runtime",
         "observability",
@@ -148,7 +140,6 @@ def validate_agent_config(config: dict[str, Any]) -> dict[str, Any]:
     _validate_provider_config(provider_cfg)
 
     _validate_search_config(config.get("search"), provider_cfg)
-    _validate_image_generation_config(config.get("image_generation"), provider_cfg)
 
     return config
 
@@ -265,80 +256,3 @@ def _validate_search_config(
 
     search_provider = normalize_search_provider(search_cfg.get("provider"))
     _validate_feature_key("search", search_cfg, search_provider, provider_cfg)
-
-
-def _require_choice(key: str, value: str, choices: tuple[str, ...]) -> None:
-    if value not in choices:
-        raise ValueError(f"image_generation.{key} must be one of: {', '.join(choices)}")
-
-
-def _validate_image_generation_config(
-    image_generation_cfg: dict[str, Any] | None,
-    provider_cfg: dict[str, Any],
-) -> None:
-    """Validate optional image generation configuration."""
-    if image_generation_cfg is None:
-        return
-    if not isinstance(image_generation_cfg, dict):
-        raise ValueError("image_generation must be a dictionary")
-
-    _validate_keys(image_generation_cfg, "image_generation", {
-        "provider",
-        "api_key",
-        "base_url",
-        "endpoint",
-        "model",
-        "size",
-        "quality",
-        "output_format",
-        "background",
-        "output_compression",
-        "moderation",
-        "complexity",
-        "negative_prompt",
-        "prompt_extend",
-        "prompt_extend_mode",
-        "enable_thinking",
-        "watermark",
-        "n",
-        "seed",
-        "style",
-    })
-
-    image_generation_provider = normalize_image_generation_provider(image_generation_cfg.get("provider"))
-    _validate_feature_key("image_generation", image_generation_cfg, image_generation_provider, provider_cfg)
-    if image_generation_provider == IMAGE_GENERATION_PROVIDER_OPENAI:
-        unsupported = {"prompt_extend_mode", "enable_thinking"} & image_generation_cfg.keys()
-    elif image_generation_provider == IMAGE_GENERATION_PROVIDER_QWEN:
-        unsupported = {"complexity"} & image_generation_cfg.keys()
-    else:
-        unsupported = set()
-    if unsupported:
-        raise ValueError(f"Unsupported {image_generation_provider} image_generation key(s): {', '.join(sorted(unsupported))}")
-
-    try:
-        if image_generation_provider == IMAGE_GENERATION_PROVIDER_OPENAI:
-            openai_image_parameters(image_generation_cfg)
-        elif image_generation_provider == IMAGE_GENERATION_PROVIDER_QWEN:
-            model = str(image_generation_cfg.get("model") or DEFAULT_QWEN_IMAGE_GENERATION_MODEL).strip()
-            qwen_image_parameters(image_generation_cfg, model)
-    except ValueError as exception:
-        raise ValueError(f"image_generation.{exception}") from exception
-
-    if "output_format" in image_generation_cfg:
-        value = str(image_generation_cfg["output_format"] or "").strip().lower()
-        _require_choice("output_format", value, ("png", "jpg", "jpeg", "webp"))
-    if "output_compression" in image_generation_cfg:
-        value = image_generation_cfg["output_compression"]
-        if isinstance(value, bool) or not isinstance(value, int) or value < 0 or value > 100:
-            raise ValueError("image_generation.output_compression must be an integer from 0 to 100")
-    if "n" in image_generation_cfg:
-        value = image_generation_cfg["n"]
-        max_images = 6 if image_generation_provider == IMAGE_GENERATION_PROVIDER_QWEN else 10
-        if isinstance(value, bool) or not isinstance(value, int) or value < 1 or value > max_images:
-            raise ValueError(f"image_generation.n must be an integer from 1 to {max_images}")
-    for key in ("prompt_extend", "enable_thinking", "watermark"):
-        if key in image_generation_cfg and not isinstance(image_generation_cfg[key], bool):
-            raise ValueError(f"image_generation.{key} must be a boolean")
-    if "style" in image_generation_cfg and not isinstance(image_generation_cfg["style"], dict):
-        raise ValueError("image_generation.style must be a dictionary")
