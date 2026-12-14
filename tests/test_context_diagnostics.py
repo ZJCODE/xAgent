@@ -50,3 +50,15 @@ class UsageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(report["tool_chars"], 2)
         self.assertEqual(report["repeat_calls"], 0)
         self.assertEqual(report["first_text_ms"], 250)
+
+    def test_turn_timing_accumulates_provider_tokens(self):
+        from xagent.core.context.diagnostics import TurnTiming
+
+        report = {}
+        timing = TurnTiming(report)
+        timing.add_usage({"provider_input": 1200, "provider_output": 80})
+        timing.add_usage({"provider_input": 300})
+        timing.add_usage({})
+        timing.add_usage(None)
+        self.assertEqual(report["tokens_in"], 1500)
+        self.assertEqual(report["tokens_out"], 80)

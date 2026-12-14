@@ -984,7 +984,8 @@ class Agent:
                     instructions=instructions,
                     stream=stream,
                 )
-                async for model_event in measured(events, report if iteration_index == 0 else None, timing):
+                usage_target = report if iteration_index == 0 else {}
+                async for model_event in measured(events, usage_target, timing):
                     if model_event.type in {"delta", "text"} and model_event.delta:
                         delta = model_event.delta
                         text_parts.append(delta)
@@ -1010,6 +1011,7 @@ class Agent:
                             model_error["stop_reason"] = error.details
                         break
 
+                timing.add_usage(usage_target)
                 timing.finish_model()
                 if model_error is not None:
                     if text_parts:

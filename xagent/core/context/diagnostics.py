@@ -66,7 +66,8 @@ class TurnTiming:
         self.report = report
         self.seen = set()
         self.model_seconds = 0
-        report.update(model_ms=[], tool_calls=0, repeat_calls=0, tool_chars=0)
+        report.update(model_ms=[], tool_calls=0, repeat_calls=0, tool_chars=0,
+                      tokens_in=0, tokens_out=0)
 
     def first_text(self):
         self.report.setdefault("first_text_ms", round((perf_counter() - self.start) * 1000))
@@ -74,6 +75,13 @@ class TurnTiming:
     def finish_model(self):
         self.report["model_ms"] = [*self.report["model_ms"], round(self.model_seconds * 1000, 2)]
         self.model_seconds = 0
+
+    def add_usage(self, usage):
+        """Accumulate one model iteration's provider token counts."""
+        if not usage:
+            return
+        self.report["tokens_in"] += usage.get("provider_input", 0)
+        self.report["tokens_out"] += usage.get("provider_output", 0)
 
     def tools(self, calls, messages):
         for call in calls:
@@ -99,6 +107,7 @@ class TurnTiming:
     def log(self, turn_id):
         r = self.report
         logger.info("Turn timing turn_id=%s first_text_ms=%s rounds=%s model_ms=%s "
-                    "tool_calls=%s repeat_calls=%s tool_chars=%s",
+                    "tokens_in=%s tokens_out=%s tool_calls=%s repeat_calls=%s tool_chars=%s",
                     turn_id, r.get("first_text_ms"), len(r["model_ms"]), r["model_ms"],
+                    r["tokens_in"], r["tokens_out"],
                     r["tool_calls"], r["repeat_calls"], r["tool_chars"])
