@@ -49,3 +49,38 @@ test("one command prefers GitHub and discards partial downloads before falling b
     }
   }
 });
+
+test("shared permission cards keep the command and platform warning in sync", async t => {
+  const { componentHarness } = await import("./componentHarness.mjs");
+  const previous = globalThis.window;
+  globalThis.window = { setInterval() {}, clearInterval() {} };
+  t.after(() => { globalThis.window = previous; });
+  for (const platform of ["mac", "linux"]) {
+    const setup = componentHarness("components/ComputerNode.tsx", "ComputerNodeSetup", {
+      "../context/LocaleContext": { useLocale: () => ({ t: zh => zh }) },
+      "../context/ToastContext": { useToast: () => ({}) },
+      "../lib/clipboard": {}, "../lib/computerNode": { installCommand }, "./ui": { Button: "button" },
+    });
+    setup.render({
+      id: platform + "-test", status: { api_url: "ws://localhost:8010" },
+      pairing: { pairing_code: "pair_test", expires_at: new Date(Date.now() + 60000).toISOString() },
+    });
+    function flatten(tree) {
+      if (Array.isArray(tree)) return tree.flatMap(flatten);
+      return tree?.props ? [tree.props, ...flatten(tree.props.children)] : [];
+    }
+    const radios = () => flatten(setup.render()).filter(p => p.type === "radio");
+    assert.deepEqual(radios().filter(p => p.checked).map(p => p.value), ["observer"]);
+    for (const value of ["operator", "full", "observer"]) {
+      radios().find(p => p.value === value).onChange();
+      assert.deepEqual(radios().filter(p => p.checked).map(p => p.value), [value]);
+      const props = flatten(setup.tree);
+      const warning = props.find(p => p.role === "alert");
+      const command = props.find(p => p.className === "node-command").value;
+      assert.equal(command, installCommand("ws://localhost:8010", "pair_test", platform + "-test", value));
+      if (value === "full") assert.match(warning.children.join(""), platform === "mac" ? /Mac/ : /服务账户/);
+      else assert.equal(warning, undefined);
+    }
+    setup.dispose();
+  }
+});

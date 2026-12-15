@@ -1,5 +1,5 @@
-import { Copy, Laptop, Server } from "lucide-react";
-import { useEffect, useState } from "react";
+import { Check, Copy, Eye, FolderOpen, Laptop, Server, Terminal, TriangleAlert, Users } from "lucide-react";
+import { useEffect, useId, useState } from "react";
 import { useLocale } from "../context/LocaleContext";
 import { useToast } from "../context/ToastContext";
 import { copyText } from "../lib/clipboard";
@@ -14,7 +14,16 @@ export function ComputerNodeSetup({ status, pairing, id, cancel }: {
   const toast = useToast();
   const mac = id.startsWith("mac-");
   const [address, setAddress] = useState(status.api_url);
+  const group = useId();
   const [mode, setMode] = useState("observer");
+  const permissions = [
+    { value: "observer", icon: Eye, label: t("系统只读", "View metrics"),
+      detail: t("仅查看负载、内存和磁盘用量", "Check system load, memory and disk usage.") },
+    { value: "operator", icon: FolderOpen, label: t("工作目录", "Workspace"),
+      detail: t("另可在工作目录内读取和新建文件", "Also read and create workspace files.") },
+    { value: "full", icon: Terminal, label: t("Shell 执行", "Shell access"),
+      detail: t("另可运行任意命令和后台任务", "Also run arbitrary commands and background jobs.") },
+  ];
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000);
@@ -31,17 +40,32 @@ export function ComputerNodeSetup({ status, pairing, id, cancel }: {
       <input value={address} onChange={e => setAddress(e.target.value)} placeholder="wss://agent.example.com" />
     </label>
     <p className="wizard-hint">{t("远程请使用 WSS。127.0.0.1 仅适用于同机或已建立的 SSH 隧道。", "Use WSS remotely. Loopback requires a local Agent or an active SSH tunnel.")}</p>
-    <label className="wizard-field">
-      <span>{t("所有用户共享此权限", "Access shared by all users")}</span>
-      <select value={mode} onChange={e => setMode(e.target.value)}>
-        <option value="observer">{t("只读 · 系统资源", "Observer · system metrics")}</option>
-        <option value="operator">{t("工作目录 · 查看与新建文件", "Operator · read and create workspace files")}</option>
-        <option value="full">{t("执行 · 文件与 Shell 任务", "Full · files and shell jobs")}</option>
-      </select>
-    </label>
-    {mode === "full" && <p className="error-strip">{mac
-      ? t("所有用户都能以当前 Mac 账户执行任意命令，访问该账户能读取的文件、凭证和内网。仅在可信环境中启用。", "All users can run commands as your Mac account and access its files, credentials and network. Use only in trusted environments.")
-      : t("所有用户均可用服务账户执行任意命令，访问其凭证及内网。仅在可信环境中启用。", "All users can run arbitrary commands as the service account and access its credentials and network. Use only in trusted environments.")}</p>}
+    <fieldset className="node-access">
+      <legend>
+        {t("设备权限", "Device permissions")}
+        <span><Users size={14} aria-hidden />{t("所有用户共享", "Shared by all users")}</span>
+      </legend>
+      <div className="node-access-options">
+        {permissions.map(({ value, icon: Icon, label, detail }) => (
+          <label className="node-access-option" key={value} data-mode={value}>
+            <input type="radio" name={group} value={value} checked={mode === value}
+              onChange={() => setMode(value)} className="sr-only" />
+            <Icon size={17} aria-hidden />
+            <strong>{label}</strong>
+            <span className="node-access-check" aria-hidden><Check size={12} strokeWidth={3} /></span>
+            <small>{detail}</small>
+          </label>
+        ))}
+      </div>
+      {mode === "full" && (
+        <div className="node-access-warning" role="alert">
+          <TriangleAlert size={16} aria-hidden />
+          {mac
+            ? t("所有用户都能以当前 Mac 账户执行命令，访问该账户可读取的文件、凭证和内网。仅在可信环境中启用。", "All users can run commands as your Mac account and access its files, credentials and network. Use only in trusted environments.")
+            : t("所有用户都能以服务账户执行命令，访问其凭证和内网。仅在可信环境中启用。", "All users can run commands as the service account and access its credentials and network. Use only in trusted environments.")}
+        </div>
+      )}
+    </fieldset>
     {command ? <>
       <p className="wizard-hint">{mac
         ? t("在目标 Mac 的终端运行一次，无需 sudo。命令含一次性配对码，请勿分享。", "Run once in Terminal on your Mac without sudo. Keep the one-time pairing command private.")
