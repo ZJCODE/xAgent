@@ -44,7 +44,7 @@ a user, room, subscription, or immediate chat reply.
 
 ## First connection: pair once
 
-For hardware implementation, open **Settings → Devices → Custom device**.
+For hardware implementation, open **Settings → Devices → Custom device → Pairing guide**.
 It uses the same dialog interaction as API Help and includes the selected
 Agent's device WebSocket address, pairing steps, registration/command/result
 examples, and the complete hardware voice contract (section 6). API Help also
@@ -53,7 +53,7 @@ write ESP32, Raspberry Pi, or other device code. Pairing codes and credentials
 remain placeholders; supply the real code directly on the device when pairing.
 
 1. Start the Agent Runtime and connect its API in **Channels**.
-2. Open **Settings → Devices → Custom device**, choose **Generate pairing code**, and copy the pairing code. Each code lasts five minutes,
+2. Open **Settings → Devices → Custom device** and copy the automatically generated pairing code. Each code lasts five minutes,
    authorizes one new device, and replaces any previous unused code.
 3. On the device, supply the Agent API address, a stable device ID of its own,
    and the code. Connect and send the normal `register` message.

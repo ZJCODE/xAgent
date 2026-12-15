@@ -2748,6 +2748,7 @@ input::placeholder {
   border-radius: 14px;
 }
 
+.device-add-row button[aria-pressed="true"],
 .device-add-row button:enabled:hover {
   border-color: var(--accent);
   background: var(--bg-surface-subtle);

@@ -19,6 +19,7 @@ export function componentHarness(path, exportName, dependencies) {
     createContext: () => ({ Provider: 'Provider' }),
     createElement: (type, props, ...children) => ({ type, props: { ...props, children } }),
     Fragment: 'Fragment',
+    useId() { return "test-id-" + cursor++; },
     useState(initial) {
       const i = cursor++;
       if (!(i in slots)) slots[i] = typeof initial === 'function' ? initial() : initial;

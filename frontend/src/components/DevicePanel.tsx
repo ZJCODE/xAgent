@@ -1,4 +1,4 @@
-import { BookOpen, Copy, Laptop, Mic, Play, Plus, Plug, Server, RefreshCw, Trash2 } from "lucide-react";
+import { BookOpen, Copy, Cpu, Laptop, Mic, Play, Plus, Plug, Server, RefreshCw, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useAgentRuntime } from "../context/AgentRuntimeContext";
 import { useAgentSession } from "../context/AgentSessionContext";
@@ -223,17 +223,18 @@ export function DevicePanel({
             ) : null}
 
             <div className="device-add-row">
-              <button type="button" disabled={busy || !status.api_available} onClick={() => startPairing("linux")}>
+              <button type="button" aria-pressed={Boolean(pairing && nodeId.startsWith("linux-"))} disabled={busy || !status.api_available} onClick={() => startPairing("linux")}>
                 <Server size={20} />
                 <span><strong>Linux</strong><small>{t("服务器 · systemd", "Server · systemd")}</small></span>
               </button>
-              <button type="button" disabled={busy || !status.api_available} onClick={() => startPairing("mac")}>
+              <button type="button" aria-pressed={Boolean(pairing && nodeId.startsWith("mac-"))} disabled={busy || !status.api_available} onClick={() => startPairing("mac")}>
                 <Laptop size={20} />
                 <span><strong>Mac</strong><small>Apple Silicon / Intel</small></span>
               </button>
-              <button type="button" onClick={openHelp}>
-                <BookOpen size={20} />
-                <span><strong>{t("自定义设备", "Custom device")}</strong><small>{t("阅读接入指南", "Read the connection guide")}</small></span>
+              <button type="button" aria-pressed={Boolean(pairing && !nodeId)} disabled={busy || !status.api_available}
+                onClick={() => { if (!pairing || nodeId) startPairing(); }}>
+                <Cpu size={20} />
+                <span><strong>{t("自定义设备", "Custom device")}</strong><small>{t("使用配对码连接", "Connect with a pairing code")}</small></span>
               </button>
             </div>
 
@@ -242,7 +243,7 @@ export function DevicePanel({
             ) : pairing ? (
               <div className="device-pairing">
                 <p className="m-0 font-medium">
-                  {t("请在硬件设备上填入以下连接地址与配对码：", "Enter this Agent address and pairing code on your device:")}
+                  {t("在设备上输入连接地址和配对码。配对码 5 分钟内有效，仅可使用一次。", "Enter the address and code on your device. The code expires in 5 minutes and works once.")}
                 </p>
                 <label className="wizard-field">
                   <span>{t("连接地址", "Agent address")}</span>
@@ -265,6 +266,9 @@ export function DevicePanel({
                     }
                   >
                     <Copy size={14} /> {t("复制配对码", "Copy code")}
+                  </Button>
+                  <Button type="button" variant="secondary" onClick={openHelp}>
+                    <BookOpen size={14} /> {t("配对指南", "Pairing guide")}
                   </Button>
                   <Button
                     variant="ghost"
@@ -443,11 +447,6 @@ export function DevicePanel({
         currentAgent={selectedAgent}
         apiUrl={status?.api_url || agents.find((agent) => agent.name === selectedAgent)?.api_url || ""}
         onClose={() => setHelpOpen(false)}
-        pairingEnabled={Boolean(status?.api_available && !busy)}
-        onPair={() => {
-          setHelpOpen(false);
-          startPairing();
-        }}
       />
     </Panel>
   );
