@@ -1844,6 +1844,45 @@ class AgentChatFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(replay["reply"], "我去查一下")
         self.assertEqual(len(model.calls), 1)
 
+    async def test_non_stream_finish_without_reply_never_emits_text_preamble(self):
+        finish = ModelStreamEvent(type="tool_calls", tool_calls=[ChatToolCall("end", "finish_without_reply", "{}")])
+        model = CapturingStreamingModelClient([[
+            ModelStreamEvent(type="delta", delta="查过了，不用多说。"), finish,
+        ]])
+        storage = InMemoryMessageStorage()
+        agent = self._build_agent(storage, model)
+        events = [e async for e in agent.chat_events(
+            user_message="Check", user_id="alice", channel="weixin", stream=False)]
+        self.assertEqual([e["type"] for e in events], ["accepted", "done"])
+        self.assertEqual(events[-1]["output"], "silent")
+        self.assertEqual([m.role for m in storage.messages], [RoleType.USER])
+
+    async def test_scheduled_turn_preface_then_finish_without_reply_is_silent(self):
+        from xagent.core.runtime.tasks import _scheduled_result
+        model = CapturingStreamingModelClient([
+            [
+                ModelStreamEvent(type="text", delta="I will check."),
+                ModelStreamEvent(type="tool_calls", tool_calls=[ChatToolCall("call-1", "lookup", "{}")]),
+            ],
+            [ModelStreamEvent(type="tool_calls", tool_calls=[ChatToolCall("end", "finish_without_reply", "{}")])],
+        ])
+        agent = self._build_agent(InMemoryMessageStorage(), model)
+        context = ScheduledDeliveryContext(
+            channel="weixin", user_id="alice", target={},
+            metadata={"source": "scheduled_task", "task_id": "task-1"},
+        )
+        with scheduled_delivery_context(context):
+            events = [e async for e in agent.chat_events(
+                user_message="Check", user_id="alice", channel="weixin", stream=False)]
+        self.assertEqual([e["phase"] for e in events if e["type"] == "message_done"], ["preface"])
+        self.assertEqual(events[-1]["output"], "silent")
+
+        async def replay():
+            for event in events:
+                yield event
+        self.assertEqual(await _scheduled_result(replay()),
+                         {"output": "silent", "content": "", "attachments": []})
+
     async def test_only_attachment_then_finish_without_reply(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             workspace = Path(tmpdir)

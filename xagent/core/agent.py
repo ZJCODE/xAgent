@@ -770,7 +770,15 @@ class Agent:
                     # The model loop rejects accidental empty responses. A successful
                     # turn with no committed message can only be an explicit finish.
                     if terminal == "completed":
-                        event["output"] = "reply" if any(e["type"] == "message_done" for e in final_events) else "silent"
+                        # Scheduled turns deliver only final replies; a preface alone
+                        # (for example before finish_without_reply) is not a reply.
+                        committed = (
+                            e["type"] == "message_done"
+                            and (item.kind is not InboxKind.SCHEDULED_TURN
+                                 or str(e.get("phase") or "final") == "final")
+                            for e in final_events
+                        )
+                        event["output"] = "reply" if any(committed) else "silent"
                     await self.turn_store.update(ticket.turn_id, state=terminal, events=final_events, output=event.get("output"),
                         input_cursor=(user_msg.metadata or {}).get("storage_cursor"),
                         needs_review=side_effect_started and terminal != "completed")
@@ -1029,9 +1037,12 @@ class Agent:
                     trace_metadata.get("turn_id"), iteration_index + 1,
                     len(visible_text), len(tool_calls),
                 )
-                if tool_calls and (message_started or visible_text.strip()):
+                finishing_without_reply = any(call.name == _FINISH_WITHOUT_REPLY for call in tool_calls)
+                if tool_calls and (message_started or (visible_text.strip() and not finishing_without_reply)):
                     # Already visible on the stream; non-streaming channels get the
                     # same text as a preface message at the end of this model reply.
+                    # Text paired with finish_without_reply is not a preface: a
+                    # non-streaming channel has shown nothing yet and must stay silent.
                     if not message_started:
                         timing.first_text()
                     yield self._message_done_event(
