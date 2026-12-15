@@ -250,7 +250,7 @@ export function DevicePanel({
                   <span>{t("连接地址", "Agent address")}</span>
                   <input readOnly value={status.api_url} />
                 </label>
-                <DeviceAddressHint apiUrl={status.api_url} custom />
+                <DeviceAddressHint custom />
                 <label className="wizard-field">
                   <span>{t("一次性配对码", "Pairing code")}</span>
                   <input readOnly value={pairing.pairing_code} />

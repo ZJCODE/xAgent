@@ -40,7 +40,7 @@ export function ComputerNodeSetup({ status, pairing, id, cancel }: {
       <span>{t("目标设备可访问的 Agent 地址", "Agent URL reachable from the device")}</span>
       <input value={address} onChange={e => setAddress(e.target.value)} placeholder="wss://agent.example.com" />
     </label>
-    <DeviceAddressHint apiUrl={status.api_url} />
+    <DeviceAddressHint />
     <fieldset className="node-access">
       <legend>
         {t("设备权限", "Device permissions")}

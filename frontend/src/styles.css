@@ -2785,15 +2785,7 @@ input::placeholder {
 }
 
 .device-address-hint {
-  display: grid;
-  gap: 4px;
   overflow-wrap: anywhere;
-}
-
-.device-address-hint strong {
-  margin-right: 8px;
-  color: var(--text);
-  font-weight: 600;
 }
 
 .device-address-hint code {

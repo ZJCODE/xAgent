@@ -85,7 +85,7 @@ test("shared permission cards keep the command and platform warning in sync", as
     const address = flatten(setup.tree).find(p => p.placeholder === "wss://agent.example.com");
     address.onChange({ target: { value: "wss://agent.example.com" } });
     const updated = flatten(setup.render());
-    assert.equal(updated.find(p => p.apiUrl).apiUrl, "ws://localhost:8010");
+    assert.equal(updated.find(p => p.placeholder === "wss://agent.example.com").value, "wss://agent.example.com");
     assert.ok(updated.find(p => p.className === "node-command").value.includes("https://agent.example.com/api/" + platform + "-node"));
     setup.dispose();
   }
