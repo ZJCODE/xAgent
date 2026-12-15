@@ -9,6 +9,10 @@ An Agent remains the same individual across conversations with one or many peopl
 
 Interact with your agents through the terminal, Web UI, voice, Weixin, or Feishu, and manage them from a unified interactive launcher.
 
+## What changed in 0.5.17
+
+Linux and Mac nodes can now pair again after removal without losing workspace files. Change permissions locally with `xagent-node mode`, or copy the uninstall command from Devices. The pairing page shows the three permission levels side by side and opens custom devices directly on the pairing code.
+
 ## What changed in 0.5.16
 
 **Settings → Devices** now offers Linux, Mac and Custom device. Copy one command to pair a server or Mac, see live resource usage and optionally enable workspace files or background shell jobs. All users of the Agent share the selected access. Nodes start in read-only mode unless you choose otherwise. Custom hardware has a guided pairing flow.
