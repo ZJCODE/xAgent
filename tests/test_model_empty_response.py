@@ -8,6 +8,7 @@ from unittest.mock import patch
 from tests import test_model_limits as fixtures
 from xagent.core.agent import Agent
 from xagent.core.config import AgentConfig, ReplyType
+from xagent.core.context.diagnostics import TurnTiming, measured
 from xagent.core.handlers.model import ModelClient
 from xagent.core.providers import MODEL_API_OPENAI_CHAT_COMPLETIONS, PROVIDER_DEEPSEEK
 
@@ -47,8 +48,12 @@ class EmptyModelResponseTests(unittest.IsolatedAsyncioTestCase):
                 if legacy:
                     result = await model.call([{'role': 'user', 'content': 'hello'}], None)
                 else:
-                    result = [event async for event in model.model_turn_events(
-                        [{'role': 'user', 'content': 'hello'}], None)]
+                    self.report = {}
+                    timing = TurnTiming(self.report)
+                    events = model.model_turn_events(
+                        [{'role': 'user', 'content': 'hello'}], None)
+                    result = [event async for event in measured(events, self.report, timing)]
+                    timing.add_usage(self.report)
             return result, requests, '\n'.join(logs.output)
 
     async def test_empty_stop_then_success_reuses_request(self):
@@ -57,6 +62,10 @@ class EmptyModelResponseTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(events[0].delta, 'answer')
         self.assertEqual(len(requests), 2)
         self.assertEqual(requests[0], requests[1])
+        self.assertEqual(self.report["provider_input"], 120)
+        self.assertEqual(self.report["tokens_in"], 240)
+        self.assertEqual(self.report["tokens_out"], 16384)
+        self.assertIsNone(self.report["tokens_cached"])
 
     async def test_repeated_empty_stops_after_one_extra_request_with_safe_diagnostics(self):
         events, requests, logs = await self.run_sequence([response(text='   ')])

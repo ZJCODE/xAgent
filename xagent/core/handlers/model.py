@@ -1,5 +1,5 @@
 import asyncio
-from ..context.diagnostics import provider_usage
+from ..context.diagnostics import provider_request, provider_usage
 import copy
 import inspect
 import json
@@ -398,6 +398,7 @@ class ModelClient:
             parameter = "response_format"
         params = build(messages, tool_specs, instructions, stream, response_format=response_format)
         try:
+            provider_request()
             return await create(**params)
         except Exception as exc:
             if not (allow_format_fallback and _requires_json(response_format)
@@ -407,6 +408,7 @@ class ModelClient:
             if params == fallback:
                 raise
             logger.info("Endpoint does not support %s; validating structured output locally", parameter)
+            provider_request()
             return await create(**fallback)
 
     async def _request_output(

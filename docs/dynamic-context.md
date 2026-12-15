@@ -66,6 +66,8 @@ The budget meter covers dynamic turn messages, while the provider input also inc
 
 The inspector and the `Turn timing` log entry track the same per-turn counters. First text starts at context preparation and ends when the Agent emits its first nonblank text, including a streamed preface. For non-streaming replies this includes waiting for the completed response. Queueing before the turn and delivery to the user are outside this measurement. A silent turn has no first-text value.
 
+The turn report and log sum provider-reported `tokens_in` and `tokens_out` across model rounds and retries. Streaming updates replace earlier values for the same request. `tokens_cached` is the cache-hit portion of input. Anthropic cache writes count only toward input. Missing counts remain null (`None` in logs), while an explicit zero stays zero. `tokens_partial` lists totals reported by only some attempts. These counters cannot capture usage hidden by the SDK. The inspector's provider counts describe the last attempt of the first model round.
+
 Each model duration sums time waiting for events in one model round. Tool calls count requests handed to the executor, including denied requests. A repeat uses the same tool and JSON arguments in one turn, ignoring object key order. Polling may intentionally repeat a request. A different page cursor is a distinct request. Tool characters count text returned to the model across all batches. The new metrics store no arguments or results.
 
 Use `python -m scripts.benchmark_live_chat --case diary --samples 1` for a synthetic day recap or `--case both` for a rewrite and a skill-assisted lookup. These use the configured model and may incur charges. Compare calls, time to first text and answer quality across several samples.

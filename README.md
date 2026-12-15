@@ -9,6 +9,10 @@ An Agent remains the same individual across conversations with one or many peopl
 
 Interact with your agents through the terminal, Web UI, voice, Weixin, or Feishu, and manage them from a unified interactive launcher.
 
+## What changed in 0.5.13
+
+Turn timing logs now total provider-reported input and output tokens across tool rounds and retries. Streaming updates count once per request. The log shows cache hits separately within input, preserves explicit zeros and flags incomplete totals when usage is missing.
+
 ## What changed in 0.5.12
 
 xAgent now requires Python 3.11 or later and Pillow 13 or later. The installation includes PySocks for Trafilatura. Model requests use the timeout type exported by each provider SDK.

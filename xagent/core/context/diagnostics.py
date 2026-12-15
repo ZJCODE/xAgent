@@ -3,6 +3,7 @@ import hashlib
 import json
 import logging
 from contextvars import ContextVar
+from dataclasses import dataclass, field
 from time import perf_counter, time
 
 logger = logging.getLogger(__name__)
@@ -16,12 +17,39 @@ def record(start, target=None, **counts):
     logger.debug("context metrics=%s", metrics)
 
 
+_TOTALS = {"provider_input": "tokens_in", "provider_output": "tokens_out",
+           "provider_cached": "tokens_cached"}
+
+
+@dataclass
+class _Usage:
+    target: dict
+    timing: "TurnTiming | None"
+    started: bool = False
+    counts: dict = field(default_factory=dict)
+
+
+def provider_request():
+    """Commit the previous attempt on retry. The Agent commits the final attempt."""
+    state = _active.get()
+    if state is None:
+        return
+    if state.started:
+        if state.timing is not None:
+            state.timing.add_usage(state.target)
+        for key in _TOTALS:
+            state.target.pop(key, None)
+        state.counts.clear()
+    state.started = True
+
+
 async def measured(events, target, timing=None):
     """Scope usage to one iterator step, even when the caller switches tasks."""
     iterator = aiter(events)
+    state = _Usage(target, timing)
     try:
         while True:
-            token = _active.set(target)
+            token = _active.set(state)
             start = perf_counter()
             try:
                 event = await anext(iterator)
@@ -38,22 +66,37 @@ async def measured(events, target, timing=None):
             await close()
 
 
+def _count(obj, name):
+    value = obj.get(name) if isinstance(obj, dict) else getattr(obj, name, None)
+    return value if type(value) is int and value >= 0 else None
+
+
 def provider_usage(usage):
-    target = _active.get()
-    if target is None or usage is None:
+    """Merge cumulative snapshots, retaining fields omitted by later stream events."""
+    state = _active.get()
+    if state is None or usage is None:
         return
-    def read(key):
-        value = usage.get(key) if isinstance(usage, dict) else getattr(usage, key, None)
-        return value if type(value) is int and value >= 0 else None
-    inputs = read("input_tokens")
-    if inputs is None:
-        inputs = read("prompt_tokens")
-    if inputs is not None:
-        target["provider_input"] = inputs + (read("cache_read_input_tokens") or 0) + (
-            read("cache_creation_input_tokens") or 0)
-    outputs = read("output_tokens")
-    if outputs is None:
-        outputs = read("completion_tokens")
+    counts, target = state.counts, state.target
+    for key in ("input_tokens", "prompt_tokens", "output_tokens", "completion_tokens",
+                "cache_read_input_tokens", "cache_creation_input_tokens", "prompt_cache_hit_tokens"):
+        if (value := _count(usage, key)) is not None:
+            counts[key] = value
+    for key in ("input_tokens_details", "prompt_tokens_details"):
+        details = usage.get(key) if isinstance(usage, dict) else getattr(usage, key, None)
+        if (value := _count(details, "cached_tokens")) is not None:
+            counts["cached_tokens"] = value
+
+    # Anthropic reports cache reads and writes separately from regular input.
+    if "input_tokens" in counts:
+        target["provider_input"] = (counts["input_tokens"] + counts.get("cache_read_input_tokens", 0)
+                                    + counts.get("cache_creation_input_tokens", 0))
+    elif "prompt_tokens" in counts:
+        target["provider_input"] = counts["prompt_tokens"]
+    for key in ("cache_read_input_tokens", "cached_tokens", "prompt_cache_hit_tokens"):
+        if key in counts:
+            target["provider_cached"] = counts[key]
+            break
+    outputs = counts.get("output_tokens", counts.get("completion_tokens"))
     if outputs is not None:
         target["provider_output"] = outputs
 
@@ -67,7 +110,8 @@ class TurnTiming:
         self.seen = set()
         self.model_seconds = 0
         report.update(model_ms=[], tool_calls=0, repeat_calls=0, tool_chars=0,
-                      tokens_in=0, tokens_out=0)
+                      tokens_in=None, tokens_out=None, tokens_cached=None, tokens_partial=[])
+        self.missing = set()
 
     def first_text(self):
         self.report.setdefault("first_text_ms", round((perf_counter() - self.start) * 1000))
@@ -77,11 +121,15 @@ class TurnTiming:
         self.model_seconds = 0
 
     def add_usage(self, usage):
-        """Accumulate one model iteration's provider token counts."""
-        if not usage:
-            return
-        self.report["tokens_in"] += usage.get("provider_input", 0)
-        self.report["tokens_out"] += usage.get("provider_output", 0)
+        """Sum reported counts and flag totals with gaps across attempts."""
+        for key, total in _TOTALS.items():
+            value = usage.get(key) if usage else None
+            if value is None:
+                self.missing.add(total)
+            else:
+                self.report[total] = (self.report[total] or 0) + value
+        self.report["tokens_partial"] = [k for k in _TOTALS.values()
+                                         if k in self.missing and self.report[k] is not None]
 
     def tools(self, calls, messages):
         for call in calls:
@@ -107,7 +155,8 @@ class TurnTiming:
     def log(self, turn_id):
         r = self.report
         logger.info("Turn timing turn_id=%s first_text_ms=%s rounds=%s model_ms=%s "
-                    "tokens_in=%s tokens_out=%s tool_calls=%s repeat_calls=%s tool_chars=%s",
+                    "tokens_in=%s tokens_out=%s tokens_cached=%s tokens_partial=%s "
+                    "tool_calls=%s repeat_calls=%s tool_chars=%s",
                     turn_id, r.get("first_text_ms"), len(r["model_ms"]), r["model_ms"],
-                    r["tokens_in"], r["tokens_out"],
+                    r["tokens_in"], r["tokens_out"], r["tokens_cached"], ",".join(r["tokens_partial"]) or "-",
                     r["tool_calls"], r["repeat_calls"], r["tool_chars"])
