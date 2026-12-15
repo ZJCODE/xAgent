@@ -4578,14 +4578,22 @@ input::placeholder {
 .context-layers .context-line { padding: 7px 0; border-bottom: 1px solid var(--border); }
 
 .node-uninstall {
-  margin-top: 12px;
-  padding-top: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 10px;
   border-top: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: 12px;
 }
 
-.node-uninstall .toolbar-actions {
-  margin-top: 6px;
-  flex-wrap: wrap;
+.node-uninstall span {
+  flex-shrink: 0;
+}
+
+.node-uninstall code {
+  overflow-wrap: anywhere;
+  user-select: all;
 }
 
 .node-command {

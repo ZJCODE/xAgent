@@ -68,7 +68,7 @@ test("shared permission cards keep the command and platform warning in sync", as
       "../context/LocaleContext": { useLocale: () => ({ t: zh => zh }) },
       "../context/ToastContext": { useToast: () => ({}) },
       "./DeviceAddressHint": { DeviceAddressHint: "addressHint" },
-      "../lib/clipboard": {}, "../lib/computerNode": { installCommand }, "./ui": { Button: "button" },
+      "../lib/clipboard": {}, "../lib/computerNode": { installCommand }, "./ui": { Button: "button", IconButton: "button" },
     });
     setup.render({
       id: platform + "-test", status: { api_url: "ws://localhost:8010" },
@@ -106,13 +106,15 @@ test("uninstall control copies only the matching local cleanup command", async (
     "../context/LocaleContext": { useLocale: () => ({ t: zh => zh }) },
     "../context/ToastContext": { useToast: () => ({ success() {} }) },
     "../lib/clipboard": { copyText: async cmd => { copied = cmd; return true; } },
-    "../lib/computerNode": { installCommand }, "./ui": { Button: "button" },
+    "../lib/computerNode": { installCommand }, "./ui": { Button: "button", IconButton: "button" },
     "./DeviceAddressHint": { DeviceAddressHint: "addressHint" },
   });
   for (const mac of [true, false]) {
     const tree = setup.render({ mac });
-    const actions = tree.props.children.find(item => item.props.className === "toolbar-actions");
-    await actions.props.children.find(item => item.type === "button").props.onClick();
+    const controls = tree.props.children;
+    assert.deepEqual(controls.map(item => item.type), ["span", "code", "button"]);
+    await controls.find(item => item.type === "button").props.onClick();
+    assert.equal(controls.find(item => item.type === "code").props.children[0], copied);
     assert.equal(copied, mac ? "~/.local/bin/xagent-node uninstall" : "sudo xagent-node uninstall");
   }
   setup.dispose();
