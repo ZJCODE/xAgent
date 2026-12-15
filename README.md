@@ -9,6 +9,10 @@ An Agent remains the same individual across conversations with one or many peopl
 
 Interact with your agents through the terminal, Web UI, voice, Weixin, or Feishu, and manage them from a unified interactive launcher.
 
+## What changed in 0.5.15
+
+`see_image` now keeps its images in a three-slot sliding window instead of counting against a fixed per-turn budget. Looking at a fourth image opens it and closes the oldest `see_image` image, replacing it with a one-line note carrying the path so it can be re-opened later; at most three new paths open per tool step, and user-sent images take priority over the agent's own. The five-image limit per message is unchanged.
+
 ## What changed in 0.5.14
 
 Non-streaming channels such as Weixin and Feishu now send the text an agent writes alongside a tool call before the tool runs, so a short note like “checking now” reaches the chat instead of waiting until the turn is over. A turn that ends with `finish_without_reply` stays silent, and scheduled tasks no longer mistake that preface text for their final result.
