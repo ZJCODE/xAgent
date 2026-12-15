@@ -60,7 +60,7 @@ remain placeholders; supply the real code directly on the device when pairing.
 4. Save the `paired` response's credential on the device. Future connections use
    that credential; they require no further pairing or configuration edits.
 
-For repeated or bulk enrollment, use **Devices → Reusable pairing code**
+For repeated or bulk enrollment, use **Devices → Custom device → Reusable pairing code**
 and enable it. This optional mode is disabled by default. A reusable code can
 pair multiple new device IDs and remains valid across Runtime restarts until
 reset or disabled. It uses the same device control and voice handshakes. Every

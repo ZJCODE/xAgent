@@ -278,6 +278,81 @@ export function DevicePanel({
                     {t("取消配对", "Cancel")}
                   </Button>
                 </div>
+                <details className="task-advanced-details mt-2">
+                  <summary id={reusableTitleId}>
+                    {t("高级：多设备长期通用配对码", "Advanced: Reusable multi-device pairing code")} (
+                    {status.reusable_pairing_enabled ? t("已开启", "Enabled") : t("未开启", "Disabled")})
+                  </summary>
+                  <div className="device-reusable-header mt-2">
+                    <div className="device-reusable-copy">
+                      <p>
+                        {typeof status.reusable_pairing_enabled === "boolean"
+                          ? t("持有此配对码的设备均可自动接入，直到你重置或关闭。", "Anyone with the code can add devices until reset or disabled.")
+                          : t("重启智能体后可启用长期配对码。", "Restart the Agent to use reusable pairing.")}
+                      </p>
+                    </div>
+                    <div className="toolbar-actions">
+                      <Button
+                        disabled={busy || !status.api_available || typeof status.reusable_pairing_enabled !== "boolean"}
+                        onClick={() =>
+                          void act(async () => {
+                            const result = await createReusableDevicePairing();
+                            setReusableCode(result.pairing_code);
+                            setStatus((current) => (current ? { ...current, reusable_pairing_enabled: true } : current));
+                          })
+                        }
+                      >
+                        {status.reusable_pairing_enabled ? <RefreshCw size={14} /> : <Plus size={14} />}
+                        {status.reusable_pairing_enabled ? t("重置配对码", "Reset code") : t("启用长期配对码", "Enable")}
+                      </Button>
+                      {status.reusable_pairing_enabled ? (
+                        <Button
+                          variant="ghost"
+                          disabled={busy || !status.runtime_available}
+                          onClick={() =>
+                            void act(async () => {
+                              await disableReusableDevicePairing();
+                              setReusableCode(null);
+                              setStatus((current) => (current ? { ...current, reusable_pairing_enabled: false } : current));
+                              toast.info(t("已关闭长期配对码", "Reusable pairing disabled"));
+                            })
+                          }
+                        >
+                          {t("关闭", "Disable")}
+                        </Button>
+                      ) : null}
+                    </div>
+                  </div>
+                  {reusableCode ? (
+                    <div className="device-reusable-credentials">
+                      <label className="wizard-field">
+                        <span>{t("连接地址", "Agent address")}</span>
+                        <input readOnly value={status.api_url} />
+                      </label>
+                      <div className="wizard-field">
+                        <label htmlFor={reusableCodeId}>{t("长期配对码", "Reusable code")}</label>
+                        <div className="device-code-input">
+                          <input id={reusableCodeId} readOnly value={reusableCode} spellCheck={false} />
+                          <IconButton
+                            title={t("复制配对码", "Copy")}
+                            disabled={busy}
+                            onClick={() =>
+                              void act(async () => {
+                                if (!(await copyText(reusableCode))) {
+                                  throw new Error(t("复制失败，请手动复制。", "Copy failed."));
+                                }
+                                toast.success(t("长期配对码已复制", "Copied"));
+                              })
+                            }
+                          >
+                            <Copy size={15} />
+                          </IconButton>
+                        </div>
+                      </div>
+                      <p>{t("请妥善保存此配对码，仅在生成时展示一次。", "Save this code now. It is only shown when generated.")}</p>
+                    </div>
+                  ) : null}
+                </details>
               </div>
             ) : null}
 
@@ -343,82 +418,6 @@ export function DevicePanel({
                 </div>
               ))}
             </div>
-
-            <details className="task-advanced-details mt-2">
-              <summary id={reusableTitleId}>
-                {t("高级：多设备长期通用配对码", "Advanced: Reusable multi-device pairing code")} (
-                {status.reusable_pairing_enabled ? t("已开启", "Enabled") : t("未开启", "Disabled")})
-              </summary>
-              <div className="device-reusable-header mt-2">
-                <div className="device-reusable-copy">
-                  <p>
-                    {typeof status.reusable_pairing_enabled === "boolean"
-                      ? t("持有此配对码的设备均可自动接入，直到你重置或关闭。", "Anyone with the code can add devices until reset or disabled.")
-                      : t("重启智能体后可启用长期配对码。", "Restart the Agent to use reusable pairing.")}
-                  </p>
-                </div>
-                <div className="toolbar-actions">
-                  <Button
-                    disabled={busy || !status.api_available || typeof status.reusable_pairing_enabled !== "boolean"}
-                    onClick={() =>
-                      void act(async () => {
-                        const result = await createReusableDevicePairing();
-                        setReusableCode(result.pairing_code);
-                        setStatus((current) => (current ? { ...current, reusable_pairing_enabled: true } : current));
-                      })
-                    }
-                  >
-                    {status.reusable_pairing_enabled ? <RefreshCw size={14} /> : <Plus size={14} />}
-                    {status.reusable_pairing_enabled ? t("重置配对码", "Reset code") : t("启用长期配对码", "Enable")}
-                  </Button>
-                  {status.reusable_pairing_enabled ? (
-                    <Button
-                      variant="ghost"
-                      disabled={busy || !status.runtime_available}
-                      onClick={() =>
-                        void act(async () => {
-                          await disableReusableDevicePairing();
-                          setReusableCode(null);
-                          setStatus((current) => (current ? { ...current, reusable_pairing_enabled: false } : current));
-                          toast.info(t("已关闭长期配对码", "Reusable pairing disabled"));
-                        })
-                      }
-                    >
-                      {t("关闭", "Disable")}
-                    </Button>
-                  ) : null}
-                </div>
-              </div>
-              {reusableCode ? (
-                <div className="device-reusable-credentials">
-                  <label className="wizard-field">
-                    <span>{t("连接地址", "Agent address")}</span>
-                    <input readOnly value={status.api_url} />
-                  </label>
-                  <div className="wizard-field">
-                    <label htmlFor={reusableCodeId}>{t("长期配对码", "Reusable code")}</label>
-                    <div className="device-code-input">
-                      <input id={reusableCodeId} readOnly value={reusableCode} spellCheck={false} />
-                      <IconButton
-                        title={t("复制配对码", "Copy")}
-                        disabled={busy}
-                        onClick={() =>
-                          void act(async () => {
-                            if (!(await copyText(reusableCode))) {
-                              throw new Error(t("复制失败，请手动复制。", "Copy failed."));
-                            }
-                            toast.success(t("长期配对码已复制", "Copied"));
-                          })
-                        }
-                      >
-                        <Copy size={15} />
-                      </IconButton>
-                    </div>
-                  </div>
-                  <p>{t("请妥善保存此配对码，仅在生成时展示一次。", "Save this code now. It is only shown when generated.")}</p>
-                </div>
-              ) : null}
-            </details>
           </>
         )}
       </div>

@@ -52,7 +52,7 @@ Write runnable device-side code for my hardware (ESP32, Raspberry Pi, or any Web
 
 Choose a stable unique \`device_id\` (1–128 ASCII letters/digits or \`_ . : -\`, starting with a letter/digit). Start the Agent and connect its API, then open **Devices → Custom device** for a pairing code (valid for 5 minutes, one use).
 
-For multiple devices, optionally enable **Devices → Reusable pairing code**. Save the code when generated. It can pair new device IDs until reset or disabled, including after Agent restarts. Anyone holding it can add devices. Each device still saves its own issued credential for reconnects. Resetting or disabling the reusable code preserves existing device credentials. If a removed device retains the reusable code, reset or disable that code to prevent it from pairing again.
+For multiple devices, optionally enable **Devices → Custom device → Reusable pairing code**. Save the code when generated. It can pair new device IDs until reset or disabled, including after Agent restarts. Anyone holding it can add devices. Each device still saves its own issued credential for reconnects. Resetting or disabling the reusable code preserves existing device credentials. If a removed device retains the reusable code, reset or disable that code to prevent it from pairing again.
 
 Set the WebSocket request header to \`Authorization: Bearer <PAIRING_CODE>\` on the first connection. Within 5 seconds of connecting, send this JSON registration, using the same ID as the URL:
 
