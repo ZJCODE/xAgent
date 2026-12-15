@@ -12,6 +12,7 @@ import (
 )
 
 const platform = "mac"
+const localCommand = "~/.local/bin/xagent-node"
 const label = "com.xagent.node"
 const launchctl = "/bin/launchctl"
 
@@ -61,6 +62,22 @@ func plist(p macPaths) []byte {
 `, label, escape(p.binary), escape(p.workspace), escape(p.log)))
 }
 
+func (p macPaths) startOrRestart() error {
+	target := p.domain + "/" + label
+	if exec.Command(launchctl, "print", target).Run() == nil {
+		return system(launchctl, "kickstart", "-k", target)
+	}
+	return system(launchctl, "bootstrap", p.domain, p.unit)
+}
+
+func changeMode(mode string) error {
+	p, err := paths()
+	if err != nil {
+		return err
+	}
+	return updateMode(p.settings, mode, p.startOrRestart)
+}
+
 func install() error {
 	p, err := paths()
 	if err != nil {
@@ -78,7 +95,7 @@ func install() error {
 	if err != nil {
 		return err
 	}
-	if err = system(launchctl, "bootstrap", p.domain, p.unit); err != nil {
+	if err = p.startOrRestart(); err != nil {
 		return fmt.Errorf("paired but LaunchAgent failed to start; check %s and sign out and back in: %w", p.log, err)
 	}
 	fmt.Println("Installed", c.ID, "mode", c.Mode, "— check ~/.local/bin/xagent-node status")

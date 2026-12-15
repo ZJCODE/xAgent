@@ -48,7 +48,9 @@ service credential, readable host files, shared jobs and network. Use it only
 on a trusted host with trusted users. The unit protects home directories,
 makes the system filesystem read-only and limits the service to 512 MiB and
 128 tasks. Shell commands are not confined to the file API's workspace.
-To change modes locally, edit only the `mode` field with
+To switch permissions without removing the device, run
+`sudo xagent-node mode observer` (or `operator` / `full`). The service restarts.
+On older clients, edit only the `mode` field with
 `sudoedit /etc/xagent-node/node.json`, then restart. Never paste this file into chat.
 
 Try asking the Agent to check the node's load, or in full mode to run
@@ -75,7 +77,9 @@ does not log arguments or output. Uninstall removes the unit, binary and
 credential, retaining workspace files in `/var/lib/private/xagent-node`.
 Remove the device in the Agent UI as well to revoke its credential. If
 installation fails after pairing, inspect the unit and remove the stale
-pairing before reinstalling. Existing installations are never overwritten.
+pairing before reinstalling. After removal, a fresh installation command
+for the same Agent URL replaces the revoked credentials and restarts the service.
+For a different Agent URL, uninstall locally first.
 
 ## Building from source
 

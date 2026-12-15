@@ -4577,6 +4577,17 @@ input::placeholder {
 }
 .context-layers .context-line { padding: 7px 0; border-bottom: 1px solid var(--border); }
 
+.node-uninstall {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.node-uninstall .toolbar-actions {
+  margin-top: 6px;
+  flex-wrap: wrap;
+}
+
 .node-command {
   width: 100%;
   min-width: 0;

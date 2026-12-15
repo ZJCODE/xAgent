@@ -8,6 +8,22 @@ import type { DevicePairing, DeviceStatus } from "../types";
 import { Button } from "./ui";
 import { DeviceAddressHint } from "./DeviceAddressHint";
 
+export function NodeUninstall({ mac }: { mac: boolean }) {
+  const { t } = useLocale();
+  const toast = useToast();
+  const command = mac ? "~/.local/bin/xagent-node uninstall" : "sudo xagent-node uninstall";
+  return <div className="node-uninstall">
+    <p className="wizard-hint">{t("在设备上运行可停止服务、卸载程序并清除配对配置，保留工作目录。", "Run on the device to stop and uninstall the service and clear pairing settings. Workspace files are kept.")}</p>
+    <div className="toolbar-actions">
+      <code>{command}</code>
+      <Button type="button" variant="ghost" onClick={async () => {
+        if (await copyText(command)) toast.success(t("卸载命令已复制", "Uninstall command copied"));
+        else toast.info(t("请手动复制命令", "Copy the command manually"));
+      }}><Copy size={14} />{t("复制卸载命令", "Copy uninstall command")}</Button>
+    </div>
+  </div>;
+}
+
 export function ComputerNodeSetup({ status, pairing, id, cancel }: {
   status: DeviceStatus; pairing: DevicePairing; id: string; cancel: () => void;
 }) {
@@ -81,6 +97,12 @@ export function ComputerNodeSetup({ status, pairing, id, cancel }: {
       <Button variant="ghost" onClick={cancel}>{t("取消配对", "Cancel")}</Button>
       <span className="wizard-hint">{t("等待上线", "Waiting for node")} · {Math.floor(remaining / 60)}:{String(remaining % 60).padStart(2, "0")}</span>
     </div>
+    <details className="task-advanced-details">
+      <summary>{t("已安装？更改权限或卸载", "Already installed? Change permissions or uninstall")}</summary>
+      <p className="wizard-hint">{t("已移除的设备可直接用上方命令重新配对。如已配对，在设备上运行以下命令即可切换到所选权限并重启服务。", "After removal, pair again using the command above. If still paired, run this locally to apply the selected permissions and restart the service.")}</p>
+      <code>{mac ? "~/.local/bin/xagent-node" : "sudo xagent-node"} mode {mode}</code>
+      <NodeUninstall mac={mac} />
+    </details>
   </div>;
 }
 

@@ -90,3 +90,22 @@ test("shared permission cards keep the command and platform warning in sync", as
     setup.dispose();
   }
 });
+
+test("uninstall control copies only the matching local cleanup command", async () => {
+  const { componentHarness } = await import("./componentHarness.mjs");
+  let copied = "";
+  const setup = componentHarness("components/ComputerNode.tsx", "NodeUninstall", {
+    "../context/LocaleContext": { useLocale: () => ({ t: zh => zh }) },
+    "../context/ToastContext": { useToast: () => ({ success() {} }) },
+    "../lib/clipboard": { copyText: async cmd => { copied = cmd; return true; } },
+    "../lib/computerNode": { installCommand }, "./ui": { Button: "button" },
+    "./DeviceAddressHint": { DeviceAddressHint: "addressHint" },
+  });
+  for (const mac of [true, false]) {
+    const tree = setup.render({ mac });
+    const actions = tree.props.children.find(item => item.props.className === "toolbar-actions");
+    await actions.props.children.find(item => item.type === "button").props.onClick();
+    assert.equal(copied, mac ? "~/.local/bin/xagent-node uninstall" : "sudo xagent-node uninstall");
+  }
+  setup.dispose();
+});

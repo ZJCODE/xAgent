@@ -40,7 +40,15 @@ the [Linux Node protocol](linux-node.md#shared-access), without Linux systemd is
 
 The LaunchAgent is `~/Library/LaunchAgents/com.xagent.node.plist`. The private
 credential and settings are in `~/Library/Application Support/xAgentNode/node.json`.
-To change the access level edit only the `mode` field (observer, operator or
-full), then restart. Keep this file private. Uninstall removes the LaunchAgent,
+Keep this file private. To change permissions without removing the device, use
+`~/.local/bin/xagent-node mode observer` (or `operator` / `full`). This restarts
+the service and ends running jobs. Older clients can edit the `mode` field
+locally and restart.
+
+Removing a device revokes pairing but leaves the LaunchAgent installed.
+Run a new installation command for the same Agent URL to pair again.
+For a different Agent URL, uninstall locally first.
+
+Uninstall removes the LaunchAgent,
 binary and credential while preserving the workspace and log. Remove the
 paired entry in Devices to revoke its credential as well.

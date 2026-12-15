@@ -9,6 +9,7 @@ import (
 )
 
 const platform = "linux"
+const localCommand = "sudo xagent-node"
 const (
 	binary    = "/usr/local/bin/xagent-node"
 	unit      = "/etc/systemd/system/xagent-node.service"
@@ -54,6 +55,14 @@ func credentialPath() (string, error) {
 	}
 	return filepath.Join(dir, "node.json"), nil
 }
+
+func changeMode(mode string) error {
+	if os.Geteuid() != 0 {
+		return errors.New("sudo required")
+	}
+	return updateMode(settings, mode, func() error { return manage("restart") })
+}
+
 func install() error {
 	if os.Geteuid() != 0 {
 		return errors.New("install requires Linux and sudo")
@@ -77,7 +86,10 @@ func install() error {
 	if err = system("systemctl", "daemon-reload"); err != nil {
 		return err
 	}
-	if err = system("systemctl", "enable", "--now", "xagent-node.service"); err != nil {
+	if err = system("systemctl", "enable", "xagent-node.service"); err != nil {
+		return err
+	}
+	if err = manage("restart"); err != nil {
 		return err
 	}
 	fmt.Println("Installed", c.ID, "mode", c.Mode, "— check xagent-node status")

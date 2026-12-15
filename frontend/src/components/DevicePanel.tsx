@@ -20,7 +20,7 @@ import { DeviceAddressHint } from "./DeviceAddressHint";
 import { DeviceConnectionHelp } from "./DeviceConnectionHelp";
 import { copyText } from "../lib/clipboard";
 import { buildsFor, type NodePlatform } from "../lib/computerNode";
-import { ComputerNodeInfo, ComputerNodeSetup } from "./ComputerNode";
+import { ComputerNodeInfo, ComputerNodeSetup, NodeUninstall } from "./ComputerNode";
 import { DeviceDetailsForm } from "./DeviceDetailsForm";
 
 export interface DevicePanelProps {
@@ -138,6 +138,7 @@ export function DevicePanel({
     setPairing(null);
   });
 
+  const removingNode = removingDevice?.metadata?.kind ?? removingDevice?.device_id.match(/^(mac|linux)-[a-f0-9]{32}$/)?.[1]?.concat("-node");
   const openHelp = () => setHelpOpen(true);
 
   return (
@@ -427,7 +428,10 @@ export function DevicePanel({
       <ConfirmDialog
         open={Boolean(removingDevice)}
         title={t(`移除设备「${removingDevice?.name || removingDevice?.device_id || ""}」？`, `Remove "${removingDevice?.name || removingDevice?.device_id || ""}"?`)}
-        description={t("移除后该设备将立即断开连接，需重新生成配对码才能再次接入。", "The device will disconnect immediately and will need a new pairing code to reconnect.")}
+        description={removingNode === "mac-node" || removingNode === "linux-node" ? <>
+          <p>{t("移除只会撤销配对，本地服务仍会运行。重新接入时，直接运行新的安装命令即可。", "Removal revokes pairing but leaves the local service running. To reconnect, run a new install command.")}</p>
+          <NodeUninstall mac={removingNode === "mac-node"} />
+        </> : t("移除后该设备将立即断开连接，需重新生成配对码才能再次接入。", "The device will disconnect immediately and will need a new pairing code to reconnect.")}
         confirmLabel={t("确认移除", "Remove device")}
         cancelLabel={t("取消", "Cancel")}
         onCancel={() => setRemovingDevice(null)}

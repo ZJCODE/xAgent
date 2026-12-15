@@ -44,9 +44,13 @@ func randomID() string {
 	return hex.EncodeToString(b[:])
 }
 
-func (c config) connect() (*websocket.Conn, error) {
+func (c config) dial() (*websocket.Conn, *http.Response, error) {
 	dialer := websocket.Dialer{HandshakeTimeout: 10 * time.Second}
-	ws, _, err := dialer.Dial(strings.TrimRight(c.URL, "/")+"/ws/devices/"+c.ID, http.Header{"Authorization": {"Bearer " + c.Token}})
+	return dialer.Dial(strings.TrimRight(c.URL, "/")+"/ws/devices/"+c.ID, http.Header{"Authorization": {"Bearer " + c.Token}})
+}
+
+func (c config) connect() (*websocket.Conn, error) {
+	ws, _, err := c.dial()
 	if err != nil {
 		return nil, err
 	}
@@ -193,8 +197,14 @@ func run() error {
 }
 
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == "mode" {
+		if err := changeMode(os.Args[2]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if len(os.Args) != 2 {
-		fmt.Fprintln(os.Stderr, "usage: xagent-node install|run|status|logs|restart|uninstall")
+		fmt.Fprintln(os.Stderr, "usage: xagent-node install|run|status|logs|restart|uninstall|mode <observer|operator|full>")
 		os.Exit(2)
 	}
 	var err error
