@@ -2731,10 +2731,47 @@ input::placeholder {
 }
 
 .device-add-row {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
+}
+
+.device-add-row button {
+  display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  gap: 12px;
+  padding: 16px;
+  text-align: left;
+  color: var(--text);
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+}
+
+.device-add-row button:enabled:hover {
+  border-color: var(--accent);
+  background: var(--bg-surface-subtle);
+}
+
+.device-add-row button:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.device-add-row svg {
+  flex-shrink: 0;
+  color: var(--accent);
+}
+
+.device-add-row small {
+  display: block;
+  margin-top: 4px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+@media (max-width: 720px) {
+  .device-add-row { grid-template-columns: 1fr; }
 }
 
 .device-pairing {
@@ -4396,3 +4433,10 @@ input::placeholder {
   column-gap: 28px;
 }
 .context-layers .context-line { padding: 7px 0; border-bottom: 1px solid var(--border); }
+
+.node-command {
+  width: 100%;
+  min-width: 0;
+  padding: 10px;
+  font: 12px/1.5 monospace;
+}

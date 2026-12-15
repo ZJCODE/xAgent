@@ -1,5 +1,6 @@
 import { Check, Copy, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { useLocale } from "../context/LocaleContext";
 import { copyText } from "../lib/clipboard";
 import { Markdown } from "./Markdown";
 import { Button, IconButton } from "./ui";
@@ -9,6 +10,8 @@ interface DeviceConnectionHelpProps {
   currentAgent: string;
   apiUrl: string;
   onClose: () => void;
+  onPair?: () => void;
+  pairingEnabled?: boolean;
 }
 
 function websocketBase(value: string): string {
@@ -49,7 +52,7 @@ Write runnable device-side code for my hardware (ESP32, Raspberry Pi, or any Web
 
 ### 2. Device control: pair once, register on every connection
 
-Choose a stable unique \`device_id\` (1–128 ASCII letters/digits or \`_ . : -\`, starting with a letter/digit). Start the Agent and connect its API, then open **Devices → Add device** for a pairing code (valid for 5 minutes, one use).
+Choose a stable unique \`device_id\` (1–128 ASCII letters/digits or \`_ . : -\`, starting with a letter/digit). Start the Agent and connect its API, then open **Devices → Custom device → Generate pairing code** for a pairing code (valid for 5 minutes, one use).
 
 For multiple devices, optionally enable **Devices → Reusable pairing code**. Save the code when generated. It can pair new device IDs until reset or disabled, including after Agent restarts. Anyone holding it can add devices. Each device still saves its own issued credential for reconnects. Resetting or disabling the reusable code preserves existing device credentials. If a removed device retains the reusable code, reset or disable that code to prevent it from pairing again.
 
@@ -207,7 +210,8 @@ Never replay or automatically retry actions or old results after reconnecting. T
 All users talking to this Agent can discover and call its online paired devices through the generic \`device\` tool. Implement only the device endpoint; pairing and routing are already provided by xAgent.`;
 }
 
-export function DeviceConnectionHelp({ open, currentAgent, apiUrl, onClose }: DeviceConnectionHelpProps) {
+export function DeviceConnectionHelp({ open, currentAgent, apiUrl, onClose, onPair, pairingEnabled }: DeviceConnectionHelpProps) {
+  const { t } = useLocale();
   const guide = useMemo(() => connectionGuide(currentAgent, websocketBase(apiUrl)), [currentAgent, apiUrl]);
   const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
   useEffect(() => {
@@ -229,8 +233,8 @@ export function DeviceConnectionHelp({ open, currentAgent, apiUrl, onClose }: De
       aria-labelledby="device-help-title" aria-describedby="device-help-description" onClick={(event) => event.stopPropagation()}>
       <div className="modal-header help-dialog-header">
         <div>
-          <h3 id="device-help-title">Device Connection Help</h3>
-          <p id="device-help-description">Connect ESP32, Raspberry Pi, and other hardware for commands, sensors, and voice. Copy the guide to ask another Agent for device code.</p>
+          <h3 id="device-help-title">{t("自定义设备接入指南", "Device Connection Help")}</h3>
+          <p id="device-help-description">{t("适用于 ESP32、树莓派等设备。可将下方协议复制给智能体生成接入代码，设备准备好后再生成配对码。", "Copy the guide to generate code for ESP32, Raspberry Pi or other hardware. Generate a code when ready to pair.")}</p>
         </div>
         <IconButton type="button" onClick={onClose} title="Close Device Connection Help" aria-label="Close Device Connection Help" autoFocus><X size={16} /></IconButton>
       </div>
@@ -238,11 +242,16 @@ export function DeviceConnectionHelp({ open, currentAgent, apiUrl, onClose }: De
         <Markdown content={guide} renderImages={false} />
       </div>
       <div className="modal-footer">
-        <span className="wizard-hint" role="status">{copyState === "failed" ? "Copy failed. Select the guide and copy it manually." : "Paste the full guide into another Agent."}</span>
-        <Button type="button" variant="primary" aria-live="polite" onClick={() => void copyText(guide).then((copied) => setCopyState(copied ? "copied" : "failed"))}>
+        <span className="wizard-hint" role="status">{copyState === "failed" ? t("请手动复制指南。", "Copy the guide manually.") : onPair && !pairingEnabled
+          ? t("请先唤醒智能体并开启本地连接。", "Wake the Agent and connect the API first.")
+          : t("配对码单次有效，5 分钟后过期。", "Single use, expires in 5 minutes.")}</span>
+        <Button type="button" variant="secondary" aria-live="polite" onClick={() => void copyText(guide).then((copied) => setCopyState(copied ? "copied" : "failed"))}>
           {copyState === "copied" ? <Check size={14} /> : <Copy size={14} />}
-          {copyState === "copied" ? "Copied" : "Copy for Agent"}
+          {copyState === "copied" ? t("已复制", "Copied") : t("复制指南给智能体", "Copy for Agent")}
         </Button>
+        {onPair && <Button type="button" variant="primary" disabled={!pairingEnabled} onClick={onPair}>
+          {t("生成配对码", "Generate pairing code")}
+        </Button>}
       </div>
     </div>
   </div>;

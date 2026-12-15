@@ -4,10 +4,10 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "myxagent"
-version = "0.5.15"
+version = "0.5.16"
 description = "Independent AI Agent with Persistent First-Person Memory and Multi-User Interaction"
 readme = { file = "README.md", content-type = "text/markdown" }
-license-files = ["LICENSE*"]
+license-files = ["LICENSE*", "node/LICENSE.*"]
 authors = [{ name = "ZJun", email = "zhangjun310@live.com" }]
 keywords = ["ai", "agent", "openai", "chatbot", "async"]
 classifiers = [
@@ -66,4 +66,4 @@ Homepage = "https://github.com/ZJCODE/xagent#readme"
 packages = {find = {include = ["xagent*"], exclude = ["examples*", "tests*", "docs*"]}}
 
 [tool.setuptools.package-data]
-xagent = ["interfaces/static/**", "components/skills/builtin/**"]
+xagent = ["node.sh", "integrations/devices/bin/xagent-node-*", "interfaces/static/**", "components/skills/builtin/**"]

@@ -9,6 +9,10 @@ An Agent remains the same individual across conversations with one or many peopl
 
 Interact with your agents through the terminal, Web UI, voice, Weixin, or Feishu, and manage them from a unified interactive launcher.
 
+## What changed in 0.5.16
+
+**Settings → Devices** now offers Linux, Mac and Custom device. Copy one command to pair a server or Mac, see live resource usage and optionally enable workspace files or background shell jobs. All users of the Agent share the selected access. Nodes start in read-only mode unless you choose otherwise. Custom hardware has a guided pairing flow.
+
 ## What changed in 0.5.15
 
 `see_image` now keeps its images in a three-slot sliding window instead of counting against a fixed per-turn budget. Looking at a fourth image opens it and closes the oldest `see_image` image, replacing it with a one-line note carrying the path so it can be re-opened later; at most three new paths open per tool step, and user-sent images take priority over the agent's own. The five-image limit per message is unchanged.
@@ -97,7 +101,7 @@ Every conversation now uses [dynamic context](docs/dynamic-context.md). The Agen
 - **Independent agents** — Each agent has its own identity, memory, diary, workspace, skills, tasks, logs, and channel state.
 - **Multiple interfaces** — Use xAgent from the terminal, Web UI, voice, Weixin, or Feishu.
 - **Unified management** — Create, configure, and manage agents from one interactive launcher.
-- **External execution** — Connect hardware or software devices to the Agent API and call their declared capabilities through one generic tool.
+- **External execution** — Connect a [Linux server](docs/linux-node.md) or [Mac](docs/mac-node.md) from the Devices panel with one command, or register custom hardware and software through the [Device API](docs/device-execution.md).
 
 ## Requirements
 

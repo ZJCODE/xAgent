@@ -1,0 +1,115 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestLocalPolicy(t *testing.T) {
+	t.Chdir(t.TempDir())
+	n := newNode(config{Mode: "observer"})
+	call := func(name, params string) (object, error) {
+		return n.execute(command{Capability: name, Params: json.RawMessage(params)})
+	}
+	if _, err := call("system.info", "{}"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := call("fs.list", `{"path":"."}`); err == nil {
+		t.Fatal("observer listed files")
+	}
+	n.config.Mode = "operator"
+	if _, err := call("shell.exec", `{"command":"true"}`); err == nil {
+		t.Fatal("operator started shell")
+	}
+	if _, err := call("fs.write", `{"path":"note","content":"hello"}`); err != nil {
+		t.Fatal(err)
+	}
+	data, err := call("fs.read", `{"path":"note"}`)
+	if err != nil || data["content"] != "hello" {
+		t.Fatal(data, err)
+	}
+	if _, err := call("fs.write", `{"path":"note","content":"overwritten"}`); err == nil {
+		t.Fatal("overwritten")
+	}
+	if err := os.Symlink("/etc", "outside"); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{`{"path":"../note"}`, `{"path":"outside/passwd"}`, `{"path":null}`, `{"path":"/etc/passwd"}`, `{"path":"note","extra":true}`} {
+		if _, err := call("fs.read", p); err == nil {
+			t.Fatal("accepted", p)
+		}
+	}
+}
+
+func TestJobs(t *testing.T) {
+	t.Chdir(t.TempDir())
+	n := newNode(config{Mode: "full"})
+	result, err := n.start("printf hello; exit 7", false, "sync")
+	if err != nil || result["output"] != "hello" || result["exit_code"] != 7 || result["state"] != "failed" {
+		t.Fatal(result, err)
+	}
+	result, err = n.start("sleep 30", true, "async")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := result["job_id"].(string)
+	if _, err = n.lookup(id, true); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-n.events:
+		result, err = n.lookup(id, false)
+		if err != nil || result["state"] != "cancelled" {
+			t.Fatal(result, err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("job did not stop")
+	}
+	j := &job{}
+	j.Write([]byte(strings.Repeat("\x00", 100000)))
+	data, err := json.Marshal(j.snapshot())
+	if err != nil || len(data) > 64000 || !j.truncated {
+		t.Fatal("output not bounded")
+	}
+}
+
+func TestConfig(t *testing.T) {
+	for _, u := range []string{"ws://example.com", "wss://user@example.com", "file:///tmp", "ws://localhost.evil.org", "wss://agent/?secret"} {
+		if (config{URL: u, Mode: "observer"}).validate() == nil {
+			t.Fatal(u)
+		}
+	}
+	for _, u := range []string{"ws://127.0.0.1:8010", "wss://agent.example.org/path"} {
+		if err := (config{URL: u, Mode: "full"}).validate(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// The integration harness supplies a temporary Agent and starts the client
+// without requiring root or installing a systemd unit on the test host.
+func TestAgentSession(t *testing.T) {
+	endpoint := os.Getenv("XAGENT_TEST_NODE_URL")
+	if endpoint == "" {
+		t.Skip("run via tests.test_linux_node")
+	}
+	if !strings.HasPrefix(endpoint, "ws://127.0.0.1:") {
+		t.Fatal("expected loopback test server")
+	}
+	c := config{URL: endpoint, ID: "linux-test", Mode: "full", Token: os.Getenv("XAGENT_TEST_NODE_CODE")}
+	c, err := c.pair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := newNode(c)
+	for range 2 {
+		ws, err := c.connect()
+		if err != nil {
+			t.Fatal(err)
+		}
+		n.session(ws)
+	}
+}

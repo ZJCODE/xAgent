@@ -1,0 +1,214 @@
+// xagent-node is an outbound-only Linux and macOS Device client.
+package main
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"net/url"
+	"os"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+type object = map[string]any
+type config struct {
+	URL   string `json:"url"`
+	ID    string `json:"id"`
+	Token string `json:"token"`
+	Mode  string `json:"mode"`
+}
+
+func (c config) validate() error {
+	u, err := url.Parse(c.URL)
+	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" ||
+		(u.Scheme != "wss" && !(u.Scheme == "ws" && (u.Hostname() == "127.0.0.1" || u.Hostname() == "::1" || u.Hostname() == "localhost"))) {
+		return errors.New("use wss:// or a loopback WebSocket through an SSH tunnel")
+	}
+	if c.Mode != "observer" && c.Mode != "operator" && c.Mode != "full" {
+		return errors.New("invalid mode")
+	}
+	return nil
+}
+
+func randomID() string {
+	var b [16]byte
+	rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+func (c config) connect() (*websocket.Conn, error) {
+	dialer := websocket.Dialer{HandshakeTimeout: 10 * time.Second}
+	ws, _, err := dialer.Dial(strings.TrimRight(c.URL, "/")+"/ws/devices/"+c.ID, http.Header{"Authorization": {"Bearer " + c.Token}})
+	if err != nil {
+		return nil, err
+	}
+	ws.SetReadLimit(65536)
+	name, _ := os.Hostname()
+	if len(name) > 240 {
+		name = name[:240]
+	}
+	err = send(ws, object{"type": "register", "device_id": c.ID, "name": name, "capabilities": capabilities(c.Mode),
+		"metadata": object{"kind": platform + "-node", "mode": c.Mode, "arch": runtime.GOARCH, "metrics": metrics()}})
+	if err != nil {
+		ws.Close()
+		return nil, err
+	}
+	return ws, nil
+}
+
+func send(ws *websocket.Conn, v object) error {
+	data, err := json.Marshal(v)
+	if err != nil || len(data) > 65536 {
+		return errors.New("invalid or oversized frame")
+	}
+	ws.SetWriteDeadline(time.Now().Add(8 * time.Second))
+	return ws.WriteMessage(websocket.TextMessage, data)
+}
+
+func (c config) pair() (config, error) {
+	ws, err := c.connect()
+	if err != nil {
+		return c, err
+	}
+	defer ws.Close()
+	ws.SetReadDeadline(time.Now().Add(10 * time.Second))
+	var reply struct {
+		Type, Credential string
+		ID               string `json:"device_id"`
+	}
+	if err = ws.ReadJSON(&reply); err != nil {
+		return c, err
+	}
+	if reply.Type != "paired" || reply.ID != c.ID || !strings.HasPrefix(reply.Credential, "dvc_") {
+		return c, errors.New("invalid pairing response")
+	}
+	c.Token = reply.Credential
+	return c, nil
+}
+
+type command struct {
+	Type       string
+	ID         string `json:"command_id"`
+	Capability string
+	Params     json.RawMessage
+}
+
+func (n *node) session(ws *websocket.Conn) error {
+	defer ws.Close()
+	done := make(chan struct{})
+	defer close(done)
+	input := make(chan command)
+	go func() {
+		defer close(input)
+		refresh := func(string) error { return ws.SetReadDeadline(time.Now().Add(75 * time.Second)) }
+		ws.SetPongHandler(refresh)
+		refresh("")
+		for {
+			var cmd command
+			if ws.ReadJSON(&cmd) != nil || cmd.Type != "command" || cmd.ID == "" || len(cmd.ID) > 128 {
+				return
+			}
+			select {
+			case input <- cmd:
+			case <-done:
+				return
+			}
+		}
+	}()
+	tick := time.NewTicker(20 * time.Second)
+	defer tick.Stop()
+	for {
+		var msg object
+		select {
+		case cmd, ok := <-input:
+			if !ok {
+				return errors.New("connection closed")
+			}
+			log.Printf("request id=%q capability=%q", cmd.ID, cmd.Capability)
+			data, err := n.execute(cmd)
+			msg = object{"type": "result", "command_id": cmd.ID, "ok": err == nil, "data": data}
+			if err != nil {
+				msg["error"] = err.Error()
+			}
+			log.Printf("result id=%q ok=%t", cmd.ID, err == nil)
+		case <-tick.C:
+			if err := ws.WriteControl(websocket.PingMessage, nil, time.Now().Add(time.Second*5)); err != nil {
+				return err
+			}
+			msg = object{"type": "node_metrics", "metrics": metrics()}
+		case msg = <-n.events:
+		}
+		if err := send(ws, msg); err != nil {
+			return err
+		}
+	}
+}
+
+func run() error {
+	if os.Geteuid() == 0 {
+		return errors.New("refusing to serve commands as root")
+	}
+	path, err := credentialPath()
+	if err != nil {
+		return err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var c config
+	if err = json.Unmarshal(data, &c); err != nil {
+		return err
+	}
+	if err = c.validate(); err != nil {
+		return err
+	}
+	if !strings.HasPrefix(c.Token, "dvc_") || !strings.HasPrefix(c.ID, platform+"-") {
+		return errors.New("missing paired identity")
+	}
+	n := newNode(c)
+	delay := time.Second
+	for {
+		ws, err := c.connect()
+		if err == nil {
+			log.Printf("connected id=%s mode=%s", c.ID, c.Mode)
+			start := time.Now()
+			err = n.session(ws)
+			if time.Since(start) > time.Minute {
+				delay = time.Second
+			}
+		}
+		log.Printf("disconnected: %v, retry in %s", err, delay)
+		time.Sleep(delay)
+		delay = min(delay*2, time.Minute)
+	}
+}
+
+func main() {
+	if len(os.Args) != 2 {
+		fmt.Fprintln(os.Stderr, "usage: xagent-node install|run|status|logs|restart|uninstall")
+		os.Exit(2)
+	}
+	var err error
+	switch os.Args[1] {
+	case "run":
+		err = run()
+	case "install":
+		err = install()
+	case "status", "restart", "logs", "uninstall":
+		err = manage(os.Args[1])
+	default:
+		err = errors.New("unknown command")
+	}
+	if err != nil {
+		log.Fatal(err)
+	}
+}

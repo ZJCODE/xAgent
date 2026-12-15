@@ -8,10 +8,11 @@ import sqlite3
 import threading
 from typing import Any, Awaitable, Callable
 
-from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import JSONResponse
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from starlette.requests import ClientDisconnect
 
+from ...integrations.devices.nodes import BINARIES, INSTALLER, NodeHeartbeat, node_checksums
 from ...integrations.devices.config import DeviceId
 from ...integrations.devices.media import MediaError
 from ...integrations.devices.service import (
@@ -78,6 +79,30 @@ def register_device_routes(
     tasks_dir: Any = None,
     voice_config_provider: Callable[[], dict[str, Any]] | None = None,
 ) -> None:
+    @app.get("/api/mac-node", tags=["Devices"])
+    @app.get("/api/linux-node", tags=["Devices"])
+    async def node_installer():
+        return FileResponse(INSTALLER, media_type="text/plain",
+                            headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+
+    @app.get("/api/mac-node/{arch}", tags=["Devices"])
+    async def download_mac_node(arch: str):
+        return node_download("mac-", arch)
+
+    @app.get("/api/linux-node/{arch}", tags=["Devices"])
+    async def download_linux_node(arch: str):
+        return node_download("", arch)
+
+    def node_download(prefix: str, arch: str):
+        name = arch.removesuffix(".sha256")
+        binary = BINARIES.get(prefix + name) if name in ("amd64", "arm64") else None
+        if binary is None or not binary.is_file():
+            raise HTTPException(404, "Node build unavailable")
+        if arch != name:
+            return PlainTextResponse(node_checksums()[prefix + name], headers={"Cache-Control": "no-store"})
+        return FileResponse(binary, media_type="application/octet-stream", filename=binary.name,
+                            headers={"Cache-Control": "no-cache"})
+
     @app.put("/api/device-media/{device_id}/{attachment_id}", tags=["Devices"])
     async def upload_device_media(request: Request, device_id: DeviceId, attachment_id: str,
                                   filename: str = "attachment.bin"):
@@ -131,12 +156,23 @@ def register_device_routes(
                 await asyncio.wait_for(websocket.send_json({
                     "type": "paired", "device_id": device_id, "credential": issued,
                 }), timeout=5)
+            # The privileged installer only exchanges credentials. The unprivileged
+            # systemd service reconnects to actually accept commands.
+            if issued and registration.metadata.get("kind") in ("linux-node", "mac-node"):
+                await websocket.close()
+                return
             connection = await service.register(websocket, registration)
             while service.devices.get(device_id) is connection:
                 message = load_message(await websocket.receive_text())
                 # A replacement can register while this socket waits for input.
                 if service.devices.get(device_id) is not connection:
                     break
+                if isinstance(message, dict) and message.get("type") == "node_metrics":
+                    if registration.metadata.get("kind") not in ("linux-node", "mac-node"):
+                        raise ValueError("Unexpected metrics")
+                    heartbeat = NodeHeartbeat.model_validate(message)
+                    registration.metadata["metrics"] = heartbeat.metrics.model_dump(exclude_none=True)
+                    continue
                 if isinstance(message, dict) and message.get("type") == "event":
                     event = DeviceEvent.model_validate(message)
                     if service.accepting:

@@ -2,6 +2,7 @@ export type RoutePath = "/" | "/memory" | "/message" | "/workspace" | "/skills" 
 
 export interface DeviceProfileInput { name: string; location: string; description?: string }
 export interface DeviceInfo {
+  metadata?: Record<string, unknown>;
   device_id: string;
   online: boolean;
   voice_online?: boolean;
@@ -13,13 +14,14 @@ export interface DeviceInfo {
   capabilities?: { name: string; description?: string }[];
 }
 export interface DeviceStatus {
+  node_checksums?: Record<string, string>;
   runtime_available: boolean;
   api_available: boolean;
   api_url: string;
   reusable_pairing_enabled: boolean;
   devices: DeviceInfo[];
 }
-export interface DevicePairing { pairing_code: string; expires_in: number; expires_at: string }
+export interface DevicePairing { node_suffix?: string; pairing_code: string; expires_in: number; expires_at: string }
 
 export type ChatRole = "user" | "assistant" | "observation";
 

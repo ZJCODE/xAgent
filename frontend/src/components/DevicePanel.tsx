@@ -1,4 +1,4 @@
-import { BookOpen, Copy, Mic, Play, Plus, Plug, RefreshCw, Trash2 } from "lucide-react";
+import { BookOpen, Copy, Laptop, Mic, Play, Plus, Plug, Server, RefreshCw, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useAgentRuntime } from "../context/AgentRuntimeContext";
 import { useAgentSession } from "../context/AgentSessionContext";
@@ -18,19 +18,17 @@ import { Button, IconButton, Panel, PanelHeader, StatusBadge } from "./ui";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { DeviceConnectionHelp } from "./DeviceConnectionHelp";
 import { copyText } from "../lib/clipboard";
+import { buildsFor, type NodePlatform } from "../lib/computerNode";
+import { ComputerNodeInfo, ComputerNodeSetup } from "./ComputerNode";
 import { DeviceDetailsForm } from "./DeviceDetailsForm";
 
 export interface DevicePanelProps {
   standalone?: boolean;
-  onOpenHelp?: () => void;
-  onApiUrlChange?: (apiUrl: string) => void;
   registerRefresh?: (fn: () => Promise<void>) => void;
 }
 
 export function DevicePanel({
   standalone = false,
-  onOpenHelp,
-  onApiUrlChange,
   registerRefresh,
 }: DevicePanelProps = {}) {
   const { agents, selectedAgent } = useAgentSession();
@@ -39,6 +37,8 @@ export function DevicePanel({
   const { runAction, refresh: refreshRuntime } = useAgentRuntime();
   const [helpOpen, setHelpOpen] = useState(false);
   const [status, setStatus] = useState<DeviceStatus | null>(null);
+  const [missingBuild, setMissingBuild] = useState<NodePlatform | null>(null);
+  const [nodeId, setNodeId] = useState("");
   const [pairing, setPairing] = useState<DevicePairing | null>(null);
   const [reusableCode, setReusableCode] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -52,12 +52,10 @@ export function DevicePanel({
   const load = useCallback(async () => {
     const data = await getDevices();
     setStatus(data);
+    setMissingBuild(platform => platform && buildsFor(platform, data.node_checksums) ? null : platform);
     if (!data.reusable_pairing_enabled) setReusableCode(null);
-    if (data.api_url && onApiUrlChange) {
-      onApiUrlChange(data.api_url);
-    }
     return data;
-  }, [onApiUrlChange]);
+  }, []);
 
   const act = useCallback(async (operation: () => Promise<void>) => {
     setBusy(true);
@@ -82,6 +80,7 @@ export function DevicePanel({
 
   useEffect(() => {
     setStatus(null);
+    setMissingBuild(null);
     setPairing(null);
     setReusableCode(null);
     setError("");
@@ -100,12 +99,12 @@ export function DevicePanel({
     const interval = window.setInterval(() => {
       if (Date.now() >= Date.parse(pairing.expires_at)) {
         setPairing(null);
-        toast.info(t("配对码已过期，点击「添加设备」可重新生成。", "Pairing code expired."));
+        toast.info(t("配对码已过期，请重新选择接入方式。", "Pairing code expired."));
         return;
       }
       void load()
         .then((data) => {
-          if (data.devices.some((device) => !previousIds.current.includes(device.device_id))) {
+          if (data.devices.some((device) => nodeId ? device.device_id === nodeId && device.online : !previousIds.current.includes(device.device_id))) {
             setPairing(null);
             toast.success(t("设备配对成功！后续将自动重连。", "Device paired successfully."));
           } else if (!data.api_available) {
@@ -115,12 +114,30 @@ export function DevicePanel({
         .catch((err) => setError(String(err.message || err)));
     }, 2000);
     return () => window.clearInterval(interval);
-  }, [load, pairing, t, toast]);
+  }, [load, nodeId, pairing, t, toast]);
 
-  const openHelp = () => {
-    if (onOpenHelp) onOpenHelp();
-    else setHelpOpen(true);
-  };
+  const startPairing = (platform?: NodePlatform) => void act(async () => {
+    setMissingBuild(null);
+    const current = platform && !buildsFor(platform, status?.node_checksums) ? await load() : status;
+    if (platform && !buildsFor(platform, current?.node_checksums)) {
+      setMissingBuild(platform);
+      return;
+    }
+    previousIds.current = current?.devices.map(device => device.device_id) ?? [];
+    const code = await createDevicePairing();
+    if (platform && !code.node_suffix) {
+      throw new Error(t("请重启智能体以启用短安装命令。", "Restart the Agent to enable short install commands."));
+    }
+    setNodeId(platform ? platform + "-" + code.node_suffix : "");
+    setPairing(code);
+  });
+
+  const cancel = () => void act(async () => {
+    await cancelDevicePairing();
+    setPairing(null);
+  });
+
+  const openHelp = () => setHelpOpen(true);
 
   return (
     <Panel className="device-panel">
@@ -147,6 +164,14 @@ export function DevicePanel({
 
       <div className="device-panel-body">
         {error ? <div className="error-strip">{error}</div> : null}
+        {missingBuild && !error && (
+          <div className="error-strip">
+            {t(
+              `当前智能体未提供 ${missingBuild === "mac" ? "Mac" : "Linux"} 安装包。若刚更新过 xAgent，请重启智能体后重试。源码部署还需确认已运行 scripts/build-nodes.sh。`,
+              `This Agent isn't serving ${missingBuild === "mac" ? "Mac" : "Linux"} builds. Restart the Agent after upgrading. For source installations, also check that scripts/build-nodes.sh has run.`,
+            )}
+          </div>
+        )}
 
         {!status ? (
           <p className="wizard-hint">{t("正在读取设备列表…", "Loading devices…")}</p>
@@ -198,24 +223,23 @@ export function DevicePanel({
             ) : null}
 
             <div className="device-add-row">
-              <Button
-                variant="primary"
-                disabled={busy || !status.api_available}
-                onClick={() =>
-                  void act(async () => {
-                    previousIds.current = status.devices.map((device) => device.device_id);
-                    setPairing(await createDevicePairing());
-                  })
-                }
-              >
-                <Plus size={15} /> {t("添加新设备", "Add device")}
-              </Button>
-              <span className="wizard-hint">
-                {t("每次生成的单次配对码有效期 5 分钟，可用于音箱、传感器或执行设备。", "Generates a 5-minute one-time pairing code.")}
-              </span>
+              <button type="button" disabled={busy || !status.api_available} onClick={() => startPairing("linux")}>
+                <Server size={20} />
+                <span><strong>Linux</strong><small>{t("服务器 · systemd", "Server · systemd")}</small></span>
+              </button>
+              <button type="button" disabled={busy || !status.api_available} onClick={() => startPairing("mac")}>
+                <Laptop size={20} />
+                <span><strong>Mac</strong><small>Apple Silicon / Intel</small></span>
+              </button>
+              <button type="button" onClick={openHelp}>
+                <BookOpen size={20} />
+                <span><strong>{t("自定义设备", "Custom device")}</strong><small>{t("阅读接入指南", "Read the connection guide")}</small></span>
+              </button>
             </div>
 
-            {pairing ? (
+            {pairing && nodeId ? (
+              <ComputerNodeSetup key={nodeId} id={nodeId} status={status} pairing={pairing} cancel={cancel} />
+            ) : pairing ? (
               <div className="device-pairing">
                 <p className="m-0 font-medium">
                   {t("请在硬件设备上填入以下连接地址与配对码：", "Enter this Agent address and pairing code on your device:")}
@@ -245,12 +269,7 @@ export function DevicePanel({
                   <Button
                     variant="ghost"
                     disabled={busy}
-                    onClick={() =>
-                      void act(async () => {
-                        await cancelDevicePairing();
-                        setPairing(null);
-                      })
-                    }
+                    onClick={cancel}
                   >
                     {t("取消配对", "Cancel")}
                   </Button>
@@ -271,6 +290,7 @@ export function DevicePanel({
                         {device.device_id}
                         {device.location ? ` · ${device.location}` : ""}
                       </p>
+                      <ComputerNodeInfo metadata={device.metadata} />
                       {device.description ? <p className="device-description">{device.description}</p> : null}
                       {device.capabilities?.length ? (
                         <p>{device.capabilities.map((cap) => cap.name).join(", ")}</p>
@@ -418,14 +438,17 @@ export function DevicePanel({
         }}
       />
 
-      {!onOpenHelp ? (
-        <DeviceConnectionHelp
-          open={helpOpen}
-          currentAgent={selectedAgent}
-          apiUrl={status?.api_url || agents.find((agent) => agent.name === selectedAgent)?.api_url || ""}
-          onClose={() => setHelpOpen(false)}
-        />
-      ) : null}
+      <DeviceConnectionHelp
+        open={helpOpen}
+        currentAgent={selectedAgent}
+        apiUrl={status?.api_url || agents.find((agent) => agent.name === selectedAgent)?.api_url || ""}
+        onClose={() => setHelpOpen(false)}
+        pairingEnabled={Boolean(status?.api_available && !busy)}
+        onPair={() => {
+          setHelpOpen(false);
+          startPairing();
+        }}
+      />
     </Panel>
   );
 }

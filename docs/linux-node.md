@@ -1,0 +1,94 @@
+# Connect a Linux server
+
+In **Agent → Devices → Linux**, enter the address reachable
+from the server, choose the access level, copy the command and run it in a
+POSIX shell on the server. The server needs Linux x86_64 or ARM64, systemd
+247 or later, curl, sha256sum, an executable temporary directory and root or
+sudo. No Python, Go or inbound port is needed on the server.
+
+The command tries GitHub for the installer first. If the download fails or
+takes over five seconds, it uses the copy bundled with the Agent. Neither
+download URL includes the pairing code. Use a trusted WSS endpoint. Forward
+`GET /api/linux-node`, `GET /api/linux-node/{arch}.sha256`,
+`GET /api/linux-node/{arch}` and WebSocket upgrades for `/ws/devices/{device_id}`
+to the Agent API. Only expose the routes you need. The command obtains the
+binary from that same origin over HTTPS and checks its SHA-256 against the
+digest supplied by that Agent. Use a trusted UI connection.
+The command includes a single-use code valid for five minutes. It may appear
+in your terminal history. Generating another code invalidates the first.
+
+Plain WS is limited to loopback. For example, if xAgent is on your laptop
+listening on 127.0.0.1:8010, open a reverse tunnel from the laptop and use
+`ws://127.0.0.1:18010` in the form. Keep the tunnel up while using the node.
+
+```sh
+ssh -NT -o ExitOnForwardFailure=yes -R 127.0.0.1:18010:127.0.0.1:8010 user@server
+```
+
+The installer pairs once and saves a random stable ID and device credential
+in `/etc/xagent-node/node.json` (root only). The online indicator waits for
+the actual service to connect. The service uses a non-root systemd dynamic
+user and starts on boot. It reconnects with backoff up to one minute.
+One installation per server is supported.
+
+## Shared access
+
+**Every user of this Agent can invoke every enabled capability.** The same
+applies to Agent actions triggered by other context, including device events.
+Choose the lowest level that supports your use case.
+
+| Local mode | Available operations |
+| --- | --- |
+| observer (default) | `system.info`, CPU count, 1-minute load, RAM and root disk usage. The panel refreshes from 20-second samples. |
+| operator | Also `fs.list`, `fs.read` and create-only `fs.write` under `/var/lib/xagent-node`. UTF-8 text up to 8 KiB per file. |
+| full | Also `shell.exec` (5 seconds) and `job.start`, `job.status`, `job.cancel`. Runs /bin/sh as the service user. |
+
+Full mode gives all Agent users arbitrary command execution with access to the
+service credential, readable host files, shared jobs and network. Use it only
+on a trusted host with trusted users. The unit protects home directories,
+makes the system filesystem read-only and limits the service to 512 MiB and
+128 tasks. Shell commands are not confined to the file API's workspace.
+To change modes locally, edit only the `mode` field with
+`sudoedit /etc/xagent-node/node.json`, then restart. Never paste this file into chat.
+
+Try asking the Agent to check the node's load, or in full mode to run
+`uname -a` there. Each job returns a job_id. Query it to inspect state,
+exit code and up to 8 KiB of combined output. A nonzero exit is recorded in
+the result. Up to four concurrent jobs may run for an hour each. The 32 most
+recent records (retaining running jobs) survive reconnects in memory. A service
+restart ends jobs and clears records. Completion events are best effort and
+omit output. An Agent timeout or device removal does not cancel work.
+Cancellation targets the original process group. Stop the service to end
+all remaining work, including detached children.
+
+## Local administration
+
+```sh
+xagent-node status
+sudo xagent-node logs
+sudo xagent-node restart
+sudo xagent-node uninstall
+```
+
+The journal records command IDs, capabilities and outcomes. The service
+does not log arguments or output. Uninstall removes the unit, binary and
+credential, retaining workspace files in `/var/lib/private/xagent-node`.
+Remove the device in the Agent UI as well to revoke its credential. If
+installation fails after pairing, inspect the unit and remove the stale
+pairing before reinstalling. Existing installations are never overwritten.
+
+## Building from source
+
+From the repository root use Go 1.26+ and run `scripts/build-nodes.sh`
+before packaging xAgent. All four Linux and Mac binaries are generated under
+`xagent/integrations/devices/bin/`. CI builds them before the Python
+distribution. For local integration testing on Linux or macOS:
+
+```sh
+work=$(mktemp -d)
+(cd node && go test -race ./... && go test -c -o "$work/node.test")
+XAGENT_NODE_TEST_BINARY="$work/node.test" uv run python -m unittest tests.test_linux_node
+```
+
+The integration test pairs a temporary client and executes fixed test commands
+in a temporary directory. It requires no systemd installation.

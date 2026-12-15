@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from hashlib import sha256
 from urllib.parse import urlsplit
 import httpx
 from fastapi import FastAPI, HTTPException, Response, Request
@@ -9,6 +10,7 @@ from starlette.responses import JSONResponse
 
 from ...core.runtime.client import RuntimeClient, RuntimeUnavailable
 from ...core.runtime.ownership import runtime_is_active
+from ...integrations.devices.nodes import node_checksums
 from ...integrations.devices.credentials import DeviceCredentials
 from ...integrations.devices.config import DeviceId
 from ...integrations.devices.profiles import DeviceProfiles, ProfilePatch
@@ -47,6 +49,7 @@ def register_device_admin_routes(app: FastAPI, resolve_admin) -> None:
         return {
             "runtime_available": service is not None,
             "api_available": service is not None and service.accepting,
+            "node_checksums": node_checksums(),
             "api_url": f"ws://{host}:{api.get('port', 8010)}",
             "reusable_pairing_enabled": paired.reusable_pairing_digest is not None,
             "devices": [{
@@ -102,7 +105,9 @@ def register_device_admin_routes(app: FastAPI, resolve_admin) -> None:
         response.headers["Cache-Control"] = "no-store"
         service = live_service(resolve_admin())
         try:
-            return service.create_pairing()
+            pairing = service.create_pairing()
+            pairing["node_suffix"] = sha256(pairing["pairing_code"].encode()).hexdigest()[:32]
+            return pairing
         except RuntimeError as exc:
             raise HTTPException(409, str(exc)) from exc
 

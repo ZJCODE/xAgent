@@ -1,0 +1,50 @@
+#!/bin/sh
+# Public bootstrap for Linux and macOS. Only the Agent supplies binaries.
+install_node() {
+    set -eu
+    code=${CODE:?Missing pairing code}
+    unset CODE
+    endpoint=${1:?Missing Agent endpoint}
+    mode=${2:-observer}
+    case "$mode" in observer|operator|full) ;; *) exit 1 ;; esac
+    case "$code" in *[!A-Za-z0-9_-]*) exit 1 ;; pair_*) ;; *) exit 1 ;; esac
+    case "$endpoint" in *[!a-zA-Z0-9:/._%\[\]~-]*) exit 1 ;; esac
+    case "$endpoint" in
+        https://*) ;;
+        http://*)
+            authority=${endpoint#http://}
+            authority=${authority%%/*}
+            case "$authority" in
+                127.0.0.1|localhost|\[::1\]) ;;
+                127.0.0.1:*|localhost:*|\[::1\]:*)
+                    case "${authority##*:}" in ''|*[!0-9]*) exit 1 ;; esac ;;
+                *) echo "Plain HTTP requires loopback" >&2; exit 1 ;;
+            esac ;;
+        *) echo "Use HTTPS or a loopback address" >&2; exit 1 ;;
+    esac
+    case "$(uname -s):$endpoint" in
+        Darwin:*/api/mac-node) platform=mac; digest() { shasum -a 256 "$@"; } ;;
+        Linux:*/api/linux-node) platform=linux; digest() { sha256sum "$@"; } ;;
+        *) echo "Select the matching operating system in Devices" >&2; exit 1 ;;
+    esac
+    case "$(uname -m)" in
+        x86_64) arch=amd64 ;;
+        aarch64|arm64) arch=arm64 ;;
+        *) echo "Unsupported CPU" >&2; exit 1 ;;
+    esac
+    d=$(mktemp -d)
+    trap 'rm -f "$d/node"; rmdir "$d"' EXIT
+    sum=$(curl -fsS --max-time 15 "$endpoint/$arch.sha256")
+    case "$sum" in *[!0-9a-f]*) exit 1 ;; esac
+    [ "${#sum}" = 64 ] || exit 1
+    curl -fsS --max-time 120 -o "$d/node" "$endpoint/$arch"
+    printf '%s  %s\n' "$sum" "$d/node" | digest -c -
+    chmod 700 "$d/node"
+    id=$(printf %s "$code" | digest | cut -c1-32)
+    base=${endpoint%/api/"$platform"-node}
+    set -- "$d/node" install
+    if [ "$platform" = linux ] && [ "$(id -u)" != 0 ]; then set -- sudo "$@"; fi
+    printf '{"url":"ws%s","token":"%s","id":"%s-%s","mode":"%s"}\n' \
+        "${base#http}" "$code" "$platform" "$id" "$mode" | "$@"
+}
+install_node "$@"

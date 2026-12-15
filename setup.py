@@ -14,6 +14,11 @@ def check_web_assets():
     if "index.html" not in files or any(not (root / name).is_file() for name in files):
         raise RuntimeError("Web UI incomplete. Run npm ci and npm run build in frontend/.")
 
+    binaries = Path(__file__).parent / "xagent/integrations/devices/bin"
+    for arch in ("amd64", "arm64", "mac-amd64", "mac-arm64"):
+        if not (binaries / f"xagent-node-{arch}").is_file():
+            raise RuntimeError("Node binaries incomplete. Run scripts/build-nodes.sh before packaging.")
+
 
 class BuildPy(build_py):
     def run(self):
