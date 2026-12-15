@@ -1029,9 +1029,15 @@ class Agent:
                     trace_metadata.get("turn_id"), iteration_index + 1,
                     len(visible_text), len(tool_calls),
                 )
-                if tool_calls and message_started:
-                    # Already visible on the stream, even if the next action ends the turn.
-                    yield self._message_done_event(message_id, "preface", visible_text)
+                if tool_calls and (message_started or visible_text.strip()):
+                    # Already visible on the stream; non-streaming channels get the
+                    # same text as a preface message at the end of this model reply.
+                    if not message_started:
+                        timing.first_text()
+                    yield self._message_done_event(
+                        message_id, "preface",
+                        visible_text if message_started else visible_text.strip(),
+                    )
                     preface = await store_reply(visible_text, "preface")
                     if preface is not None:
                         delivered_messages.append(preface)

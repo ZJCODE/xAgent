@@ -1655,6 +1655,50 @@ class AgentChatFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(memory_handler.experience_messages, storage.messages)
         self.assertEqual(model_client.stream_calls, [True, True])
 
+    async def test_chat_events_non_stream_delivers_preface_before_tools(self):
+        storage = InMemoryMessageStorage()
+        memory_handler = FakeMemoryHandler()
+        model_client = CapturingStreamingModelClient([
+            [
+                ModelStreamEvent(type="delta", delta="I will check."),
+                ModelStreamEvent(type="tool_calls", tool_calls=[
+                    ChatToolCall(
+                        call_id="call-1",
+                        name="lookup",
+                        arguments="{}",
+                        assistant_content="I will check.",
+                    )
+                ]),
+            ],
+            [
+                ModelStreamEvent(type="delta", delta="We are in /tmp."),
+            ],
+        ])
+        agent = self._build_agent(
+            storage=storage,
+            model_client=model_client,
+            tool_executor=FakeToolExecutor(),
+            memory_handler=memory_handler,
+        )
+        agent.recent_messages = 10
+        agent.max_agent_loops = 3
+
+        events = [
+            event async for event in Agent.chat_events(
+                agent,
+                user_message="Where are we?",
+                user_id="bob",
+                stream=False,
+            )
+        ]
+
+        self.assertEqual([e.get("phase") for e in events if e["type"] == "message_done"],
+                         ["preface", "final"])
+        preface = next(e for e in events if e["type"] == "message_done" and e["phase"] == "preface")
+        self.assertEqual(preface["content"], "I will check.")
+        self.assertEqual(events[-2]["content"], "We are in /tmp.")
+        self.assertEqual(model_client.stream_calls, [False, False])
+
     async def test_first_delta_arrives_while_model_is_waiting(self):
         storage = InMemoryMessageStorage()
         release_event = asyncio.Event()
@@ -1755,6 +1799,7 @@ class AgentChatFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             [(event["type"], event.get("phase"), event.get("content")) for event in events if event["type"] == "message_done"],
             [
+                ("message_done", "preface", "I will check."),
                 ("message_done", "final", "We are in /tmp."),
             ],
         )
