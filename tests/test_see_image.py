@@ -1,5 +1,8 @@
+import json
+import struct
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
 
 from xagent.core.agent import Agent
@@ -19,13 +22,15 @@ class _FakeMessageStorage:
         return None
 
 
-def _write_png(path: Path) -> None:
+def _write_png(path: Path, rgba: tuple[int, int, int, int] = (0, 0, 0, 0)) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(
-        b"\x89PNG\r\n\x1a\n"
-        b"\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89"
-        b"\x00\x00\x00\nIDATx\x9cc\x00\x01\x00\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82"
-    )
+
+    def _chunk(tag: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+    ihdr = struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0)
+    idat = zlib.compress(bytes([0, *rgba]))
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", idat) + _chunk(b"IEND", b""))
 
 
 class SeeImageToolTests(unittest.IsolatedAsyncioTestCase):
@@ -172,11 +177,11 @@ class SeeImageInjectTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("login", tool_message["content"])
             self.assertEqual(executor.pending_see_image_paths(), ["assets/shot.png"])
 
-    async def test_executor_fails_closed_over_image_cap(self):
+    async def test_executor_per_step_cap_dedupes_and_defers(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             workspace = Path(tmpdir).resolve()
-            image = workspace / "assets" / "shot.png"
-            _write_png(image)
+            for name in ("a.png", "b.png", "c.png", "d.png"):
+                _write_png(workspace / "assets" / name)
             tool = create_see_image_tool(workspace_dir=str(workspace))
             executor = ToolExecutor(
                 tool_manager=ToolManager(tools=[tool]),
@@ -186,16 +191,32 @@ class SeeImageInjectTests(unittest.IsolatedAsyncioTestCase):
             )
             executor.begin_see_image_turn(already_visible=5)
 
-            class Call:
-                name = "see_image"
-                arguments = '{"path": "assets/shot.png"}'
-                id = "call-1"
+            def _call(idx: int, rel: str):
+                return type("Call", (), {
+                    "name": "see_image",
+                    "arguments": json.dumps({"path": rel}),
+                    "id": f"call-{idx}",
+                })()
 
-            tool_message, display_result = await executor.execute_single(Call())
+            input_messages: list[dict] = []
+            calls = [
+                _call(1, "assets/a.png"),
+                _call(2, "assets/b.png"),
+                _call(3, "assets/a.png"),
+                _call(4, "assets/c.png"),
+                _call(5, "assets/d.png"),
+            ]
+            await executor.handle_tool_calls(calls, input_messages)
 
-            self.assertIsNone(display_result)
-            self.assertIn("At most 5 images", tool_message["content"])
-            self.assertEqual(executor.pending_see_image_paths(), [])
+            self.assertEqual(
+                executor.pending_see_image_paths(),
+                ["assets/b.png", "assets/a.png", "assets/c.png"],
+            )
+            tool_results = [m["content"] for m in input_messages if m.get("role") == "tool"]
+            self.assertEqual(len(tool_results), 5)
+            self.assertIn("Image is now visible to you: assets/a.png", tool_results[0])
+            self.assertIn("Deferred", tool_results[4])
+            self.assertIn("assets/d.png", tool_results[4])
 
     async def test_executor_surfaces_see_image_error_as_text(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -241,6 +262,95 @@ class SeeImageInjectTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(content[0]["type"], "text")
             self.assertEqual(content[1]["type"], "image_url")
             self.assertTrue(content[1]["image_url"]["url"].startswith("data:image/"))
+
+    def test_apply_see_image_paths_sliding_window_preserves_user_images(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            workspace = Path(tmpdir).resolve()
+            for idx, name in enumerate(("a.png", "b.png", "c.png", "d.png")):
+                _write_png(workspace / "assets" / name, (idx * 50, 10, 20, 255))
+            messages = [{
+                "role": "user",
+                "name": AgentConfig.CURRENT_TASK_NAME,
+                "content": [
+                    {"type": "text", "text": "Compare drafts"},
+                    {"type": "image_url", "image_url": {"url": "https://example.com/u1.png"}},
+                    {"type": "image_url", "image_url": {"url": "https://example.com/u2.png"}},
+                ],
+            }]
+            MessageHandler.apply_see_image_paths(
+                messages, ["assets/a.png", "assets/b.png", "assets/c.png"], workspace_dir=workspace,
+            )
+            MessageHandler.apply_see_image_paths(messages, ["assets/d.png"], workspace_dir=workspace)
+
+            content = messages[0]["content"]
+            image_urls = [b["image_url"]["url"] for b in content if b.get("type") == "image_url"]
+            text_blocks = [b["text"] for b in content if b.get("type") == "text"]
+            self.assertEqual(len(image_urls), 5)
+            self.assertEqual(image_urls[:2], ["https://example.com/u1.png", "https://example.com/u2.png"])
+            self.assertTrue(any("assets/a.png" in t and "re-opened" in t for t in text_blocks))
+            sanitized = MessageHandler.sanitize_input_messages(list(messages))
+            self.assertNotIn("_image_slots", sanitized[0])
+
+    def test_apply_see_image_paths_evicts_local_user_before_external_at_five(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            workspace = Path(tmpdir).resolve()
+            _write_png(workspace / "assets" / "new1.png", (10, 20, 30, 255))
+            _write_png(workspace / "assets" / "new2.png", (40, 50, 60, 255))
+            messages = [{
+                "role": "user",
+                "name": AgentConfig.CURRENT_TASK_NAME,
+                "content": [
+                    {"type": "text", "text": "Five images"},
+                    {"type": "image_url", "image_url": {"url": "https://example.com/ext1.png"}},
+                    {"type": "image_url", "image_url": {"url": "data:image/png;base64,LOCAL1"}},
+                    {"type": "image_url", "image_url": {"url": "https://example.com/ext2.png"}},
+                    {"type": "image_url", "image_url": {"url": "data:image/png;base64,LOCAL2"}},
+                    {"type": "image_url", "image_url": {"url": "https://example.com/ext3.png"}},
+                ],
+            }]
+            MessageHandler.apply_see_image_paths(messages, ["assets/new1.png"], workspace_dir=workspace)
+            urls = [b["image_url"]["url"] for b in messages[0]["content"] if b.get("type") == "image_url"]
+            self.assertEqual(len(urls), 5)
+            self.assertNotIn("data:image/png;base64,LOCAL1", urls)
+            self.assertIn("https://example.com/ext1.png", urls)
+            self.assertIn("data:image/png;base64,LOCAL2", urls)
+
+            MessageHandler.apply_see_image_paths(messages, ["assets/new2.png"], workspace_dir=workspace)
+            urls2 = [b["image_url"]["url"] for b in messages[0]["content"] if b.get("type") == "image_url"]
+            self.assertEqual(len(urls2), 5)
+            self.assertIn("data:image/png;base64,LOCAL2", urls2)
+            self.assertTrue(any(
+                b.get("type") == "text" and "assets/new1.png" in b["text"]
+                for b in messages[0]["content"]
+            ))
+
+    def test_apply_see_image_paths_refreshes_same_path_bytes(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            workspace = Path(tmpdir).resolve()
+            draft = workspace / "assets" / "draft.png"
+            other = workspace / "assets" / "other.png"
+            _write_png(draft, (255, 0, 0, 255))
+            _write_png(other, (0, 255, 0, 255))
+            messages = [{
+                "role": "user",
+                "name": AgentConfig.CURRENT_TASK_NAME,
+                "content": "Iterate on draft",
+            }]
+            MessageHandler.apply_see_image_paths(
+                messages, ["assets/draft.png", "assets/other.png"], workspace_dir=workspace,
+            )
+            urls_before = [b["image_url"]["url"] for b in messages[0]["content"] if b.get("type") == "image_url"]
+            old_draft_url, other_url = urls_before[0], urls_before[1]
+
+            _write_png(draft, (0, 0, 255, 255))
+            MessageHandler.apply_see_image_paths(messages, ["assets/draft.png"], workspace_dir=workspace)
+            urls_after = [b["image_url"]["url"] for b in messages[0]["content"] if b.get("type") == "image_url"]
+
+            self.assertEqual(len(urls_after), 2)
+            self.assertNotIn(old_draft_url, urls_after)
+            self.assertIn(other_url, urls_after)
+            self.assertEqual(urls_after[0], other_url)
+            self.assertNotEqual(urls_after[1], old_draft_url)
 
 
 class SeeImageBindingTests(unittest.TestCase):

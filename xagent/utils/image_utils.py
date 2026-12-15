@@ -44,6 +44,8 @@ _IMAGE_URL_EXT_RE = re.compile(
 _DATA_URI_FULL_RE = re.compile(r"^data:(image/[^;]+);base64,(.*)$", re.IGNORECASE | re.DOTALL)
 
 MAX_IMAGES_PER_MESSAGE = 5
+MAX_SEE_IMAGE_SLOTS = 3
+MAX_SEE_IMAGE_PER_STEP = 3
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
 SUPPORTED_UPLOAD_IMAGE_MIME_TYPES = frozenset({"image/png", "image/jpeg", "image/webp"})
 WORKSPACE_ASSET_ROOT = "assets"

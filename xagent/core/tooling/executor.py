@@ -11,7 +11,7 @@ from ..config import AgentConfig
 from .manager import ToolManager
 from .guards import ToolCallContext, ToolDecision, ToolGuardResult
 from ...components import MessageStorage
-from ...utils.image_utils import MAX_IMAGES_PER_MESSAGE, is_image_output
+from ...utils.image_utils import MAX_SEE_IMAGE_PER_STEP, is_image_output
 from ...tools.artifact_tool import (
     artifact_attachment_description,
     artifact_attachments,
@@ -65,17 +65,20 @@ class ToolExecutor:
     def pending_see_image_paths(self) -> list[str]:
         return list(self._see_image_paths)
 
-    async def _queue_see_image_path(self, path: str) -> str | None:
+    def _queue_see_image_path(self, path: str) -> str | None:
         relative = str(path or "").strip()
         if not relative:
             return "Image path is empty"
-        async with self._see_image_lock:
-            if relative in self._see_image_paths:
-                return None
-            visible = self._see_image_already_visible + len(self._see_image_paths)
-            if visible >= MAX_IMAGES_PER_MESSAGE:
-                return f"At most {MAX_IMAGES_PER_MESSAGE} images are allowed per message"
+        if relative in self._see_image_paths:
+            self._see_image_paths.remove(relative)
             self._see_image_paths.append(relative)
+            return None
+        if len(self._see_image_paths) >= MAX_SEE_IMAGE_PER_STEP:
+            return (
+                f"Deferred see_image for {relative}: at most {MAX_SEE_IMAGE_PER_STEP} images "
+                "can be opened per step. Call see_image again on the next step to open it."
+            )
+        self._see_image_paths.append(relative)
         return None
 
     async def handle_tool_calls(
@@ -150,10 +153,14 @@ class ToolExecutor:
                 assistant_message["content_blocks"] = first.content_blocks
             input_messages.append(assistant_message)
 
+        self._see_image_paths = []
         semaphore = asyncio.Semaphore(max_concurrent_tools)
 
         async def execute_with_semaphore(tool_call):
             async with semaphore:
+                if tool_call.name == "see_image":
+                    async with self._see_image_lock:
+                        return await self.execute_single(tool_call)
                 return await self.execute_single(tool_call)
 
         tasks = [execute_with_semaphore(tc) for tc in function_calls]
@@ -237,8 +244,8 @@ class ToolExecutor:
 
             display = None
             if is_see_image_result(result):
-                error = await self._queue_see_image_path(str(result.get("path") or ""))
-                preview = output = error or see_image_observation(result)
+                notice = self._queue_see_image_path(str(result.get("path") or ""))
+                preview = output = notice or see_image_observation(result)
             elif isinstance(result, dict) and result.get("type") == "see_image" and result.get("status") == "error":
                 preview = output = str(result.get("message") or "see_image failed")
             else:

@@ -72,7 +72,7 @@ If `supports_vision` is false, the tool is absent and `capability_limits` alread
 
 User attachments, paths named in the current user message, and paths requested via `see_image` all go through one helper: resolve inside workspace → read bytes → compress for transport (existing `compress_image_bytes_for_transport`) → data URI → `image_url` on `current_task`.
 
-Cap remains `MAX_IMAGES_PER_MESSAGE` (5). Extra paths fail closed with a clear observation, they are not silently dropped without a reason.
+Inbound/outbound validation and total images on `current_task` remain capped at `MAX_IMAGES_PER_MESSAGE` (5). `see_image` uses a sliding window of `MAX_SEE_IMAGE_SLOTS` (3) slots so at least 2 slots remain reserved for user-sent images; when full, the oldest `see_image` image is evicted and replaced with a factual one-line note carrying its path (noting it can be re-opened). A user image is evicted only if the user message itself carries 5 images (local-path images oldest first; external URLs get lowest eviction priority). Within one tool-call step, at most `MAX_SEE_IMAGE_PER_STEP` (3) distinct paths are opened (deduped keeping latest), and additional requests are reported as deferred in the tool result. Calling `see_image` on an already-open path refreshes it from disk in place instead of keeping a stale duplicate.
 
 Workspace-only. No fetch of arbitrary `https://` URLs as a side effect of this job (that is a different, SSRF-shaped problem). Existing remote URL attachments on the *originating* message stay as they are until a later unification.
 
@@ -127,4 +127,4 @@ No new memory write. No nested vision model. No skill load.
 - `attach_artifact` still does not put pixels on the model.
 - With `supports_vision: false`, `see_image` is not bound.
 - Paths outside the workspace are rejected.
-- More than five images in one inject fail closed.
+- `current_task` stays within 5 images via the 3-slot `see_image` sliding window (evicting oldest `see_image` to a factual path note; deferring beyond 3 opens in one step; refreshing same-path images in place).

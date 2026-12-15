@@ -25,6 +25,7 @@ from ..prompt_registry import (
 )
 from ...utils.image_utils import (
     MAX_IMAGES_PER_MESSAGE,
+    MAX_SEE_IMAGE_SLOTS,
     ImageSourceType,
     bytes_to_data_uri,
     classify_source,
@@ -44,6 +45,7 @@ from ...utils.image_utils import (
 )
 
 logger = logging.getLogger(__name__)
+_IMAGE_SLOTS_KEY = "_image_slots"
 
 
 class MessageHandler:
@@ -309,6 +311,7 @@ class MessageHandler:
         )
 
         current_images: List[str] = []
+        user_image_metas: List[dict] = []
         if include_images:
             image_message = current_message or MessageHandler._latest_current_user_message(
                 conversation_messages,
@@ -319,6 +322,20 @@ class MessageHandler:
                 current_user_id,
                 workspace_dir=workspace_dir,
             )
+            if current_images and image_message is not None and image_message.images:
+                raw_sources = [
+                    raw for img in image_message.images
+                    if (raw := extract_source(str(getattr(img, "source", None) or img or "")).strip())
+                ]
+                for idx, image_source in enumerate(current_images):
+                    raw = raw_sources[idx] if idx < len(raw_sources) else ""
+                    is_ext = image_source.startswith(("http://", "https://"))
+                    path_key = (
+                        raw if is_ext
+                        else "" if raw.startswith("data:")
+                        else MessageHandler._canonical_see_image_path(raw, workspace_dir=workspace_dir)
+                    )
+                    user_image_metas.append({"kind": "user", "path": path_key, "external": is_ext})
         if current_images and current_task_text:
             for message in context_messages:
                 if message.get("name") != AgentConfig.CURRENT_TASK_NAME:
@@ -329,6 +346,8 @@ class MessageHandler:
                     for image_source in current_images
                 )
                 message["content"] = content
+                if len(user_image_metas) == len(current_images):
+                    message[_IMAGE_SLOTS_KEY] = [{"kind": "text"}, *user_image_metas]
                 break
         return context_messages
 
@@ -344,50 +363,154 @@ class MessageHandler:
         return 0
 
     @staticmethod
+    def _canonical_see_image_path(
+        source: str,
+        *,
+        workspace_dir: Optional[Union[str, Path]] = None,
+    ) -> str:
+        raw = extract_source(str(source or "")).strip()
+        if not raw:
+            return ""
+        if workspace_dir is not None:
+            resolved = resolve_workspace_file_path(raw, workspace_dir)
+            if resolved is not None:
+                root = Path(workspace_dir).expanduser().resolve()
+                if resolved.is_relative_to(root):
+                    return resolved.relative_to(root).as_posix()
+        return workspace_blob_relative_path(raw) or raw
+
+    @staticmethod
+    def _closed_image_block(path: str, *, external: bool = False) -> dict:
+        if path and not external:
+            text = f"[Image closed: {path} (can be re-opened with see_image)]"
+        elif path:
+            text = f"[Image closed: {path}]"
+        else:
+            text = "[Earlier image closed to stay within the 5-image limit]"
+        return {"type": "text", "text": text}
+
+    @staticmethod
     def apply_see_image_paths(
         messages: list[dict],
         extra_sources: list[str],
         *,
         workspace_dir: Optional[Union[str, Path]] = None,
     ) -> None:
-        """Add queued workspace images onto current_task, the sole vision inject site."""
+        """Add queued workspace images onto current_task using a sliding window."""
         if not extra_sources:
             return
         for message in messages:
             if message.get("name") != AgentConfig.CURRENT_TASK_NAME:
                 continue
             content = message.get("content")
-            text = ""
-            existing: List[dict] = []
             if isinstance(content, list):
-                for block in content:
-                    if not isinstance(block, dict):
-                        continue
-                    if block.get("type") == "text" and not text:
-                        text = str(block.get("text") or "")
-                    elif block.get("type") == "image_url":
-                        existing.append(block)
+                blocks = [block for block in content if isinstance(block, dict)]
             else:
-                text = str(content or "")
-            seen_urls = {
-                str((block.get("image_url") or {}).get("url") or "")
-                for block in existing
-            }
-            new_blocks: List[dict] = []
+                blocks = [{"type": "text", "text": str(content or "")}]
+            raw_meta = message.get(_IMAGE_SLOTS_KEY)
+            if isinstance(raw_meta, list) and len(raw_meta) == len(blocks):
+                metas = [dict(item) for item in raw_meta]
+            else:
+                metas = []
+                for block in blocks:
+                    if block.get("type") == "image_url":
+                        url = str((block.get("image_url") or {}).get("url") or "")
+                        is_ext = url.startswith(("http://", "https://"))
+                        metas.append({"kind": "user", "path": url if is_ext else "", "external": is_ext})
+                    else:
+                        metas.append({"kind": "text"})
+
+            deduped: dict[str, str] = {}
             for source in extra_sources:
-                if len(existing) + len(new_blocks) >= MAX_IMAGES_PER_MESSAGE:
-                    break
+                key = MessageHandler._canonical_see_image_path(source, workspace_dir=workspace_dir)
+                if not key:
+                    continue
+                deduped.pop(key, None)
+                deduped[key] = source
+
+            def _image_indices(kind: Optional[str] = None) -> list[int]:
+                return [
+                    idx for idx, meta in enumerate(metas)
+                    if blocks[idx].get("type") == "image_url"
+                    and (kind is None or meta.get("kind") == kind)
+                ]
+
+            changed = False
+            for path_key, source in deduped.items():
                 try:
                     image_url = MessageHandler._model_image_source(source, workspace_dir=workspace_dir)
                 except ValueError:
                     continue
-                if not image_url or image_url in seen_urls:
+                if not image_url:
                     continue
-                new_blocks.append({"type": "image_url", "image_url": {"url": image_url}})
-                seen_urls.add(image_url)
-            if not new_blocks:
-                return
-            message["content"] = [{"type": "text", "text": text}, *existing, *new_blocks]
+                new_block = {"type": "image_url", "image_url": {"url": image_url}}
+
+                user_match = next(
+                    (
+                        idx for idx, meta in enumerate(metas)
+                        if meta.get("kind") == "user"
+                        and blocks[idx].get("type") == "image_url"
+                        and meta.get("path")
+                        and meta.get("path") == path_key
+                    ),
+                    None,
+                )
+                if user_match is not None:
+                    blocks[user_match] = new_block
+                    changed = True
+                    continue
+
+                see_match = next(
+                    (
+                        idx for idx, meta in enumerate(metas)
+                        if meta.get("kind") == "see_image"
+                        and blocks[idx].get("type") == "image_url"
+                        and meta.get("path") == path_key
+                    ),
+                    None,
+                )
+                if see_match is not None:
+                    blocks.pop(see_match)
+                    metas.pop(see_match)
+                    blocks.append(new_block)
+                    metas.append({"kind": "see_image", "path": path_key})
+                    changed = True
+                    continue
+
+                for idx in range(len(metas) - 1, -1, -1):
+                    if metas[idx].get("kind") == "closed" and metas[idx].get("path") == path_key:
+                        blocks.pop(idx)
+                        metas.pop(idx)
+
+                while True:
+                    see_indices = _image_indices("see_image")
+                    total_indices = _image_indices()
+                    if len(see_indices) < MAX_SEE_IMAGE_SLOTS and len(total_indices) < MAX_IMAGES_PER_MESSAGE:
+                        break
+                    evict_idx: Optional[int] = None
+                    if see_indices:
+                        evict_idx = see_indices[0]
+                    elif len(total_indices) >= MAX_IMAGES_PER_MESSAGE:
+                        user_indices = _image_indices("user")
+                        local_users = [i for i in user_indices if not metas[i].get("external")]
+                        evict_idx = local_users[0] if local_users else (user_indices[0] if user_indices else None)
+                    if evict_idx is None:
+                        break
+                    evicted_meta = metas[evict_idx]
+                    evicted_path = str(evicted_meta.get("path") or "")
+                    blocks[evict_idx] = MessageHandler._closed_image_block(
+                        evicted_path,
+                        external=bool(evicted_meta.get("external")),
+                    )
+                    metas[evict_idx] = {"kind": "closed", "path": evicted_path}
+
+                blocks.append(new_block)
+                metas.append({"kind": "see_image", "path": path_key})
+                changed = True
+
+            if changed:
+                message["content"] = blocks
+                message[_IMAGE_SLOTS_KEY] = metas
             return
 
     @staticmethod
@@ -908,4 +1031,9 @@ class MessageHandler:
             or input_messages[0].get("role") == "tool"
         ):
             input_messages.pop(0)
-        return input_messages
+        return [
+            {k: v for k, v in msg.items() if k != _IMAGE_SLOTS_KEY}
+            if isinstance(msg, dict) and _IMAGE_SLOTS_KEY in msg
+            else msg
+            for msg in input_messages
+        ]
