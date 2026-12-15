@@ -23,6 +23,14 @@ test("one short command, pairing code outside the URL, explicit elevated modes",
   assert.equal(installCommand("wss://host", "pair_x;bad", "mac-abc", "observer"), "");
 });
 
+test("remote IP addresses use WSS and preserve non-default ports", () => {
+  for (const host of ["192.168.1.10", "203.0.113.12:8443"]) {
+    const cmd = scheme => installCommand(scheme + "://" + host, "pair_test", "linux-abc", "observer");
+    assert.ok(cmd("wss").includes("https://" + host + "/api/linux-node"));
+    assert.equal(cmd("ws"), "");
+  }
+});
+
 test("one command prefers GitHub and discards partial downloads before falling back", t => {
   const dir = mkdtempSync(join(tmpdir(), "node-install-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
