@@ -21,6 +21,7 @@ test("custom devices show a code immediately and opening the guide preserves it"
       getDevices: async () => ({ api_available: true, runtime_available: true, api_url: "ws://localhost", devices: [] }),
       createDevicePairing: async () => ({ pairing_code: "test-" + ++count, node_suffix: "abc" }),
     },
+    "./DeviceAddressHint": { DeviceAddressHint: "addressHint" },
     "../lib/clipboard": {}, "../lib/computerNode": { buildsFor: () => true }, "./ComputerNode": { ComputerNodeSetup: "nodeSetup" },
     "./ui": { Button: "button" }, "./ConfirmDialog": {}, "./DeviceDetailsForm": {},
     "./DeviceConnectionHelp": { DeviceConnectionHelp: "guide" },
@@ -38,6 +39,7 @@ test("custom devices show a code immediately and opening the guide preserves it"
   custom().props.onClick();
   await flush();
   assert.ok(code());
+  assert.equal(controls().find(e => e.type === "addressHint").props.custom, true);
   assert.equal(advanced(), true);
   assert.equal(guide().open, false);
   controls().find(e => e.type === "button" && e.props.children.includes("配对指南")).props.onClick();

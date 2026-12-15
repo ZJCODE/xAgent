@@ -6,6 +6,7 @@ import { copyText } from "../lib/clipboard";
 import { installCommand } from "../lib/computerNode";
 import type { DevicePairing, DeviceStatus } from "../types";
 import { Button } from "./ui";
+import { DeviceAddressHint } from "./DeviceAddressHint";
 
 export function ComputerNodeSetup({ status, pairing, id, cancel }: {
   status: DeviceStatus; pairing: DevicePairing; id: string; cancel: () => void;
@@ -39,7 +40,7 @@ export function ComputerNodeSetup({ status, pairing, id, cancel }: {
       <span>{t("目标设备可访问的 Agent 地址", "Agent URL reachable from the device")}</span>
       <input value={address} onChange={e => setAddress(e.target.value)} placeholder="wss://agent.example.com" />
     </label>
-    <p className="wizard-hint">{t("远程请使用 WSS。127.0.0.1 仅适用于同机或已建立的 SSH 隧道。", "Use WSS remotely. Loopback requires a local Agent or an active SSH tunnel.")}</p>
+    <DeviceAddressHint apiUrl={status.api_url} />
     <fieldset className="node-access">
       <legend>
         {t("设备权限", "Device permissions")}

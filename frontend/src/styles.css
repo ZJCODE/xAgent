@@ -2784,6 +2784,25 @@ input::placeholder {
   background: var(--bg-surface-subtle);
 }
 
+.device-address-hint {
+  display: grid;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+
+.device-address-hint strong {
+  margin-right: 8px;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.device-address-hint code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--bg-surface-muted);
+  color: var(--text);
+}
+
 .node-access {
   min-width: 0;
   container-type: inline-size;

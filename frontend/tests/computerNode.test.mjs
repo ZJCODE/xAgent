@@ -59,6 +59,7 @@ test("shared permission cards keep the command and platform warning in sync", as
     const setup = componentHarness("components/ComputerNode.tsx", "ComputerNodeSetup", {
       "../context/LocaleContext": { useLocale: () => ({ t: zh => zh }) },
       "../context/ToastContext": { useToast: () => ({}) },
+      "./DeviceAddressHint": { DeviceAddressHint: "addressHint" },
       "../lib/clipboard": {}, "../lib/computerNode": { installCommand }, "./ui": { Button: "button" },
     });
     setup.render({
@@ -81,6 +82,11 @@ test("shared permission cards keep the command and platform warning in sync", as
       if (value === "full") assert.match(warning.children.join(""), platform === "mac" ? /Mac/ : /服务账户/);
       else assert.equal(warning, undefined);
     }
+    const address = flatten(setup.tree).find(p => p.placeholder === "wss://agent.example.com");
+    address.onChange({ target: { value: "wss://agent.example.com" } });
+    const updated = flatten(setup.render());
+    assert.equal(updated.find(p => p.apiUrl).apiUrl, "ws://localhost:8010");
+    assert.ok(updated.find(p => p.className === "node-command").value.includes("https://agent.example.com/api/" + platform + "-node"));
     setup.dispose();
   }
 });
