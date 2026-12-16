@@ -46,6 +46,22 @@ def validate_agent_config(config: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("channels must be a dictionary")
     if isinstance(channels_cfg, dict):
         _validate_keys(channels_cfg, "channels", {"api", "weixin", "feishu", "voice"})
+        if "api" in channels_cfg:
+            from .global_config import normalize_public_url
+            api_cfg = channels_cfg["api"]
+            if not isinstance(api_cfg, dict):
+                raise ValueError("channels.api must be a dictionary")
+            _validate_keys(api_cfg, "channels.api", {"enabled", "host", "port", "public_url"})
+            if "enabled" in api_cfg and not isinstance(api_cfg["enabled"], bool):
+                raise ValueError("channels.api.enabled must be a boolean")
+            if "host" in api_cfg and (not isinstance(api_cfg["host"], str) or not api_cfg["host"].strip()):
+                raise ValueError("channels.api.host must be a non-empty string")
+            if "port" in api_cfg:
+                port = api_cfg["port"]
+                if isinstance(port, bool) or not isinstance(port, int) or not (1 <= port <= 65535):
+                    raise ValueError("channels.api.port must be an integer between 1 and 65535")
+            if "public_url" in api_cfg:
+                normalize_public_url(api_cfg["public_url"], allow_ws=True, field_name="channels.api.public_url")
         if "feishu" in channels_cfg:
             from ..integrations.feishu.binding import validate_app_id
             value = channels_cfg["feishu"]
