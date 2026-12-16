@@ -9,6 +9,10 @@ An Agent remains the same individual across conversations with one or many peopl
 
 Interact with your agents through the terminal, Web UI, voice, Weixin, or Feishu, and manage them from a unified interactive launcher.
 
+## What changed in 0.5.19
+
+Daily diaries now wait for natural pauses instead of splitting active conversations every few minutes, ignore preface acknowledgments and empty attachment receipts in flush counts, and bucket cross-midnight windows under their actual message date. Completed multi-slice days consolidate into a single cohesive narrative during maintenance (archiving raw slices under `memory/.daily_raw/`), monthly summaries build on weekly summaries with chunked reduction, earlier-entry recall works across Chinese and English topics, and credential redaction no longer masks everyday mentions such as `token 统计` or `token budget`.
+
 ## What changed in 0.5.18
 
 Generate pairing commands and codes from the host CLI with `xagent device pair linux`, `mac`, or a plain custom device. Copy the printed install command to the target computer. Each code lasts five minutes and replaces the previous unused one; use `--url` for a remote address, `--agent` to pick an Agent, and `--mode` for the access level.
