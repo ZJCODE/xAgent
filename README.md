@@ -9,6 +9,10 @@ An Agent remains the same individual across conversations with one or many peopl
 
 Interact with your agents through the terminal, Web UI, voice, Weixin, or Feishu, and manage them from a unified interactive launcher.
 
+## What changed in 0.5.20
+
+Consolidated daily diary pages now use a date-only `## YYYY-MM-DD` heading instead of carrying over the final slice's `HH:MM` timestamp, making it clear at a glance which past days have been rolled up while keeping `HH:MM` timestamps on live in-progress slices.
+
 ## What changed in 0.5.19
 
 Daily diaries now wait for natural pauses instead of splitting active conversations every few minutes, ignore preface acknowledgments and empty attachment receipts in flush counts, and bucket cross-midnight windows under their actual message date. Completed multi-slice days consolidate into a single cohesive narrative during maintenance (archiving raw slices under `memory/.daily_raw/`), monthly summaries build on weekly summaries with chunked reduction, earlier-entry recall works across Chinese and English topics, and credential redaction no longer masks everyday mentions such as `token 统计` or `token budget`.
