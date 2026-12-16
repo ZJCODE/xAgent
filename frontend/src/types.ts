@@ -18,10 +18,40 @@ export interface DeviceStatus {
   runtime_available: boolean;
   api_available: boolean;
   api_url: string;
+  local_api_url?: string;
   reusable_pairing_enabled: boolean;
   devices: DeviceInfo[];
 }
 export interface DevicePairing { node_suffix?: string; pairing_code: string; expires_in: number; expires_at: string }
+
+export interface DeviceGatewaySettings {
+  device_url: string;
+  web_url: string;
+  device_gateway_enabled: boolean;
+  device_gateway_listen: string;
+  config_path: string;
+}
+
+export type DeviceGatewayCheckCode =
+  | "ok"
+  | "wrong_target_web"
+  | "http_to_https_redirect"
+  | "auth_redirect"
+  | "auth_blocked"
+  | "bad_gateway"
+  | "timeout"
+  | "unreachable"
+  | "unexpected_response";
+
+export interface DeviceGatewayCheckResult {
+  ok: boolean;
+  code: DeviceGatewayCheckCode;
+  status_code: number | null;
+  probe_url: string;
+  device_url: string;
+  detail: string;
+  location?: string;
+}
 
 export type ChatRole = "user" | "assistant" | "observation";
 

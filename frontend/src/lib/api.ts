@@ -43,6 +43,8 @@ import type {
   DeviceStatus,
   DevicePairing,
   DeviceProfileInput,
+  DeviceGatewaySettings,
+  DeviceGatewayCheckResult,
 } from "../types";
 import type { VoicePreviewSelection } from "./voicePreview";
 
@@ -60,6 +62,21 @@ export async function previewAgentVoice(selection: VoicePreviewSelection, signal
 
 export function getDevices(): Promise<DeviceStatus> {
   return requestJson("/api/devices");
+}
+
+export function getDeviceGatewaySettings(): Promise<DeviceGatewaySettings> {
+  return requestJson("/api/gateway/device-url");
+}
+
+export function updateDeviceGatewayUrl(deviceUrl: string): Promise<DeviceGatewaySettings> {
+  return requestJson("/api/gateway/device-url", jsonBody("PUT", { device_url: deviceUrl }));
+}
+
+export function checkDeviceGatewayUrl(deviceUrl?: string): Promise<DeviceGatewayCheckResult> {
+  return requestJson(
+    "/api/gateway/device-url/check",
+    jsonBody("POST", deviceUrl !== undefined ? { device_url: deviceUrl } : {}),
+  );
 }
 
 export function createBrowserVoiceSession(): Promise<{ session_id: string; token: string; expires_in: number }> {

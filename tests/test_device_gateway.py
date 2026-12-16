@@ -366,5 +366,175 @@ class DeviceGatewayAndVoiceProxyTests(unittest.TestCase):
             self.assertEqual(denied.status_code, 403)
 
 
+class GatewaySettingsRoutesTests(unittest.TestCase):
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmpdir.name) / ".xagent"
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.static_dir = Path(self.tmpdir.name) / "static"
+        self.static_dir.mkdir(parents=True, exist_ok=True)
+        (self.static_dir / "index.html").write_text("<html><body>xAgent</body></html>", encoding="utf-8")
+
+        save_global_config(
+            {
+                "web": {"enabled": True, "host": "127.0.0.1", "port": 1415},
+                "device_gateway": {"enabled": True, "host": "127.0.0.1", "port": 1416},
+                "public": {
+                    "web_url": "https://xagent.example.com",
+                    "device_url": "",
+                    "trusted_proxies": ["127.0.0.1", "::1"],
+                },
+            },
+            root=self.root,
+        )
+        self.server = WebClientServer(
+            host="127.0.0.1",
+            port=1415,
+            api_url="http://127.0.0.1:8010",
+            config_dir=str(self.root),
+            static_dir=self.static_dir,
+            registry_root=self.root,
+        )
+        self.client = TestClient(self.server.app)
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def test_get_put_and_clear_device_url_preserves_other_global_config(self):
+        resp = self.client.get("/api/gateway/device-url")
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()
+        self.assertEqual(data["device_url"], "")
+        self.assertEqual(data["web_url"], "https://xagent.example.com")
+        self.assertTrue(data["device_gateway_enabled"])
+        self.assertEqual(data["device_gateway_listen"], "127.0.0.1:1416")
+
+        # Accepts wss:// and normalizes to https:// origin
+        put_resp = self.client.put(
+            "/api/gateway/device-url",
+            json={"device_url": "wss://device.example.com/"},
+            headers={"Origin": "https://xagent.example.com"},
+        )
+        self.assertEqual(put_resp.status_code, 200, put_resp.text)
+        updated = put_resp.json()
+        self.assertEqual(updated["device_url"], "https://device.example.com")
+        self.assertEqual(updated["web_url"], "https://xagent.example.com")
+        self.assertEqual(self.server.public_device_url, "https://device.example.com")
+
+        # Rejects path/query in public.device_url
+        bad = self.client.put(
+            "/api/gateway/device-url",
+            json={"device_url": "https://device.example.com/a/alpha"},
+        )
+        self.assertEqual(bad.status_code, 400)
+
+        # Clears cleanly
+        cleared = self.client.put("/api/gateway/device-url", json={"device_url": ""})
+        self.assertEqual(cleared.status_code, 200)
+        self.assertEqual(cleared.json()["device_url"], "")
+        self.assertEqual(cleared.json()["web_url"], "https://xagent.example.com")
+
+    def test_gateway_routes_enforce_trusted_admin_origin(self):
+        for method, path, body in [
+            ("GET", "/api/gateway/device-url", None),
+            ("PUT", "/api/gateway/device-url", {"device_url": "https://evil.example"}),
+            ("POST", "/api/gateway/device-url/check", {"device_url": "https://device.example.com"}),
+        ]:
+            resp = self.client.request(
+                method,
+                path,
+                json=body,
+                headers={"Origin": "https://untrusted.example"},
+            )
+            self.assertEqual(resp.status_code, 403, f"{method} {path} should reject untrusted origin")
+
+    def test_probe_device_gateway_url_classifies_readiness_and_misconfigurations(self):
+        import httpx
+        from xagent.interfaces.web.gateway_routes import probe_device_gateway_url
+
+        async def _run_cases():
+            # 1. Real Device Gateway app (port 1416) -> ok
+            gw_result = await probe_device_gateway_url(
+                "https://device.example.com",
+                transport=httpx.ASGITransport(app=self.server.device_app),
+            )
+            self.assertTrue(gw_result["ok"])
+            self.assertEqual(gw_result["code"], "ok")
+
+            # 2. Accidentally pointed to WebClient app (port 1415) -> wrong_target_web
+            web_result = await probe_device_gateway_url(
+                "https://device.example.com",
+                transport=httpx.ASGITransport(app=self.server.app),
+            )
+            self.assertFalse(web_result["ok"])
+            self.assertEqual(web_result["code"], "wrong_target_web")
+
+            # 3. Redirected to Cloudflare Access / SSO login -> auth_redirect
+            auth_redirect = await probe_device_gateway_url(
+                "https://device.example.com",
+                transport=httpx.MockTransport(
+                    lambda req: httpx.Response(
+                        302,
+                        headers={"Location": "https://team.cloudflareaccess.com/cdn-cgi/access/login"},
+                    )
+                ),
+            )
+            self.assertFalse(auth_redirect["ok"])
+            self.assertEqual(auth_redirect["code"], "auth_redirect")
+
+            # 4. http -> https redirect on same host -> http_to_https_redirect
+            scheme_redirect = await probe_device_gateway_url(
+                "http://device.example.com",
+                transport=httpx.MockTransport(
+                    lambda req: httpx.Response(
+                        301,
+                        headers={"Location": "https://device.example.com/api/ready"},
+                    )
+                ),
+            )
+            self.assertFalse(scheme_redirect["ok"])
+            self.assertEqual(scheme_redirect["code"], "http_to_https_redirect")
+
+            # 5. WAF / Access 403 -> auth_blocked
+            blocked = await probe_device_gateway_url(
+                "https://device.example.com",
+                transport=httpx.MockTransport(lambda req: httpx.Response(403, text="Forbidden")),
+            )
+            self.assertFalse(blocked["ok"])
+            self.assertEqual(blocked["code"], "auth_blocked")
+
+            # 6. Upstream offline 502 -> bad_gateway
+            bad_gw = await probe_device_gateway_url(
+                "https://device.example.com",
+                transport=httpx.MockTransport(lambda req: httpx.Response(502, text="Bad Gateway")),
+            )
+            self.assertFalse(bad_gw["ok"])
+            self.assertEqual(bad_gw["code"], "bad_gateway")
+
+        asyncio.run(_run_cases())
+
+    def test_check_endpoint_validates_and_returns_probe_result(self):
+        empty = self.client.post("/api/gateway/device-url/check", json={})
+        self.assertEqual(empty.status_code, 400)
+
+        fake_result = {
+            "ok": True,
+            "code": "ok",
+            "status_code": 200,
+            "probe_url": "https://device.example.com/api/ready",
+            "detail": "Device Gateway is reachable.",
+        }
+        with patch("xagent.interfaces.web.gateway_routes.probe_device_gateway_url", return_value=fake_result) as mocked:
+            resp = self.client.post(
+                "/api/gateway/device-url/check",
+                json={"device_url": "wss://device.example.com"},
+            )
+            self.assertEqual(resp.status_code, 200, resp.text)
+            payload = resp.json()
+            self.assertTrue(payload["ok"])
+            self.assertEqual(payload["device_url"], "https://device.example.com")
+            mocked.assert_called_once_with("https://device.example.com", gateway_listen="127.0.0.1:1416")
+
+
 if __name__ == "__main__":
     unittest.main()

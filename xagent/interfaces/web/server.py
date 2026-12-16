@@ -22,6 +22,7 @@ from ..server.admin_routes import register_admin_routes
 from .agent_routes import register_agent_session_routes
 from .channel_routes import register_channel_routes
 from .device_gateway import create_device_gateway_app
+from .gateway_routes import register_gateway_routes
 from .proxy import register_api_proxy
 from .session import WebAgentSession
 from .spa import register_spa_routes
@@ -120,6 +121,14 @@ class WebClientServer:
 
         register_agent_session_routes(app, self.session)
         register_channel_routes(app, self.session)
+        register_gateway_routes(
+            app,
+            registry_root=self.registry_root,
+            device_gateway_enabled=self.device_gateway_enabled,
+            device_gateway_host=self.device_gateway_host,
+            device_gateway_port=self.device_gateway_port,
+            on_device_url_changed=self._set_public_device_url,
+        )
         register_admin_routes(
             app,
             self.session.get_current_admin,
@@ -134,6 +143,9 @@ class WebClientServer:
         )
         register_spa_routes(app, static_dir=self.static_dir, logger=self.logger)
         return app
+
+    def _set_public_device_url(self, value: str) -> None:
+        self.public_device_url = value
 
     def _uvicorn_config(self, app: FastAPI, *, host: str, port: int) -> uvicorn.Config:
         return uvicorn.Config(

@@ -24,6 +24,7 @@ test("custom devices show a code immediately and opening the guide preserves it"
     "./DeviceAddressHint": { DeviceAddressHint: "addressHint" },
     "../lib/clipboard": {}, "../lib/computerNode": { buildsFor: () => true }, "./ComputerNode": { ComputerNodeSetup: "nodeSetup" },
     "./ui": { Button: "button" }, "./ConfirmDialog": {}, "./DeviceDetailsForm": {},
+    "./DeviceGatewayCard": { DeviceGatewayCard: "gatewayCard" },
     "./DeviceConnectionHelp": { DeviceConnectionHelp: "guide" },
   });
   t.after(() => { panel.dispose(); globalThis.window = previous; });
@@ -56,4 +57,87 @@ test("custom devices show a code immediately and opening the guide preserves it"
     assert.equal(controls().find(e => e.type === "nodeSetup").props.id, platform + "-abc");
     assert.equal(advanced(), false);
   }
+});
+
+test("DeviceGatewayCard edits, tests /api/ready, and saves public device URL", async t => {
+  let savedUrl = "";
+  let updatedCount = 0;
+  let nextCheck = {
+    ok: false,
+    code: "wrong_target_web",
+    status_code: 200,
+    probe_url: "https://device.example.com/api/ready",
+    device_url: "https://device.example.com",
+    detail: "wrong target",
+  };
+  const card = componentHarness("components/DeviceGatewayCard.tsx", "DeviceGatewayCard", {
+    "../context/LocaleContext": { useLocale: () => ({ t: zh => zh }) },
+    "../context/ToastContext": { useToast: () => ({ success() {}, info() {} }) },
+    "../lib/api": {
+      getDeviceGatewaySettings: async () => ({
+        device_url: savedUrl,
+        web_url: "https://xagent.example.com",
+        device_gateway_enabled: true,
+        device_gateway_listen: "127.0.0.1:1416",
+        config_path: "/tmp/.xagent/config.yaml",
+      }),
+      updateDeviceGatewayUrl: async (url) => {
+        savedUrl = url;
+        return {
+          device_url: savedUrl,
+          web_url: "https://xagent.example.com",
+          device_gateway_enabled: true,
+          device_gateway_listen: "127.0.0.1:1416",
+          config_path: "/tmp/.xagent/config.yaml",
+        };
+      },
+      checkDeviceGatewayUrl: async () => nextCheck,
+    },
+    "./ui": { Button: "button", StatusBadge: "badge" },
+  });
+  t.after(() => card.dispose());
+
+  const controls = () => elements(card.render({
+    selectedAgent: "alpha",
+    onUpdated: async () => { updatedCount += 1; },
+  }));
+  const findButton = (label) => controls().find(
+    e => e.type === "button" && Array.isArray(e.props.children)
+      ? e.props.children.includes(label)
+      : e.type === "button" && e.props.children === label,
+  );
+
+  controls();
+  await flush();
+  findButton("配置公网域名").props.onClick();
+  await flush();
+
+  const input = controls().find(e => e.type === "input");
+  assert.ok(input);
+  input.props.onChange({ target: { value: "https://device.example.com" } });
+  await flush();
+
+  findButton("测试连通性").props.onClick();
+  await flush();
+  const statusEl = controls().find(e => e.props.role === "status");
+  assert.ok(statusEl);
+  assert.match(JSON.stringify(statusEl.props.children), /127\.0\.0\.1:1416/);
+
+  nextCheck = {
+    ok: true,
+    code: "ok",
+    status_code: 200,
+    probe_url: "https://device.example.com/api/ready",
+    device_url: "https://device.example.com",
+    detail: "Device Gateway is reachable.",
+  };
+  findButton("测试连通性").props.onClick();
+  await flush();
+  assert.match(JSON.stringify(controls().find(e => e.props.role === "status").props.children), /\/api\/ready/);
+
+  findButton("保存").props.onClick();
+  await flush();
+  assert.equal(savedUrl, "https://device.example.com");
+  assert.equal(updatedCount, 1);
+  assert.ok(findButton("检测连通性"));
 });

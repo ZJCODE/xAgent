@@ -22,6 +22,7 @@ import { copyText } from "../lib/clipboard";
 import { buildsFor, type NodePlatform } from "../lib/computerNode";
 import { ComputerNodeInfo, ComputerNodeSetup, NodeUninstall } from "./ComputerNode";
 import { DeviceDetailsForm } from "./DeviceDetailsForm";
+import { DeviceGatewayCard } from "./DeviceGatewayCard";
 
 export interface DevicePanelProps {
   standalone?: boolean;
@@ -223,6 +224,8 @@ export function DevicePanel({
                 </Button>
               </div>
             ) : null}
+
+            <DeviceGatewayCard selectedAgent={selectedAgent} onUpdated={load} />
 
             <div className="device-add-row">
               <button type="button" aria-pressed={Boolean(pairing && nodeId.startsWith("linux-"))} disabled={busy || !status.api_available} onClick={() => startPairing("linux")}>

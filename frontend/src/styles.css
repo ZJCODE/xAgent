@@ -2730,6 +2730,88 @@ input::placeholder {
   gap: 16px;
 }
 
+.device-gateway-card {
+  display: grid;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--bg-surface);
+}
+
+.device-gateway-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.device-gateway-copy {
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.device-gateway-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 13.5px;
+}
+
+.device-gateway-title svg {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.device-gateway-meta {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.device-gateway-meta code {
+  font-size: 12px;
+  color: var(--text);
+}
+
+.device-gateway-editor {
+  display: grid;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.device-gateway-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.device-gateway-check svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.device-gateway-check-ok {
+  border: 1px solid color-mix(in srgb, var(--success) 24%, var(--border));
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.device-gateway-check-fail {
+  border: 1px solid color-mix(in srgb, var(--warning) 28%, var(--border));
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
 .device-add-row {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
