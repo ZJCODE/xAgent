@@ -1519,9 +1519,13 @@ class MemoryHandlerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(consolidation_calls[0][0], "2026-12-15")
 
         updated = await self.memory.read_file(daily_path)
-        self.assertIn("## 2026-12-15 23:59", updated)
-        self.assertIn("Merged day narrative", updated)
+        self.assertIn("## 2026-12-15\n\nMerged day narrative", updated)
+        self.assertNotIn("## 2026-12-15 23:59", updated)
         self.assertEqual(updated.count("## "), 1)
+        self.assertEqual(
+            self.handler._split_diary_entries(updated),
+            ["## 2026-12-15\n\nMerged day narrative covering light trees and sunrise poster."],
+        )
 
         raw_archive = self.handler._daily_raw_path(yesterday)
         self.assertTrue(raw_archive.is_file())

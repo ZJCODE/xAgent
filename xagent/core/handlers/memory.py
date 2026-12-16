@@ -36,7 +36,7 @@ class MemoryHandler:
     EXISTING_TODAY_MAX_CHARS = 3600  # Recent context for detecting repeats.
     DIARY_OMITTED_NOTICE = "earlier diary omitted within recent window"
     _DIARY_HR_RE = re.compile(r"(?m)^---\s*$")
-    _DIARY_ENTRY_HEADING_RE = re.compile(r"(?m)^## \d{4}-\d{2}-\d{2} \d{2}:\d{2}\s*$")
+    _DIARY_ENTRY_HEADING_RE = re.compile(r"(?m)^## \d{4}-\d{2}-\d{2}(?: \d{2}:\d{2})?\s*$")
     SUBCONSCIOUS_SUMMARY_SCOPES = ("yearly", "monthly", "weekly")
     SUBCONSCIOUS_SUMMARY_CHARS_PER_SCOPE = 2000
 
@@ -875,8 +875,7 @@ class MemoryHandler:
         if not consolidated:
             return False
 
-        headings = self._DIARY_ENTRY_HEADING_RE.findall(raw_text)
-        heading = headings[-1].strip() if headings else f"## {date_key} 23:59"
+        heading = f"## {date_key}"
         new_bytes = f"\n{heading}\n\n{consolidated.rstrip()}\n".encode("utf-8")
 
         raw_archive_path = self._daily_raw_path(target_date)

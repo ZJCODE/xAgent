@@ -100,7 +100,7 @@ async def _run_live_consolidation(diary_path: Path, config_dir: Path) -> None:
         ),
     )
     consolidated = await llm.consolidate_daily_diary(raw_text, journal_date)
-    after = audit_diary_text(f"## {journal_date} 23:59\n\n{consolidated}", label=f"{diary_path.name} (consolidated)")
+    after = audit_diary_text(f"## {journal_date}\n\n{consolidated}", label=f"{diary_path.name} (consolidated)")
     print()
     _print_report(after)
     ratio = (len(consolidated) / len(raw_text)) if raw_text else 0.0
