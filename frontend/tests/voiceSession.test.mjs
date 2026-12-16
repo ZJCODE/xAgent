@@ -81,3 +81,10 @@ test('ending while a continuous ticket is pending cancels its microphone intent'
   grant({session_id:'late',token:'late'});await flush();
   assert.equal(h.connections.length,0);assert.equal(h.controller.state.started,false);assert.equal(h.controller.state.connection,'idle');assert.equal(h.clients[0].closed,true);
 });
+test('browser voice connects same-origin over wss on https pages even when api_url is local http',async(t)=>{
+  const h=harness(t);
+  globalThis.window={location:{protocol:'https:',origin:'https://xagent.example.com'}};
+  await h.controller.open();
+  assert.equal(h.controller.state.connection,'live');
+  assert.equal(h.connections[0],'wss://xagent.example.com/ws/voice/test?token=voice_once');
+});

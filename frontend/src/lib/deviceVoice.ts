@@ -49,7 +49,7 @@ export function browserVoiceSocketUrl(apiUrl: string, sessionId: string, token: 
 
 export function assertSocketAllowedOnPage(socketUrl: string, pageProtocol: string): void {
   if (pageProtocol === "https:" && socketUrl.startsWith("ws:")) {
-    throw new Error("This page is HTTPS, so the voice socket must use WSS. Point web.api_url at the https devices host.");
+    throw new Error("This page is HTTPS, so the voice socket must use WSS.");
   }
 }
 

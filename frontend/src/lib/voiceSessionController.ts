@@ -69,7 +69,11 @@ export class VoiceSessionController {
       const ticket = await this.deps.ticket();
       if (!this.current(epoch)) return;
       const audio = this.audio ?? this.newAudio();
-      const ready = await audio.connect(browserVoiceSocketUrl(this.apiUrl || status.api_url || '', ticket.session_id, ticket.token), window.location.protocol);
+      const pageOrigin = typeof window !== 'undefined' && window.location?.origin && window.location.origin !== 'null'
+        ? window.location.origin
+        : '';
+      const voiceBaseUrl = pageOrigin || this.apiUrl || status.api_url || '';
+      const ready = await audio.connect(browserVoiceSocketUrl(voiceBaseUrl, ticket.session_id, ticket.token), window.location.protocol);
       if (!this.current(epoch)) return;
       this.update({connection: 'live', codec: ready.codec, error: ''});
       this.stableTimer = setTimeout(() => { this.failures = 0; }, 10000);
