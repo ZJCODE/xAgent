@@ -11,6 +11,22 @@ and use its paired devices. No device-access switch, caller list, or per-device
 access configuration is needed; adding a device does not require an Agent restart.
 Optional user-facing labels can be edited in **Agent → Devices → Edit details**.
 
+On the Agent host, run one of these commands with the Agent and API running.
+Copy the printed install command to the target computer.
+
+```sh
+xagent device pair linux --url wss://agent.example.com:8443
+xagent device pair mac
+xagent device pair                    # custom device, prints a code
+```
+
+Use the default address on the same machine. For another machine, pass
+`--url` with a reachable WSS domain or IP and the external port (omit 443).
+Use `--agent NAME` to select an Agent. Each code lasts five minutes and replaces
+the previous unused code, including one generated in the Web UI. Keep the output private.
+Linux and Mac default to read-only access. Add `--mode operator` for workspace
+access or `--mode full` for shell access shared by all Agent users.
+
 In **Settings → Devices**, choose [Linux](linux-node.md), [Mac](mac-node.md) or
 **Custom device**. The bundled clients reserve the metadata kinds
 `linux-node` and `mac-node` for a pairing-only first connection

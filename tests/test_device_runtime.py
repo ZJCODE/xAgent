@@ -462,6 +462,45 @@ class DeviceRuntimeTests(unittest.IsolatedAsyncioTestCase):
                 process.terminate()
             await asyncio.wait_for(process.communicate(), 5)
 
+    async def test_cli_pair_uses_live_runtime_and_preserves_code_on_invalid_requests(self):
+        from contextlib import redirect_stderr, redirect_stdout
+        from io import StringIO
+
+        from xagent.interfaces.cli import main
+
+        host, _, root, url = await self.start_host([], seed_credentials=False)
+
+        def run(*args, expected=0):
+            out, err = StringIO(), StringIO()
+            with patch("xagent.interfaces.cli.devices.runtime_dir", return_value=root), redirect_stdout(out), redirect_stderr(err):
+                result = main(["device", "pair", *args])
+            self.assertEqual(result, expected, err.getvalue())
+            self.assertEqual(len(out.getvalue().splitlines()), int(expected == 0))
+            return out.getvalue().strip(), err.getvalue()
+
+        code, info = await asyncio.to_thread(run)
+        self.assertIn(url, info)
+        self.assertTrue(host.device_service._valid_pairing(code))
+        for address in ("ws://example.com", "wss://host/$(id)", "wss://a@host", "wss://host:65536"):
+            await asyncio.to_thread(run, "linux", "--url", address, expected=1)
+        with patch("xagent.interfaces.server.device_admin.node_checksums", return_value={}):
+            await asyncio.to_thread(run, "mac", expected=1)
+        self.assertTrue(host.device_service._valid_pairing(code))
+
+        builds = {key: "a" * 64 for key in ("amd64", "arm64", "mac-amd64", "mac-arm64")}
+        with patch("xagent.interfaces.server.device_admin.node_checksums", return_value=builds):
+            mac, _ = await asyncio.to_thread(run, "mac")
+            self.assertFalse(host.device_service._valid_pairing(code))
+            self.assertTrue(mac.startswith("(u=" + url.replace("ws:", "http:") + "/api/mac-node;"))
+            self.assertTrue(mac.endswith('sh "$u")'))
+            linux, warning = await asyncio.to_thread(run, "linux", "--mode", "full",
+                                                     "--url", "wss://agent.example.com:8443/base/")
+            self.assertIn("shell access", warning)
+            self.assertTrue(linux.startswith("(u=https://agent.example.com:8443/base/api/linux-node;"))
+            self.assertIn('curl -fsS "$u"', linux)
+            self.assertTrue(linux.endswith('sh "$u" full)'))
+            self.assertTrue(host.device_service._valid_pairing(linux.split("CODE=")[1].split()[0]))
+
     async def test_pairing_needs_no_config_and_all_callers_can_use_devices(self):
         host, _, root, url = await self.start_host([], seed_credentials=False)
         service = host.device_service

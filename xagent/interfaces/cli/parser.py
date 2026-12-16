@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import sys
 
-from . import agent_runtime, agents, processes_status, runtime, setup, update
+from . import agent_runtime, agents, devices, processes_status, runtime, setup, update
 
 
 class XAgentArgumentParser(argparse.ArgumentParser):
@@ -41,6 +41,7 @@ class XAgentArgumentParser(argparse.ArgumentParser):
             "  chat        Chat in the terminal",
             "  web         Manage the browser web UI",
             "  voice       Configure shared voice settings",
+            "  device      Generate a device pairing command or code",
             "  channel     Connect or disconnect one channel for this run",
             "",
             "Keep Running:",
@@ -76,6 +77,7 @@ class XAgentArgumentParser(argparse.ArgumentParser):
             "  xagent voice setup",
             "  xagent weixin setup",
             "  xagent start",
+            "  xagent device pair linux",
             "  xagent channel weixin connect",
             "  xagent channel weixin disconnect",
             "  xagent config show",
@@ -262,6 +264,18 @@ def build_parser() -> argparse.ArgumentParser:
         channel_setup = channel_sub.add_parser("setup", help=f"Configure {channel}")
         add_arguments(channel_setup)
         channel_setup.set_defaults(handler=setup_handler)
+
+    device = subparsers.add_parser("device", help="Pair devices")
+    actions = device.add_subparsers(dest="device_action", required=True)
+    pair = actions.add_parser("pair", help="Print a one-time install command or pairing code",
+                              description="Generate a one-time pairing code, replacing any unused code.")
+    pair.add_argument("platform", nargs="?", choices=("linux", "mac", "custom"), default="custom",
+                      help="Linux or Mac install command, or custom pairing code (default)")
+    pair.add_argument("--mode", choices=("observer", "operator", "full"),
+                      help="Node access shared by all Agent users (default: observer)")
+    pair.add_argument("--url", help="Device-facing Agent address, e.g. wss://agent.example.com:8443")
+    _add_agent_argument(pair)
+    pair.set_defaults(handler=devices.handle_pair)
 
     channel_parser = subparsers.add_parser("channel", help="Connect or disconnect one channel")
     channel_parser.add_argument("channel", choices=("api", "weixin", "feishu", "voice"), metavar="{api,weixin,feishu}")
