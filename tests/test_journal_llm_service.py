@@ -350,6 +350,23 @@ class JournalLLMServicePromptTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn(secret, redacted)
                 self.assertIn("[redacted]", redacted)
 
+    async def test_consolidate_daily_diary_strips_headings_and_redacts_secrets(self):
+        service = JournalLLMService(client=object())
+        secret = "fakeSecret98765"
+        with patch.object(
+            service,
+            "_call_text",
+            AsyncMock(return_value=f"## 2026-12-15 23:59\n\nMerged narrative with api_key={secret}."),
+        ) as call:
+            result = await service.consolidate_daily_diary(
+                f"## 2026-12-15 10:00\n\nRaw slice with Bearer {secret}",
+                "2026-12-15",
+            )
+        self.assertNotIn("## 2026-12-15", result)
+        self.assertNotIn(secret, result)
+        self.assertNotIn(secret, call.await_args.kwargs["user_prompt"])
+        self.assertIn("Merged narrative", result)
+
 
 if __name__ == "__main__":
     unittest.main()

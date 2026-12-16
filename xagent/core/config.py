@@ -171,6 +171,12 @@ class AgentConfig:
     DIARY_IDLE_DEBOUNCE_SECONDS = 900  # 15 minutes
     DIARY_HARD_BATCH_MULTIPLIER = 2
     DIARY_MAX_WAIT_IDLE_SECONDS = 300  # 5 minutes
+    # Consolidate completed multi-slice (or verbose) daily pages into one
+    # cohesive entry after the calendar day ends so recent_memory stays within budget.
+    DIARY_CONSOLIDATION_ENABLED = True
+    DIARY_CONSOLIDATION_LOOKBACK_DAYS = 7
+    DIARY_CONSOLIDATION_MIN_CHARS = 2000
+    DIARY_SUMMARY_SOURCE_MAX_CHARS = 32000
 
     # ------------------------------------------------------------------
     # Relationship memory (per-person judgments grounded in original experiences)

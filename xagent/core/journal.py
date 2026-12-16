@@ -120,6 +120,33 @@ class JournalLLMService:
             self.logger.error("Error generating %s summary: %s", period_type, exception)
             return ""
 
+    async def consolidate_daily_diary(
+        self,
+        source_content: str,
+        journal_date: str,
+    ) -> str:
+        """Merge a completed day's incremental slices into one cohesive daily entry."""
+        if not str(source_content or "").strip():
+            return ""
+
+        system_prompt = self.build_daily_consolidation_system_prompt()
+        user_prompt = self.build_daily_consolidation_user_prompt(
+            journal_date,
+            redact_credentials(source_content),
+        )
+        try:
+            raw = await self._call_text(
+                system_prompt=system_prompt,
+                user_prompt=user_prompt,
+            )
+            content = self._normalize_content(strip_diary_headings(self._normalize_content(raw)))
+            if not content or content == "<NO_ENTRY>":
+                return ""
+            return redact_credentials(content)
+        except Exception as exception:
+            self.logger.error("Error consolidating daily diary for %s: %s", journal_date, exception)
+            raise
+
     @staticmethod
     def build_diary_system_prompt() -> str:
         return AgentConfig.EXPERIENCE_PERSPECTIVE_RULES + """
@@ -184,6 +211,22 @@ Return only the summary text."""
     @staticmethod
     def build_summary_user_prompt(period_type: str, period_label: str, source_content: str) -> str:
         return f"""Generate a {period_type} summary for {period_label}:
+
+{source_content}"""
+
+    @staticmethod
+    def build_daily_consolidation_system_prompt() -> str:
+        return AgentConfig.EXPERIENCE_PERSPECTIVE_RULES + """
+Consolidate my incremental diary slices from one completed day into a single cohesive first-person daily entry, in the language natural to the source entries.
+Treat the source slices as evidence only. Merge recurring threads from across the day into one clean narrative arc (what started it, the decisive turning point or change of mind, the final outcome, and anything left open).
+Drop superseded intermediate drafts, repeated self-critiques, routine status checks, restarts, PIDs, test counts, commit hashes, commands, inventories, parameter tables, tracking numbers and `[redacted]` placeholders. Original messages and notes already store exact figures and procedures.
+Keep human moments, concrete details that bring the day back, promises, boundaries, shifts in how we relate, and honest uncertainty or hesitation when supported by the source. Preserve speaker attribution accurately.
+Aim for 300–800 characters for an ordinary day and at most ~1,500–1,800 characters for a packed day; a quiet day may take just a few sentences.
+Never invent events, moods, motives or closing morals. Do not end every thread with a lesson. Return only the consolidated diary body. Storage supplies the heading. No lists, JSON or commentary."""
+
+    @staticmethod
+    def build_daily_consolidation_user_prompt(journal_date: str, source_content: str) -> str:
+        return f"""Consolidate my completed daily diary for {journal_date} into one cohesive entry:
 
 {source_content}"""
 

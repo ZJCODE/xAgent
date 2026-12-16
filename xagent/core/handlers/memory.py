@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import threading
@@ -15,7 +16,7 @@ from ...utils.file_lock import acquire_file_lock, finish_write, hold_file_lock
 from ..config import AgentConfig
 from ..context.budget import Entries
 from ..experience import is_diary_trigger_message, is_memory_worthy, storage_cursor
-from ..journal_commits import JournalCommitStore, atomic_write_bytes, read_bytes
+from ..journal_commits import JournalCommitStore, JournalConflictError, atomic_write_bytes, digest, read_bytes
 from ...schemas import Message
 
 if TYPE_CHECKING:
@@ -32,7 +33,7 @@ class MemoryHandler:
     RECENT_DAYS = AgentConfig.DIARY_CONTEXT_DAYS
     RECENT_MAX_CHARS = AgentConfig.MEMORY_RECENT_MAX_CHARS
     DEFAULT_JOURNAL_SOURCE_CHARS = 24000  # Soft per-batch source budget; records remain intact.
-    EXISTING_TODAY_MAX_CHARS = 2400  # Recent context for detecting repeats.
+    EXISTING_TODAY_MAX_CHARS = 3600  # Recent context for detecting repeats.
     DIARY_OMITTED_NOTICE = "earlier diary omitted within recent window"
     _DIARY_HR_RE = re.compile(r"(?m)^---\s*$")
     _DIARY_ENTRY_HEADING_RE = re.compile(r"(?m)^## \d{4}-\d{2}-\d{2} \d{2}:\d{2}\s*$")
@@ -747,12 +748,15 @@ class MemoryHandler:
         return None
 
     async def _earlier_diary_entry(self, messages: List[dict], target_date: date) -> str:
-        """Recall one recent incident by a quoted phrase or distinctive technical name."""
+        """Recall one recent incident by quotes, technical names, or shared topic terms."""
+        from ..memory_projection import _extract_search_terms
+
         text = " ".join(str(m.get("content") or "") for m in messages if not m.get("already_journaled"))
         quotes = re.findall(r'[「“"]([^「」“”"\n]{4,80})[」”"]', text)
         names = re.findall(r"\b[a-zA-Z][a-zA-Z0-9]*(?:[-_.][a-zA-Z0-9]+)+\b", text)
-        terms = {term.casefold() for term in (*quotes, *names)}
-        if not terms:
+        high_signal = {term.casefold() for term in (*quotes, *names)}
+        topic_terms = {term.casefold() for term in _extract_search_terms(text)} - high_signal
+        if not high_signal and not topic_terms:
             return ""
         best, best_score = "", 0
         for days_back in range(1, 8):
@@ -760,10 +764,13 @@ class MemoryHandler:
             for entry in reversed(self._split_diary_entries(await self.memory.read_file(path))):
                 excerpt = self._diary_excerpt(entry)
                 folded = excerpt.casefold()
-                score = sum(len(term) for term in terms if term in folded)
+                score = (
+                    sum(len(term) * 2 for term in high_signal if term in folded)
+                    + sum(len(term) for term in topic_terms if term in folded)
+                )
                 if score > best_score:
                     best, best_score = excerpt, score
-        return best
+        return best if best_score >= 4 else ""
 
     @staticmethod
     def _diary_excerpt(entry: str) -> str:
@@ -807,6 +814,167 @@ class MemoryHandler:
     def _estimate_record_chars(record: dict) -> int:
         # Estimate: content length + header overhead (~120 chars for speaker/timestamp markers).
         return len(str(record.get("content", ""))) + 120
+
+    # ------------------------------------------------------------------
+    # Daily consolidation (merge completed day's slices into one entry)
+    # ------------------------------------------------------------------
+
+    async def consolidate_completed_dailies(
+        self,
+        today: Optional[date] = None,
+    ) -> int:
+        """Consolidate completed multi-slice or verbose daily pages within the lookback window.
+
+        Archives raw multi-slice files under ``memory/.daily_raw/`` before
+        atomically replacing the daily page via CAS. Manual edits to an already
+        consolidated page are never overwritten.
+        """
+        if not AgentConfig.DIARY_CONSOLIDATION_ENABLED:
+            return 0
+        if not callable(getattr(self.llm_service, "consolidate_daily_diary", None)):
+            return 0
+
+        current_day = today or date.today()
+        lookback = max(1, int(AgentConfig.DIARY_CONSOLIDATION_LOOKBACK_DAYS))
+        consolidated_count = 0
+        async with self._maintenance_guard(refresh_state=True):
+            healthy, _ = await self._recover_pending_commit_locked()
+            if not healthy:
+                return 0
+            for days_back in range(lookback, 0, -1):
+                target_date = current_day - timedelta(days=days_back)
+                if await self._consolidate_single_day_locked(target_date):
+                    consolidated_count += 1
+        return consolidated_count
+
+    async def _consolidate_single_day_locked(self, target_date: date) -> bool:
+        daily_path = self.memory.daily_path(target_date)
+        old_bytes = await asyncio.to_thread(read_bytes, daily_path)
+        if not old_bytes:
+            return False
+
+        raw_text = old_bytes.decode("utf-8", errors="replace").strip()
+        if not raw_text:
+            return False
+
+        date_key = target_date.isoformat()
+        state = await asyncio.to_thread(self._load_consolidation_state_sync)
+        if date_key in state:
+            # Already consolidated (or manually edited afterward): leave untouched.
+            return False
+
+        entries = self._split_diary_entries(raw_text)
+        min_chars = max(1, int(AgentConfig.DIARY_CONSOLIDATION_MIN_CHARS))
+        if len(entries) < 2 and len(raw_text) <= min_chars:
+            return False
+
+        if await self._has_pending_messages_for_date(target_date):
+            return False
+
+        consolidated = await self._consolidate_source_bounded(raw_text, date_key)
+        if not consolidated:
+            return False
+
+        headings = self._DIARY_ENTRY_HEADING_RE.findall(raw_text)
+        heading = headings[-1].strip() if headings else f"## {date_key} 23:59"
+        new_bytes = f"\n{heading}\n\n{consolidated.rstrip()}\n".encode("utf-8")
+
+        raw_archive_path = self._daily_raw_path(target_date)
+        try:
+            async with self.memory._write_lock:
+                if not raw_archive_path.exists():
+                    await finish_write(
+                        asyncio.to_thread(atomic_write_bytes, raw_archive_path, old_bytes),
+                        logger=logger,
+                    )
+                await finish_write(
+                    asyncio.to_thread(
+                        atomic_write_bytes,
+                        daily_path,
+                        new_bytes,
+                        expected=old_bytes,
+                    ),
+                    logger=logger,
+                )
+        except JournalConflictError:
+            logger.warning("Skipping daily consolidation for %s: file changed concurrently", date_key)
+            return False
+
+        state[date_key] = {
+            "raw_sha256": digest(old_bytes),
+            "consolidated_sha256": digest(new_bytes),
+            "raw_entries": len(entries),
+            "raw_chars": len(raw_text),
+            "consolidated_chars": len(consolidated),
+            "consolidated_at": datetime.now().astimezone().isoformat(),
+        }
+        await finish_write(
+            asyncio.to_thread(self._save_consolidation_state_sync, state),
+            logger=logger,
+        )
+        logger.info(
+            "Consolidated daily diary %s: %d slices, %d → %d chars",
+            date_key, len(entries), len(raw_text), len(consolidated),
+        )
+        return True
+
+    async def _consolidate_source_bounded(self, raw_text: str, date_key: str) -> str:
+        max_chars = max(4000, int(AgentConfig.DIARY_SUMMARY_SOURCE_MAX_CHARS))
+        if len(raw_text) <= max_chars:
+            return (await self.llm_service.consolidate_daily_diary(raw_text, date_key)).strip()
+
+        chunks = self._chunk_sections(self._split_diary_entries(raw_text), max_chars, separator="\n\n")
+        partials: list[str] = []
+        for chunk in chunks:
+            part = (await self.llm_service.consolidate_daily_diary(chunk, date_key)).strip()
+            if part:
+                partials.append(part)
+        if not partials:
+            return ""
+        if len(partials) == 1:
+            return partials[0]
+        return (await self.llm_service.consolidate_daily_diary("\n\n".join(partials), date_key)).strip()
+
+    async def _has_pending_messages_for_date(self, target_date: date) -> bool:
+        latest_cursor = await self.message_storage.get_latest_message_cursor()
+        if latest_cursor <= self._last_processed_message_id:
+            return False
+        probe_end = min(latest_cursor, self._last_processed_message_id + max(16, self.diary_write_batch))
+        pending = await self.message_storage.get_messages_in_cursor_range(
+            start_exclusive=self._last_processed_message_id,
+            end_inclusive=probe_end,
+        )
+        for message in pending:
+            dt = self._local_datetime(message.timestamp)
+            if dt is not None and dt.date() <= target_date:
+                return True
+        return False
+
+    def _daily_raw_path(self, target_date: date) -> Path:
+        return (
+            self.memory.root
+            / ".daily_raw"
+            / str(target_date.year)
+            / f"{target_date.year}-{target_date.month:02d}"
+            / f"{target_date.isoformat()}.md"
+        )
+
+    def _consolidation_state_path(self) -> Path:
+        return self.memory.root / ".daily_consolidated.json"
+
+    def _load_consolidation_state_sync(self) -> dict:
+        raw = read_bytes(self._consolidation_state_path())
+        if not raw:
+            return {}
+        try:
+            parsed = json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+
+    def _save_consolidation_state_sync(self, state: dict) -> None:
+        payload = (json.dumps(state, ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode("utf-8")
+        atomic_write_bytes(self._consolidation_state_path(), payload)
 
     # ------------------------------------------------------------------
     # Summary auto-generation
@@ -861,34 +1029,128 @@ class MemoryHandler:
         return current_day.year, current_day.month - 1
 
     async def _generate_weekly(self, week_start: date, week_end: date) -> bool:
-        source = await self.memory.search_date_range(
-            start=week_start.isoformat(),
-            end=week_end.isoformat(),
-        )
-        return await self._write_summary(
-            source, "weekly", f"{week_start.isoformat()} to {week_end.isoformat()}",
+        sections: list[str] = []
+        current = week_start
+        while current <= week_end:
+            text = (await self.memory.read_file(self.memory.daily_path(current))).strip()
+            if text:
+                sections.append(f"[daily {current.isoformat()}]\n{text}")
+            current += timedelta(days=1)
+        return await self._write_summary_sections(
+            sections, "weekly", f"{week_start.isoformat()} to {week_end.isoformat()}",
             self.memory.weekly_path(week_start, week_end),
         )
 
     async def _generate_monthly(self, year: int, month: int) -> bool:
+        """Build a monthly summary from in-month weekly summaries plus uncovered edge days."""
         import calendar
 
         first = date(year, month, 1)
         last = date(year, month, calendar.monthrange(year, month)[1])
-        source = await self.memory.search_date_range(
-            start=first.isoformat(),
-            end=last.isoformat(),
+        covered_days: set[date] = set()
+        dated_sections: list[tuple[date, str]] = []
+
+        cursor = first
+        seen_weeks: set[tuple[date, date]] = set()
+        while cursor <= last:
+            w_start, w_end = self.memory.week_range_for(cursor)
+            if (w_start, w_end) not in seen_weeks:
+                seen_weeks.add((w_start, w_end))
+                if w_start >= first and w_end <= last:
+                    text = (await self.memory.read_file(self.memory.weekly_path(w_start, w_end))).strip()
+                    if text:
+                        dated_sections.append((
+                            w_start,
+                            f"[weekly {w_start.isoformat()} to {w_end.isoformat()}]\n{text}",
+                        ))
+                        day = w_start
+                        while day <= w_end:
+                            covered_days.add(day)
+                            day += timedelta(days=1)
+            cursor += timedelta(days=1)
+
+        day = first
+        while day <= last:
+            if day not in covered_days:
+                text = (await self.memory.read_file(self.memory.daily_path(day))).strip()
+                if text:
+                    dated_sections.append((day, f"[daily {day.isoformat()}]\n{text}"))
+            day += timedelta(days=1)
+
+        dated_sections.sort(key=lambda item: item[0])
+        sections = [section for _, section in dated_sections]
+        return await self._write_summary_sections(
+            sections, "monthly", f"{year}-{month:02d}", self.memory.monthly_path(year, month),
         )
-        return await self._write_summary(source, "monthly", f"{year}-{month:02d}", self.memory.monthly_path(year, month))
 
     async def _generate_yearly(self, year: int) -> bool:
-        parts: list[str] = []
+        sections: list[str] = []
         for month in range(1, 13):
-            text = await self.memory.read_file(self.memory.monthly_path(year, month))
-            if text.strip():
-                parts.append(f"# {year}-{month:02d}\n\n{text}")
-        source = "\n\n".join(parts)
-        return await self._write_summary(source, "yearly", str(year), self.memory.yearly_path(year))
+            text = (await self.memory.read_file(self.memory.monthly_path(year, month))).strip()
+            if text:
+                sections.append(f"# {year}-{month:02d}\n\n{text}")
+        return await self._write_summary_sections(
+            sections, "yearly", str(year), self.memory.yearly_path(year),
+        )
+
+    async def _write_summary_sections(
+        self,
+        sections: list[str],
+        period: str,
+        label: str,
+        path: Path,
+    ) -> bool:
+        if not sections:
+            return False
+        separator = "\n\n" if period == "yearly" else "\n---\n"
+        max_chars = max(4000, int(AgentConfig.DIARY_SUMMARY_SOURCE_MAX_CHARS))
+        combined = separator.join(sections)
+        if len(combined) <= max_chars:
+            return await self._write_summary(combined, period, label, path)
+
+        chunks = self._chunk_sections(sections, max_chars, separator=separator)
+        partials: list[str] = []
+        for idx, chunk in enumerate(chunks, 1):
+            partial = await self.llm_service.generate_summary(
+                chunk, period, f"{label} (part {idx}/{len(chunks)})",
+            )
+            if partial:
+                partials.append(partial)
+        if not partials:
+            return False
+        if len(partials) == 1:
+            await self.memory.write_summary(path, partials[0])
+            logger.info("Generated %s summary: %s", period, label)
+            return True
+        return await self._write_summary("\n\n".join(partials), period, label, path)
+
+    @staticmethod
+    def _chunk_sections(sections: list[str], max_chars: int, *, separator: str = "\n\n") -> list[str]:
+        chunks: list[str] = []
+        current: list[str] = []
+        current_len = 0
+        sep_len = len(separator)
+        for section in sections:
+            piece = section.strip()
+            if not piece:
+                continue
+            if len(piece) > max_chars:
+                if current:
+                    chunks.append(separator.join(current))
+                    current, current_len = [], 0
+                for start in range(0, len(piece), max_chars):
+                    chunks.append(piece[start:start + max_chars])
+                continue
+            added = len(piece) + (sep_len if current else 0)
+            if current and current_len + added > max_chars:
+                chunks.append(separator.join(current))
+                current, current_len = [piece], len(piece)
+            else:
+                current.append(piece)
+                current_len += added
+        if current:
+            chunks.append(separator.join(current))
+        return chunks
 
     async def _write_summary(self, source: str, period: str, label: str, path: Path) -> bool:
         if not source.strip():
@@ -909,6 +1171,7 @@ class MemoryHandler:
         self._maintenance_requested = True
         if today is not None:
             for due, generate in (
+                (AgentConfig.DIARY_CONSOLIDATION_ENABLED, self.consolidate_completed_dailies),
                 (today.weekday() == 0, self.generate_previous_weekly_summary_if_missing),
                 (today.day == 1, self.generate_previous_monthly_summary_if_missing),
                 (today.month == 1 and today.day == 1, self.generate_previous_yearly_summary_if_missing),

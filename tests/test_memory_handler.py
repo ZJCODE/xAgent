@@ -1492,6 +1492,121 @@ class MemoryHandlerTests(unittest.IsolatedAsyncioTestCase):
         text = await self.memory.read_file(self.memory.daily_path(yesterday_late.date()))
         self.assertIn("last thought before midnight", text)
 
+    async def test_consolidate_completed_dailies_merges_archives_and_is_idempotent(self):
+        from xagent.components.memory import diary_reader
+
+        today = date(2026, 12, 16)
+        yesterday = date(2026, 12, 15)
+        raw_page = (
+            "\n## 2026-12-15 04:38\n\nFirst slice about light trees.\n"
+            "\n## 2026-12-15 23:59\n\nFinal slice about sunrise poster.\n"
+        )
+        daily_path = self.memory.daily_path(yesterday)
+        daily_path.parent.mkdir(parents=True, exist_ok=True)
+        daily_path.write_text(raw_page, encoding="utf-8")
+
+        consolidation_calls = []
+
+        async def fake_consolidate(source, journal_date):
+            consolidation_calls.append((journal_date, source))
+            return "Merged day narrative covering light trees and sunrise poster."
+
+        self.llm.consolidate_daily_diary = fake_consolidate
+
+        count = await self.handler.consolidate_completed_dailies(today=today)
+        self.assertEqual(count, 1)
+        self.assertEqual(len(consolidation_calls), 1)
+        self.assertEqual(consolidation_calls[0][0], "2026-12-15")
+
+        updated = await self.memory.read_file(daily_path)
+        self.assertIn("## 2026-12-15 23:59", updated)
+        self.assertIn("Merged day narrative", updated)
+        self.assertEqual(updated.count("## "), 1)
+
+        raw_archive = self.handler._daily_raw_path(yesterday)
+        self.assertTrue(raw_archive.is_file())
+        self.assertEqual(raw_archive.read_text(encoding="utf-8"), raw_page)
+        # Hidden raw archive must never leak into diary browsing/search.
+        refs = [ref for _, ref, _ in diary_reader.pages(self.memory, "daily", yesterday, yesterday)]
+        self.assertEqual(refs, ["diary:2026-12-15"])
+
+        # Second run is a no-op (idempotent) and preserves subsequent manual edits.
+        daily_path.write_text(updated + "\nManual note by human.\n", encoding="utf-8")
+        self.assertEqual(await self.handler.consolidate_completed_dailies(today=today), 0)
+        self.assertEqual(len(consolidation_calls), 1)
+        self.assertIn("Manual note by human.", daily_path.read_text(encoding="utf-8"))
+
+    async def test_consolidate_skips_day_with_pending_messages_or_short_single_entry(self):
+        today = date(2026, 12, 16)
+        day_with_pending = date(2026, 12, 15)
+        short_day = date(2026, 12, 14)
+
+        for d, body in (
+            (day_with_pending, "\n## 2026-12-15 10:00\n\nSlice 1.\n\n## 2026-12-15 18:00\n\nSlice 2.\n"),
+            (short_day, "\n## 2026-12-14 20:00\n\nSingle brief note.\n"),
+        ):
+            p = self.memory.daily_path(d)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(body, encoding="utf-8")
+
+        # Unjournaled message still sitting on 2026-12-15 blocks consolidation of 2026-12-15.
+        self.storage.append(Message(
+            role=RoleType.USER,
+            sender_id="jun",
+            content="still pending from yesterday",
+            timestamp=datetime(2026, 12, 15, 23, 50, 0).timestamp(),
+        ))
+        self.llm.consolidate_daily_diary = AsyncMock(return_value="Consolidated")
+
+        self.assertEqual(await self.handler.consolidate_completed_dailies(today=today), 0)
+        self.llm.consolidate_daily_diary.assert_not_awaited()
+
+    async def test_monthly_summary_prefers_in_month_weeklies_and_fills_uncovered_days(self):
+        # April 2026: Mon 2026-04-06 .. Sun 2026-04-12 is a full in-month ISO week.
+        await self.memory.append_daily("Edge day April 2", target_date=date(2026, 4, 2))
+        await self.memory.append_daily("Covered daily April 8", target_date=date(2026, 4, 8))
+        await self.memory.write_summary(
+            self.memory.weekly_path(date(2026, 4, 6), date(2026, 4, 12)),
+            "Weekly recap for April 6-12",
+        )
+
+        generated = await self.handler.generate_previous_monthly_summary_if_missing(today=date(2026, 5, 1))
+        self.assertTrue(generated)
+        self.assertEqual(len(self.llm.summary_calls), 1)
+        source, period, label = self.llm.summary_calls[0]
+        self.assertEqual((period, label), ("monthly", "2026-04"))
+        self.assertIn("Edge day April 2", source)
+        self.assertIn("Weekly recap for April 6-12", source)
+        self.assertNotIn("Covered daily April 8", source)
+
+    async def test_oversized_summary_source_chunks_and_reduces_within_budget(self):
+        today = date(2026, 5, 18)
+        for day_offset in range(7):
+            day = date(2026, 5, 11) + timedelta(days=day_offset)
+            await self.memory.append_daily(f"Day {day_offset} " + ("内容" * 800), target_date=day)
+
+        with patch.object(AgentConfig, "DIARY_SUMMARY_SOURCE_MAX_CHARS", 4000):
+            generated = await self.handler.generate_previous_weekly_summary_if_missing(today=today)
+
+        self.assertTrue(generated)
+        # Multiple partial chunk summaries + 1 final reduction call.
+        self.assertGreaterEqual(len(self.llm.summary_calls), 3)
+        self.assertEqual(self.llm.summary_calls[-1][2], "2026-05-11 to 2026-05-17")
+
+    async def test_earlier_diary_entry_recalls_chinese_topic_without_quotes(self):
+        target_day = date(2026, 12, 16)
+        yesterday = date(2026, 12, 15)
+        await self.memory.append_daily(
+            "昨晚和 Jun 讨论了灯阵布局和日出海报的声波样式，还没量灯杆高度。",
+            target_date=yesterday,
+        )
+        recalled = await self.handler._earlier_diary_entry(
+            [{"content": "今天我们继续聊一下灯阵布局和灯杆高度的问题"}],
+            target_day,
+        )
+        self.assertIn("灯阵布局", recalled)
+        self.assertIn("灯杆高度", recalled)
+
 
 if __name__ == "__main__":
     unittest.main()
