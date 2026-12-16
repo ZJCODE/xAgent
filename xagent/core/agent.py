@@ -66,6 +66,7 @@ from .providers import (
     PROVIDER_OPENAI,
     ReasoningConfig,
     default_model_max_tokens,
+    diary_reasoning_config,
     maintenance_reasoning_config,
     model_api_uses_anthropic_client,
     normalize_model_api,
@@ -196,6 +197,11 @@ class Agent:
             model_api=self.model_api,
             max_tokens=min(self.model_max_tokens, AgentConfig.JOURNAL_MAX_TOKENS),
             reasoning=self.maintenance_reasoning,
+            consolidation_reasoning=diary_reasoning_config(
+                self.reasoning,
+                provider_name=self.provider_name,
+                model=self.model,
+            ),
         )
         self.memory_handler = MemoryHandler(
             memory=self.markdown_memory,

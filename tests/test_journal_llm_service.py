@@ -367,6 +367,58 @@ class JournalLLMServicePromptTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(secret, call.await_args.kwargs["user_prompt"])
         self.assertIn("Merged narrative", result)
 
+    def test_diary_system_prompt_sets_four_layer_division_and_no_redacted_rule(self):
+        prompt = JournalLLMService.build_diary_system_prompt()
+        self.assertIn("Original messages and notes already store", prompt)
+        self.assertIn("1–3 sentences or one short paragraph", prompt)
+        self.assertIn("never copy `[redacted]` placeholders", prompt)
+        self.assertIn("do not repeat a self-critique", prompt)
+
+    async def test_consolidate_and_summary_use_consolidation_reasoning_when_enabled(self):
+        from xagent.core.providers import ReasoningConfig
+
+        class FakeModelClient:
+            instances = []
+
+            def __init__(self, **kwargs):
+                self.kwargs = kwargs
+                self.calls = []
+                FakeModelClient.instances.append(self)
+
+            async def call(self, messages, tool_specs, instructions=None, **kwargs):
+                self.calls.append((messages, tool_specs, instructions, kwargs))
+                return ReplyType.SIMPLE_REPLY, "Clean consolidated text."
+
+        service = JournalLLMService(
+            client=object(),
+            model="claude-opus-4-6",
+            provider_name="anthropic",
+            reasoning=ReasoningConfig(enabled=True, effort="high"),
+        )
+        self.assertEqual(service.reasoning, ReasoningConfig(enabled=False))
+        self.assertEqual(service.consolidation_reasoning, ReasoningConfig(enabled=True, effort="low"))
+
+        with patch("xagent.core.handlers.model.ModelClient", FakeModelClient):
+            await service.format_diary_entry(
+                [{"role": "user", "sender_id": "jun", "content": "hello"}],
+                "2026-12-15",
+            )
+            await service.consolidate_daily_diary("## 2026-12-15 10:00\n\nSlice", "2026-12-15")
+            await service.generate_summary(
+                source_content="## 2026-12-15\n\nEntry",
+                period_type="weekly",
+                period_label="2026-12-14 to 2026-12-20",
+            )
+
+        self.assertEqual(len(FakeModelClient.instances), 2)
+        self.assertEqual(FakeModelClient.instances[0].kwargs["reasoning"], ReasoningConfig(enabled=False))
+        self.assertEqual(
+            FakeModelClient.instances[1].kwargs["reasoning"],
+            ReasoningConfig(enabled=True, effort="low"),
+        )
+        self.assertEqual(len(FakeModelClient.instances[0].calls), 1)
+        self.assertEqual(len(FakeModelClient.instances[1].calls), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

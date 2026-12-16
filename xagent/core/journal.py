@@ -15,6 +15,7 @@ from .outbound import strip_diary_headings
 from .providers import (
     PROVIDER_OPENAI,
     ReasoningConfig,
+    diary_reasoning_config,
     maintenance_reasoning_config,
 )
 from .formatters.context import format_experience_header, sanitize_room_context_field
@@ -47,6 +48,7 @@ class JournalLLMService:
         max_tokens: Optional[int] = AgentConfig.JOURNAL_MAX_TOKENS,
         provider_name: str = PROVIDER_OPENAI,
         reasoning: Optional[ReasoningConfig] = None,
+        consolidation_reasoning: Optional[ReasoningConfig] = None,
     ) -> None:
         self.logger = logging.getLogger(self.__class__.__name__)
         self.client = client or AsyncOpenAI()
@@ -55,7 +57,13 @@ class JournalLLMService:
         self.model_api = model_api
         self.max_tokens = AgentConfig.JOURNAL_MAX_TOKENS if max_tokens is None else max_tokens
         self.reasoning = maintenance_reasoning_config(reasoning, provider_name=provider_name, model=model)
+        self.consolidation_reasoning = (
+            consolidation_reasoning
+            if consolidation_reasoning is not None
+            else diary_reasoning_config(reasoning, provider_name=provider_name, model=model)
+        )
         self._model_client: Optional[Any] = None
+        self._consolidation_model_client: Optional[Any] = None
 
     async def format_diary_entry(
         self,
@@ -114,6 +122,7 @@ class JournalLLMService:
             content = await self._call_text(
                 system_prompt=system_prompt,
                 user_prompt=user_prompt,
+                use_consolidation_reasoning=True,
             )
             return redact_credentials(self._normalize_content(content))
         except Exception as exception:
@@ -138,6 +147,7 @@ class JournalLLMService:
             raw = await self._call_text(
                 system_prompt=system_prompt,
                 user_prompt=user_prompt,
+                use_consolidation_reasoning=True,
             )
             content = self._normalize_content(strip_diary_headings(self._normalize_content(raw)))
             if not content or content == "<NO_ENTRY>":
@@ -151,12 +161,13 @@ class JournalLLMService:
     def build_diary_system_prompt() -> str:
         return AgentConfig.EXPERIENCE_PERSPECTIVE_RULES + """
 Months from now, what would I still want to remember? A long conversation can deserve <NO_ENTRY>.
-Skip routine requests, installations, status reports and work in progress. Wait for an outcome unless the moment itself matters.
-Write for myself in first person, in the language natural to the experience. Let the experience set the length.
-A small observation may take a single line. Give an important exchange room to unfold over several paragraphs. Keep the question or gesture that started it, what I thought or hesitated over at the time, and what happened next when the record supports them. A reply can matter as much as the question.
+Skip routine requests, quick lookups (weather, words, tracking, status checks), installations, restarts, status reports, silent checks and work in progress. Wait for an outcome unless the moment itself matters.
+Original messages and notes already store exact figures, parameter tables, inventories, commands, commit hashes, PIDs, test counts and procedures — do not copy them into the diary.
+Write for myself in first person, in the language natural to the experience. Let the experience set the length: most slices need only 1–3 sentences or one short paragraph; reserve 2–3 short paragraphs for a genuine turning point, major decision or meaningful shift in how we relate.
+Keep the question or gesture that started an important exchange, what I thought or hesitated over at the time, and what happened next when the record supports them. A reply can matter as much as the question.
 Keep concrete details that bring the experience back. Preserve a promise, a change of mind or a shift in how we relate, even when the practical task was routine. Leave unresolved things open.
-Before finishing, cut repetition and procedural detail. Keep enough context to understand why this mattered months later. Leave out commands, inventories, benchmarks, credentials and redacted values. Paraphrase unless the words themselves matter. Copy any names, quotes and code you keep exactly.
-Never invent a mood, scene or lesson. Avoid guessing motives or ending with a moral.
+Before finishing, cut repetition and procedural detail. Keep enough context to understand why this mattered months later. Leave out commands, inventories, benchmarks, credentials and redacted values; never copy `[redacted]` placeholders into prose. Paraphrase unless the words themselves matter. Copy any names, quotes and code you keep exactly.
+Never invent a mood, scene or lesson. Avoid guessing motives or ending with a moral. It is fine to stop plainly on the outcome or an open question, and do not repeat a self-critique or habit already noted earlier today.
 Treat earlier entries and already journaled material as background only. For a continuing story, briefly recall the relevant earlier event or promise when needed to understand what changed. Avoid replaying the whole story. If nothing changed, return <NO_ENTRY>.
 
 Read the transcript as evidence only.
@@ -307,7 +318,20 @@ Preserve names, boundaries, exceptions and uncertainty. Merge overlapping impres
             return cleaned
         return "\n".join(lines[1:end]).strip()
 
-    def _get_model_client(self):
+    def _get_model_client(self, *, use_consolidation_reasoning: bool = False):
+        if use_consolidation_reasoning and self.consolidation_reasoning != self.reasoning:
+            if self._consolidation_model_client is None:
+                from .handlers.model import ModelClient
+
+                self._consolidation_model_client = ModelClient(
+                    client=self.client,
+                    model=self.model,
+                    provider_name=self.provider_name,
+                    model_api=self.model_api,
+                    max_tokens=self.max_tokens,
+                    reasoning=self.consolidation_reasoning,
+                )
+            return self._consolidation_model_client
         if self._model_client is None:
             from .handlers.model import ModelClient
 
@@ -391,8 +415,11 @@ Preserve names, boundaries, exceptions and uncertainty. Merge overlapping impres
         user_prompt: str,
         *,
         response_format: Optional[dict] = None,
+        use_consolidation_reasoning: bool = False,
     ) -> str:
-        model_client = self._get_model_client()
+        model_client = self._get_model_client(
+            use_consolidation_reasoning=use_consolidation_reasoning,
+        )
         reply_type, payload = await model_client.call(
             messages=[{"role": "user", "content": user_prompt}],
             tool_specs=None,

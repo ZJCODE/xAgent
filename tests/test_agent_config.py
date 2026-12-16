@@ -1861,3 +1861,40 @@ class SubconsciousIntervalConfigTests(unittest.TestCase):
         for value in (-1, True, '30', float('nan'), 1.5):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 self.validate_agent({'subconscious_interval_seconds': value})
+
+
+class DiaryReasoningConfigTests(unittest.TestCase):
+    def test_diary_reasoning_uses_low_effort_when_reasoning_enabled(self):
+        from xagent.core.providers import ReasoningConfig, diary_reasoning_config
+
+        self.assertEqual(
+            diary_reasoning_config(
+                ReasoningConfig(enabled=True, effort="high"),
+                provider_name="anthropic",
+                model="claude-opus-4-6",
+            ),
+            ReasoningConfig(enabled=True, effort="low"),
+        )
+        self.assertEqual(
+            diary_reasoning_config(
+                ReasoningConfig(enabled=True, budget_tokens=4096),
+                provider_name="qwen",
+                model="qwen3-max",
+            ),
+            ReasoningConfig(enabled=True, budget_tokens=1024),
+        )
+        self.assertEqual(
+            diary_reasoning_config(
+                ReasoningConfig(enabled=False),
+                provider_name="anthropic",
+                model="claude-opus-4-6",
+            ),
+            ReasoningConfig(enabled=False),
+        )
+        self.assertIsNone(
+            diary_reasoning_config(None, provider_name="openai", model="gpt-5.4")
+        )
+        self.assertEqual(
+            diary_reasoning_config(None, provider_name="deepseek", model="deepseek-chat"),
+            ReasoningConfig(enabled=True, effort="low"),
+        )

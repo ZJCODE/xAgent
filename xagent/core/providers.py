@@ -146,6 +146,34 @@ def maintenance_reasoning_config(
     return ReasoningConfig(enabled=False)
 
 
+def diary_reasoning_config(
+    reasoning: Optional[ReasoningConfig],
+    *, provider_name: Optional[str] = None, model: Optional[str] = None,
+) -> Optional[ReasoningConfig]:
+    """Use low-effort reasoning for low-frequency diary consolidation and summaries.
+
+    Respects explicit ``enabled=False`` unless the model requires reasoning, and
+    never injects unconfigured reasoning controls onto arbitrary providers.
+    """
+    provider = normalize_provider_name(provider_name)
+    if _requires_reasoning(provider, model):
+        return ReasoningConfig(enabled=True, effort="low")
+    if reasoning is None:
+        if provider == PROVIDER_DEEPSEEK:
+            return ReasoningConfig(enabled=True, effort="low")
+        return None
+    if not reasoning.enabled:
+        return ReasoningConfig(enabled=False)
+    capability = reasoning_capability(provider, model=model)
+    if "effort" in capability.controls and REASONING_EFFORT_LOW in capability.effort_values:
+        return ReasoningConfig(enabled=True, effort=REASONING_EFFORT_LOW)
+    if "budget_tokens" in capability.controls:
+        minimum = capability.min_budget_tokens or 1
+        budget = reasoning.budget_tokens if reasoning.budget_tokens is not None else max(1024, minimum)
+        return ReasoningConfig(enabled=True, budget_tokens=max(minimum, min(budget, 1024)))
+    return ReasoningConfig(enabled=False)
+
+
 @dataclass(frozen=True)
 class ReasoningCapability:
     """Static controls known to work for a provider/API combination."""
