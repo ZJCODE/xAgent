@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, List, Optional
 from ...utils.file_lock import acquire_file_lock, finish_write, hold_file_lock
 from ..config import AgentConfig
 from ..context.budget import Entries
-from ..experience import is_memory_worthy, storage_cursor
+from ..experience import is_diary_trigger_message, is_memory_worthy, storage_cursor
 from ..journal_commits import JournalCommitStore, atomic_write_bytes, read_bytes
 from ...schemas import Message
 
@@ -71,6 +71,7 @@ class MemoryHandler:
         self._explicit_recent_limit = recent_max_chars is not None
         self.window_overlap = min(
             max(1, int(self.diary_write_batch * AgentConfig.MEMORY_WINDOW_OVERLAP_RATIO)),
+            AgentConfig.MEMORY_WINDOW_OVERLAP_MAX,
             self.diary_write_batch - 1,
         )
         self.max_journal_source_chars = self._positive_int(
@@ -384,28 +385,48 @@ class MemoryHandler:
             start_exclusive=start_exclusive,
             end_inclusive=end_inclusive,
         )
-        # Flush a full batch or a small tail that has waited long enough.
-        new_messages = [m for m in recent_messages
-                        if (storage_cursor(m.metadata) or 0)
-                        > self._last_processed_message_id]
-        if new_messages and not force and latest_message_id - self._last_processed_message_id < self.diary_write_batch - self.window_overlap:
-            oldest = min(m.timestamp for m in new_messages)
-            max_wait = AgentConfig.DIARY_MAX_WAIT_SECONDS
-            if max_wait <= 0 or datetime.now().timestamp() - oldest < max_wait:
-                return recovered
-        today = date.today()
-        old_content = await asyncio.to_thread(read_bytes, self.memory.daily_path(today))
+        checkpoint = self._last_processed_message_id
         if not recent_messages:
             # Jump checkpoint forward.  If messages were deleted (id gap),
             # leap to just before latest so the next cycle catches real data
             # instead of inching forward one window at a time.
+            today = date.today()
+            old_content = await asyncio.to_thread(read_bytes, self.memory.daily_path(today))
             jump_to = max(end_inclusive, latest_message_id - self.diary_write_batch)
             await self._prepare_and_commit_window(
                 today, old_content, "", start_exclusive, jump_to,
             )
             return False
 
-        checkpoint = self._last_processed_message_id
+        new_messages = [
+            m for m in recent_messages
+            if (storage_cursor(m.metadata) or 0) > checkpoint
+        ]
+        if new_messages and not force:
+            should_flush, defer_reason = await self._should_flush_diary_window(
+                new_messages,
+                checkpoint=checkpoint,
+                end_inclusive=end_inclusive,
+                latest_message_id=latest_message_id,
+            )
+            if not should_flush:
+                if defer_reason:
+                    self._last_maintenance["deferred_by"] = defer_reason
+                return recovered
+
+        target_date, entry_time, clamped_end = self._select_window_date_and_clamp(
+            new_messages,
+            end_inclusive,
+        )
+        if clamped_end < end_inclusive:
+            end_inclusive = clamped_end
+            recent_messages = [
+                m for m in recent_messages
+                if (storage_cursor(m.metadata) or 0) <= end_inclusive
+            ]
+
+        old_content = await asyncio.to_thread(read_bytes, self.memory.daily_path(target_date))
+
         new_records = []
         for message in recent_messages:
             if not is_memory_worthy(message):
@@ -417,9 +438,9 @@ class MemoryHandler:
             new_records.append(record)
         if not any(not record.get("already_journaled") for record in new_records):
             await self._prepare_and_commit_window(
-                today, old_content, "", start_exclusive, end_inclusive,
+                target_date, old_content, "", start_exclusive, end_inclusive,
             )
-            return False
+            return end_inclusive < latest_message_id
 
         batches = [batch for batch in self._split_records_for_source_budget(new_records)
                    if any(not record.get("already_journaled") for record in batch)]
@@ -433,27 +454,163 @@ class MemoryHandler:
         staged_bodies: list[str] = []
         staged_content = ""
         for batch in batches:
-            body = await self._prepare_journal_entry(batch, today, page + staged_content)
+            body = await self._prepare_journal_entry(batch, target_date, page + staged_content)
             if body is None:
                 self._last_maintenance["status"] = "failed"
                 return False
             if body and " ".join(body.split()) != " ".join(previous.split()):
                 previous = body
                 staged_bodies.append(body)
-                staged_content = self.memory.daily_entry_block("\n\n".join(staged_bodies), today)
+                staged_content = self.memory.daily_entry_block(
+                    "\n\n".join(staged_bodies),
+                    target_date,
+                    entry_time=entry_time,
+                )
 
         if not await self._prepare_and_commit_window(
-            today, old_content, staged_content, start_exclusive, end_inclusive,
+            target_date, old_content, staged_content, start_exclusive, end_inclusive,
         ):
             return False
 
+        trigger_count = sum(1 for m in new_messages if (storage_cursor(m.metadata) or 0) <= end_inclusive and is_diary_trigger_message(m))
         logger.info(
-            "Diary commit [trigger=%s] cursor %d→%d, %d msgs, %d slices → %d chars",
-            trigger, start_exclusive, end_inclusive, len(new_records), len(batches),
-            len(staged_content),
+            "Diary commit [trigger=%s] date=%s cursor %d→%d, %d msgs (%d substantive), %d slices → %d chars%s",
+            trigger, target_date.isoformat(), start_exclusive, end_inclusive,
+            len(new_records), trigger_count, len(batches), len(staged_content),
+            " [no_entry]" if not staged_content else "",
         )
 
         return True
+
+    async def _should_flush_diary_window(
+        self,
+        new_messages: List[Message],
+        *,
+        checkpoint: int,
+        end_inclusive: int,
+        latest_message_id: int,
+    ) -> tuple[bool, Optional[str]]:
+        """Decide whether pending messages should be journaled now.
+
+        Combines substantive message counting (ignoring preface lines and
+        empty attachment receipts) with an idle debounce so active work is not
+        chopped mid-task, plus hard-backlog and max-wait fallbacks.
+        """
+        threshold = max(1, self.diary_write_batch - self.window_overlap)
+        hard_multiplier = max(1, int(AgentConfig.DIARY_HARD_BATCH_MULTIPLIER))
+        hard_cap = max(threshold, threshold * hard_multiplier)
+        hard_cursor_gap = self.diary_write_batch * hard_multiplier
+
+        pending_messages = list(new_messages)
+        if end_inclusive < latest_message_id:
+            probe_end = min(latest_message_id, checkpoint + hard_cursor_gap)
+            if probe_end > end_inclusive:
+                extra = await self.message_storage.get_messages_in_cursor_range(
+                    start_exclusive=end_inclusive,
+                    end_inclusive=probe_end,
+                )
+                pending_messages.extend(extra)
+
+        trigger_messages = [m for m in pending_messages if is_diary_trigger_message(m)]
+        now_ts = datetime.now().timestamp()
+        max_wait = max(0, int(AgentConfig.DIARY_MAX_WAIT_SECONDS))
+        idle_debounce = max(0, int(AgentConfig.DIARY_IDLE_DEBOUNCE_SECONDS))
+        max_wait_idle = max(0, int(AgentConfig.DIARY_MAX_WAIT_IDLE_SECONDS))
+
+        if not trigger_messages:
+            # Routine-only backlog can advance once a full window accumulates;
+            # preface/attachment-only tails wait for real turns or max_wait.
+            has_memory_worthy = any(is_memory_worthy(m) for m in pending_messages)
+            if not has_memory_worthy and latest_message_id - checkpoint >= threshold:
+                return True, None
+            if max_wait > 0:
+                oldest = min(m.timestamp for m in pending_messages)
+                if now_ts - oldest >= max_wait:
+                    return True, None
+            return False, None
+
+        hard_reached = (
+            len(trigger_messages) >= hard_cap
+            or latest_message_id - checkpoint >= hard_cursor_gap
+        )
+        if hard_reached:
+            return True, None
+
+        newest_ts = max(m.timestamp for m in pending_messages)
+        idle_elapsed = now_ts - newest_ts
+        oldest_ts = min(m.timestamp for m in trigger_messages)
+        wait_elapsed = now_ts - oldest_ts
+
+        if len(trigger_messages) >= threshold:
+            if idle_debounce <= 0 or idle_elapsed >= idle_debounce:
+                return True, None
+            return False, "idle_debounce"
+
+        if max_wait > 0:
+            if wait_elapsed >= max_wait:
+                if (
+                    max_wait_idle <= 0
+                    or idle_elapsed >= max_wait_idle
+                    or wait_elapsed >= max_wait + max_wait_idle
+                ):
+                    return True, None
+                return False, "idle_debounce"
+            oldest_dt = self._local_datetime(oldest_ts)
+            if (
+                oldest_dt is not None
+                and oldest_dt.date() < date.today()
+                and idle_elapsed >= max(idle_debounce, max_wait_idle)
+            ):
+                return True, None
+
+        return False, None
+
+    @staticmethod
+    def _local_datetime(raw_timestamp: object) -> Optional[datetime]:
+        if isinstance(raw_timestamp, datetime):
+            return raw_timestamp
+        if isinstance(raw_timestamp, (int, float)) and raw_timestamp > 0:
+            try:
+                return datetime.fromtimestamp(float(raw_timestamp))
+            except (OverflowError, OSError, ValueError):
+                return None
+        return None
+
+    @classmethod
+    def _select_window_date_and_clamp(
+        cls,
+        new_messages: List[Message],
+        end_inclusive: int,
+    ) -> tuple[date, datetime, int]:
+        """Resolve the local calendar date and entry timestamp for a window.
+
+        If new messages cross midnight into a later day, clamp ``end_inclusive``
+        to the last message on the first day so each day commits atomically to
+        its own daily file.
+        """
+        target_date: Optional[date] = None
+        last_dt: Optional[datetime] = None
+        last_cursor: Optional[int] = None
+        for message in new_messages:
+            cursor = storage_cursor(message.metadata)
+            dt = cls._local_datetime(message.timestamp)
+            if dt is None:
+                if cursor is not None:
+                    last_cursor = cursor
+                continue
+            if target_date is None:
+                target_date = dt.date()
+            elif dt.date() != target_date:
+                if last_cursor is not None:
+                    return target_date, last_dt or datetime.now(), last_cursor
+                break
+            last_dt = dt
+            if cursor is not None:
+                last_cursor = cursor
+        if target_date is None:
+            now = datetime.now()
+            return now.date(), now, end_inclusive
+        return target_date, last_dt or datetime.now(), end_inclusive
 
     # ------------------------------------------------------------------
     # Relationship cards grounded in original experience records

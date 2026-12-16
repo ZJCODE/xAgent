@@ -317,6 +317,39 @@ class JournalLLMServicePromptTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(result, "Weekly summary.")
 
+    def test_redact_credentials_preserves_natural_language_token_mentions(self):
+        from xagent.utils.credentials import redact_credentials
+
+        safe_samples = (
+            "给小泰状态页加 token 统计",
+            "柱状图画的是 token 用量",
+            "再之后他把 PyPI token 发了过来",
+            "notes/telos-token-patch.md",
+            "The token budget is 2000 and token usage stayed low.",
+            "access token expired yesterday",
+        )
+        for text in safe_samples:
+            with self.subTest(safe=text):
+                self.assertEqual(redact_credentials(text), text)
+
+        secret_samples = (
+            ("api_key=fakeValue12345", "fakeValue12345"),
+            ("密码是fakeValue12345", "fakeValue12345"),
+            ("密码 fakeValue12345", "fakeValue12345"),
+            ("Bearer fakeValue12345", "fakeValue12345"),
+            ('{"password": "fakeValue12345"}', "fakeValue12345"),
+            ("pypi-AgEIcHlwaS5vcmcCJDEyMzQ1", "AgEIcHlwaS5vcmcCJDEyMzQ1"),
+            ("验证码：482910", "482910"),
+            ("验证码 482910", "482910"),
+            ("token fakeToken98765", "fakeToken98765"),
+            ("sk-proj-1234567890abcdef", "1234567890abcdef"),
+        )
+        for text, secret in secret_samples:
+            with self.subTest(secret=text):
+                redacted = redact_credentials(text)
+                self.assertNotIn(secret, redacted)
+                self.assertIn("[redacted]", redacted)
+
 
 if __name__ == "__main__":
     unittest.main()

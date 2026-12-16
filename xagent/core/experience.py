@@ -40,6 +40,27 @@ def is_memory_worthy(message: Message) -> bool:
     return not is_routine_event(metadata) and bool(message.content.strip())
 
 
+def is_diary_trigger_message(message: Message) -> bool:
+    """True for substantive experience records that count toward diary batch cadence.
+
+    Preface status lines and attachment-only assistant receipts remain in storage
+    and transcripts for context, but should not inflate message counts and chop
+    active tasks into premature diary slices.
+    """
+    if not is_memory_worthy(message):
+        return False
+    metadata = message.metadata or {}
+    if str(metadata.get("turn_phase") or "").strip().lower() == "preface":
+        return False
+    if (
+        message.type == MessageType.MESSAGE
+        and message.role == RoleType.ASSISTANT
+        and not (message.content or "").strip()
+    ):
+        return False
+    return True
+
+
 def relationship_key(message: Message, user_id: str) -> str:
     """Use the same person key for writing a card and reading it back."""
     channel = (message.channel or "").strip()

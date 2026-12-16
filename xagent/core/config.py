@@ -164,6 +164,13 @@ class AgentConfig:
     # hot-window tuning cannot fragment journal entries.
     DIARY_WRITE_BATCH = 32
     MEMORY_WINDOW_OVERLAP_RATIO = 0.2
+    MEMORY_WINDOW_OVERLAP_MAX = 3
+    # Wait for a short lull before cutting a normal diary slice so in-flight work
+    # is not chopped mid-task. Once the backlog hits HARD_BATCH_MULTIPLIER times
+    # the threshold, flush even during active conversation.
+    DIARY_IDLE_DEBOUNCE_SECONDS = 900  # 15 minutes
+    DIARY_HARD_BATCH_MULTIPLIER = 2
+    DIARY_MAX_WAIT_IDLE_SECONDS = 300  # 5 minutes
 
     # ------------------------------------------------------------------
     # Relationship memory (per-person judgments grounded in original experiences)

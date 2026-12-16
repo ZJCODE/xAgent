@@ -84,10 +84,14 @@ class MarkdownMemory:
         return path
 
     @staticmethod
-    def daily_entry_block(content: str, target_date: date) -> str:
+    def daily_entry_block(
+        content: str,
+        target_date: date,
+        entry_time: Optional[datetime] = None,
+    ) -> str:
         """Prepare the existing diary format without touching its daily file."""
-        now = datetime.now()
-        heading = f"## {target_date.isoformat()} {now.hour:02d}:{now.minute:02d}"
+        stamp = entry_time or datetime.now()
+        heading = f"## {target_date.isoformat()} {stamp.hour:02d}:{stamp.minute:02d}"
         return f"\n{heading}\n\n{content.rstrip()}\n"
 
     # ------------------------------------------------------------------

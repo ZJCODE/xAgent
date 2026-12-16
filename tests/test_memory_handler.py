@@ -276,8 +276,9 @@ class MemoryHandlerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(handler._maintenance_task)
         await handler._maintenance_task
 
-        today_text = await self.memory.read_file(self.memory.daily_path(date.today()))
-        self.assertIn("write the diary anyway", today_text)
+        target_day = date.fromtimestamp(1710000000.0)
+        day_text = await self.memory.read_file(self.memory.daily_path(target_day))
+        self.assertIn("write the diary anyway", day_text)
 
     async def test_schedule_experience_write_ignores_routine_context_events(self):
         routine_event = Message(
@@ -477,9 +478,10 @@ class MemoryHandlerTests(unittest.IsolatedAsyncioTestCase):
 
         first_wrote = await handler.run_maintenance(force=True)
 
+        target_day = date.fromtimestamp(1712000000)
         self.assertFalse(first_wrote)
         self.assertEqual(handler._last_processed_message_id, 0)
-        self.assertFalse(self.memory.daily_path(date.today()).exists())
+        self.assertFalse(self.memory.daily_path(target_day).exists())
         self.assertFalse(handler._journal_commits.path.exists())
         self.assertIn("entry 0", failing_llm.diary_calls[1]["existing_today"])
 
@@ -496,10 +498,10 @@ class MemoryHandlerTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(second_wrote)
         self.assertEqual(len(retry_llm.diary_calls), 2)
-        today_text = await self.memory.read_file(self.memory.daily_path(date.today()))
-        self.assertEqual(today_text.count("entry 0"), 1)
-        self.assertEqual(today_text.count("entry 1"), 1)
-        self.assertEqual(today_text.count("## "), 1)
+        day_text = await self.memory.read_file(self.memory.daily_path(target_day))
+        self.assertEqual(day_text.count("entry 0"), 1)
+        self.assertEqual(day_text.count("entry 1"), 1)
+        self.assertEqual(day_text.count("## "), 1)
 
     async def test_run_maintenance_reads_plain_int_cursor(self):
         storage = _FakeMessageStorage([
@@ -555,10 +557,11 @@ class MemoryHandlerTests(unittest.IsolatedAsyncioTestCase):
             [call["messages"][0]["content"] for call in self.llm.diary_calls],
             [f"entry {index} " + ("x" * 80) for index in range(3)],
         )
-        today_text = await self.memory.read_file(self.memory.daily_path(date.today()))
-        self.assertEqual(today_text.count("## "), 1)
+        target_day = date.fromtimestamp(1711000000)
+        day_text = await self.memory.read_file(self.memory.daily_path(target_day))
+        self.assertEqual(day_text.count("## "), 1)
         for index in range(3):
-            self.assertEqual(today_text.count(f"entry {index}"), 1)
+            self.assertEqual(day_text.count(f"entry {index}"), 1)
         self.assertIn("entry 0", self.llm.diary_calls[1]["existing_today"])
         self.assertIn("entry 1", self.llm.diary_calls[2]["existing_today"])
 
@@ -1381,6 +1384,113 @@ class MemoryHandlerTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(wrote)
         self.assertEqual(len(self.llm.diary_calls), 1)
         self.assertGreater(self.handler._last_processed_message_id, 0)
+
+    async def test_idle_debounce_defers_active_batch_until_lull_or_hard_cap(self):
+        now_ts = datetime.now().timestamp()
+        threshold = _TEST_DIARY_WRITE_BATCH - self.handler.window_overlap
+        for index in range(threshold):
+            self.storage.append(Message(
+                role=RoleType.USER,
+                sender_id="alice",
+                content=f"active {index}",
+                timestamp=now_ts - (threshold - index),
+            ))
+
+        # Active conversation: batch threshold met, but newest msg is just seconds old.
+        self.assertFalse(await self.handler.run_maintenance(force=False))
+        self.assertEqual(self.llm.diary_calls, [])
+        self.assertEqual(self.handler._last_maintenance.get("deferred_by"), "idle_debounce")
+
+        # Hard cap (2x threshold) flushes even while conversation is still active.
+        for index in range(threshold, threshold * AgentConfig.DIARY_HARD_BATCH_MULTIPLIER):
+            self.storage.append(Message(
+                role=RoleType.USER,
+                sender_id="alice",
+                content=f"active {index}",
+                timestamp=now_ts,
+            ))
+        self.assertTrue(await self.handler.run_maintenance(force=False))
+        self.assertEqual(len(self.llm.diary_calls), 1)
+
+    async def test_preface_and_empty_attachment_messages_do_not_trigger_early_slice(self):
+        old_ts = datetime.now().timestamp() - AgentConfig.DIARY_IDLE_DEBOUNCE_SECONDS - 60
+        for index in range(25):
+            self.storage.append(Message(
+                role=RoleType.ASSISTANT,
+                sender_id="agent",
+                content=f"Let me check step {index}.",
+                timestamp=old_ts + index,
+                metadata={"turn_phase": "preface"},
+            ))
+        for index in range(5):
+            self.storage.append(Message(
+                role=RoleType.ASSISTANT,
+                sender_id="agent",
+                content="",
+                timestamp=old_ts + 30 + index,
+                metadata={"attachments": [{"name": f"chart_{index}.png"}]},
+            ))
+        for index in range(3):
+            self.storage.append(Message(
+                role=RoleType.USER,
+                sender_id="alice",
+                content=f"real message {index}",
+                timestamp=old_ts + 40 + index,
+            ))
+
+        # 33 total rows >= batch(20), but only 3 substantive messages < threshold(17).
+        self.assertFalse(await self.handler.run_maintenance(force=False))
+        self.assertEqual(self.llm.diary_calls, [])
+
+    async def test_cross_midnight_window_splits_into_each_local_date_with_event_timestamp(self):
+        day_one = datetime(2026, 12, 14, 23, 55, 0)
+        day_two = datetime(2026, 12, 15, 0, 5, 0)
+        self.storage.append(Message(
+            role=RoleType.USER,
+            sender_id="jun",
+            content="late night decision",
+            timestamp=day_one.timestamp(),
+        ))
+        self.storage.append(Message(
+            role=RoleType.USER,
+            sender_id="jun",
+            content="after midnight follow-up",
+            timestamp=day_two.timestamp(),
+        ))
+
+        await self.handler.request_maintenance()
+        # request_maintenance drains day_one first, then day_two if eligible; force both via force=True for small tail
+        if self.handler._last_processed_message_id < 2:
+            self.assertTrue(await self.handler.run_maintenance(force=True))
+        if self.handler._last_processed_message_id < 2:
+            self.assertTrue(await self.handler.run_maintenance(force=True))
+
+        self.assertEqual(self.handler._last_processed_message_id, 2)
+        d1_text = await self.memory.read_file(self.memory.daily_path(date(2026, 12, 14)))
+        d2_text = await self.memory.read_file(self.memory.daily_path(date(2026, 12, 15)))
+        self.assertIn("## 2026-12-14 23:55", d1_text)
+        self.assertIn("late night decision", d1_text)
+        self.assertNotIn("after midnight follow-up", d1_text)
+        self.assertIn("## 2026-12-15 00:05", d2_text)
+        self.assertIn("after midnight follow-up", d2_text)
+
+    async def test_completed_previous_day_tail_flushes_after_idle_without_waiting_max_wait(self):
+        yesterday = datetime.now() - timedelta(days=1)
+        yesterday_late = yesterday.replace(hour=23, minute=45, second=0, microsecond=0)
+        # Ensure message is strictly from a past calendar day and idle > debounce,
+        # while still younger than DIARY_MAX_WAIT_SECONDS if run near midnight.
+        self.storage.append(Message(
+            role=RoleType.USER,
+            sender_id="alice",
+            content="last thought before midnight",
+            timestamp=yesterday_late.timestamp(),
+        ))
+        with patch.object(AgentConfig, "DIARY_MAX_WAIT_SECONDS", 10**7):
+            wrote = await self.handler.run_maintenance(force=False)
+        self.assertTrue(wrote)
+        self.assertEqual(self.handler._last_processed_message_id, 1)
+        text = await self.memory.read_file(self.memory.daily_path(yesterday_late.date()))
+        self.assertIn("last thought before midnight", text)
 
 
 if __name__ == "__main__":
