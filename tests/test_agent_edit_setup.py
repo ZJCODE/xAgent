@@ -42,9 +42,7 @@ def _write_agent(root: Path, *, anthropic: bool = False) -> Path:
             {
                 "provider": provider,
                 "search": {"provider": "none"},
-                "image_generation": {"provider": "removed-provider", "api_key": "legacy-image-key"},
-                "channels": {"api": {"host": "127.0.0.1", "port": 8010}},
-                "web": {"api_url": "http://127.0.0.1:8010"},
+                "channels": {"api": {"port": 8010}},
             },
             sort_keys=False,
         ),
@@ -131,7 +129,7 @@ class AgentEditSetupHelperTests(unittest.TestCase):
         self.assertTrue(search["restart_required"])
         self.assertTrue(observability["changed"])
         self.assertEqual(config["search"]["provider"], "openai")
-        self.assertEqual(config["image_generation"]["api_key"], "legacy-image-key")
+        self.assertNotIn("image_generation", config)
         self.assertTrue(config["observability"]["enabled"])
 
     def test_apply_model_update(self):

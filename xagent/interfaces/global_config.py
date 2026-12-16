@@ -289,18 +289,10 @@ def resolve_device_public_url(
     """Resolve the device-facing WebSocket base URL for one agent.
 
     Precedence:
-    1. Per-agent override: ``channels.api.public_url``
-    2. Global device gateway URL: ``public.device_url`` + ``/a/{agent_name}``
+    1. Global device gateway URL: ``public.device_url`` + ``/a/{agent_name}``
        (applies only to registered agents addressable through the device gateway)
-    3. Local loopback fallback: ``ws://{host}:{port}``
+    2. Local loopback fallback: ``ws://{host}:{port}``
     """
-    channels = agent_config.get("channels") if isinstance(agent_config, Mapping) else None
-    api = channels.get("api") if isinstance(channels, Mapping) else None
-    if isinstance(api, Mapping):
-        agent_override = str(api.get("public_url") or "").strip()
-        if agent_override:
-            return to_ws_url(normalize_public_url(agent_override, allow_ws=True, field_name="channels.api.public_url"))
-
     resolved_agent = agent_name or resolve_agent_name_for_config_dir(config_dir, root=root)
     if resolved_agent:
         cfg = global_config if global_config is not None else load_global_config(root=root)

@@ -695,7 +695,8 @@ provider:
             config_text = result.config_path.read_text(encoding="utf-8")
             identity_text = result.identity_path.read_text(encoding="utf-8")
             config = yaml.safe_load(config_text)
-            self.assertEqual(config["agent"], {"recent_messages": 12, "max_agent_loops": 50, "max_concurrent_tools": 4, "diary_write_batch": 32, "diary_context_days": 2, "subconscious_interval_seconds": 1800})
+            self.assertNotIn("agent", config)
+            self.assertNotIn("web", config)
             self.assertEqual(config["provider"]["base_url"], "https://api.openai.com/v1")
             self.assertEqual(config["provider"]["api_key"], "your_api_key_here")
             self.assertEqual(config["provider"]["model"], "gpt-6.1-terra")
@@ -705,7 +706,7 @@ provider:
             self.assertNotIn("sdk", config["provider"])
             self.assertEqual(config["search"], {"provider": "openai"})
             self.assertNotIn("enabled", config["channels"]["api"])
-            self.assertEqual(config["channels"]["api"]["host"], "127.0.0.1")
+            self.assertNotIn("host", config["channels"]["api"])
             self.assertIsInstance(config["channels"]["api"]["port"], int)
             self.assertGreaterEqual(config["channels"]["api"]["port"], 8010)
             self.assertEqual(enabled_channels_from_config(config), ["api"])
@@ -744,7 +745,9 @@ provider:
 
             self.assertTrue(forced.wrote_files)
             config = yaml.safe_load(forced.config_path.read_text(encoding="utf-8"))
-            self.assertEqual(config["agent"], {"recent_messages": 12, "max_agent_loops": 50, "max_concurrent_tools": 4, "diary_write_batch": 32, "diary_context_days": 2, "subconscious_interval_seconds": 1800})
+            self.assertNotIn("agent", config)
+            self.assertNotIn("web", config)
+            self.assertEqual(config["provider"]["name"], "openai")
             identity_text = forced.identity_path.read_text(encoding="utf-8")
             self.assertIn("practical collaborator", identity_text)
             self.assertIn("own continuing identity", identity_text)
@@ -782,7 +785,8 @@ provider:
             result = init_agent_directory(tmpdir, selection=selection)
             config = yaml.safe_load(result.config_path.read_text(encoding="utf-8"))
 
-            self.assertEqual(config["agent"], {"recent_messages": 12, "max_agent_loops": 50, "max_concurrent_tools": 4, "diary_write_batch": 32, "diary_context_days": 2, "subconscious_interval_seconds": 1800})
+            self.assertNotIn("agent", config)
+            self.assertNotIn("web", config)
             self.assertEqual(config["provider"]["base_url"], "https://api.deepseek.com")
             self.assertEqual(config["provider"]["api_key"], "secret-key")
             self.assertEqual(config["provider"]["model"], "deepseek-v4-pro")
@@ -1217,7 +1221,6 @@ search:
                     "api_key": "qwen-key",
                 },
                 "search": {"provider": "none"},
-                "image_generation": {"provider": "qwen"},
             }
             (Path(tmpdir) / "config.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
             write_identity(tmpdir)
@@ -1275,7 +1278,7 @@ search:
             self.assertEqual(search_provider.config["api_key"], "deepseek-main-key")
             self.assertEqual(search_provider.config["base_url"], "https://api.deepseek.com")
 
-    def test_config_accepts_image_generation_none_and_skips_tool(self):
+    def test_config_rejects_removed_image_generation_section(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             config_path = Path(tmpdir) / "config.yaml"
             config_path.write_text(
@@ -1290,8 +1293,8 @@ image_generation:
             )
             write_identity(tmpdir)
 
-            runner = BaseAgentRunner(config_dir=tmpdir)
-            self.assertNotIn("generate_image", runner.agent.tools)
+            with self.assertRaisesRegex(ValueError, "Unsupported config key"):
+                BaseAgentRunner(config_dir=tmpdir)
 
     def test_config_rejects_name_key(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1846,16 +1849,15 @@ class SubconsciousIntervalConfigTests(unittest.TestCase):
         runner._validate_config(config)
         return config['agent']
 
-    def test_legacy_activity_converts_once(self):
-        self.assertEqual(self.validate_agent({'subconscious_activity': 0.02}),
-                         {'subconscious_interval_seconds': 15000})
-        self.assertEqual(self.validate_agent({'subconscious_activity': 0}),
-                         {'subconscious_interval_seconds': 0})
+    def test_removed_subconscious_activity_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "Unsupported agent key"):
+            self.validate_agent({'subconscious_activity': 0.02})
 
-    def test_explicit_interval_takes_precedence(self):
-        self.assertEqual(self.validate_agent({'subconscious_activity': 0.02,
-                                             'subconscious_interval_seconds': 60}),
+    def test_valid_interval_is_preserved(self):
+        self.assertEqual(self.validate_agent({'subconscious_interval_seconds': 60}),
                          {'subconscious_interval_seconds': 60})
+        self.assertEqual(self.validate_agent({'subconscious_interval_seconds': 0}),
+                         {'subconscious_interval_seconds': 0})
 
     def test_invalid_interval_is_rejected(self):
         for value in (-1, True, '30', float('nan'), 1.5):

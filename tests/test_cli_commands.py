@@ -2310,12 +2310,9 @@ class CLICommandTests(unittest.TestCase):
 
         self.assertEqual(enabled_channels_from_config(config), [])
 
-    def test_web_client_config_ignores_agent_scoped_host_and_port(self):
+    def test_web_client_config_derives_api_url_from_channels_api(self):
         config = {
-            "channels": {"api": {"host": "127.0.0.1", "port": 9010}},
-            "web": {
-                "api_url": "http://127.0.0.1:9010",
-            },
+            "channels": {"api": {"port": 9010}},
         }
 
         web_cfg = web_client_config(config)

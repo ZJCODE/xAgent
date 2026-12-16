@@ -554,54 +554,20 @@ def _config_yaml(selection: InitSelection, port: int) -> str:
 
     config = {
         "provider": provider_config,
-        "agent": {
-            "recent_messages": AgentConfig.DEFAULT_RECENT_MESSAGES,
-            "max_agent_loops": AgentConfig.DEFAULT_MAX_AGENT_LOOPS,
-            "max_concurrent_tools": AgentConfig.DEFAULT_MAX_CONCURRENT_TOOLS,
-            "diary_write_batch": AgentConfig.DIARY_WRITE_BATCH,
-            "diary_context_days": AgentConfig.DIARY_CONTEXT_DAYS,
-            "subconscious_interval_seconds": AgentConfig.SUBCONSCIOUS_INTERVAL_SECONDS,
-        },
         "channels": {
             "api": {
-                "host": BaseAgentConfig.DEFAULT_HOST,
                 "port": port,
             }
         },
-        "web": {
-            "api_url": f"http://127.0.0.1:{port}",
+        "search": {
+            "provider": (
+                selection.provider
+                if selection.provider in {PROVIDER_OPENAI, PROVIDER_DEEPSEEK}
+                else "none"
+            ),
         },
     }
-    config["search"] = {
-        "provider": (
-            selection.provider
-            if selection.provider in {PROVIDER_OPENAI, PROVIDER_DEEPSEEK}
-            else "none"
-        ),
-    }
-    yaml_str = yaml.safe_dump(config, sort_keys=False, allow_unicode=False)
-    yaml_str = yaml_str.replace(
-        f"recent_messages: {AgentConfig.DEFAULT_RECENT_MESSAGES}\n",
-        f"recent_messages: {AgentConfig.DEFAULT_RECENT_MESSAGES}  # Recent conversation messages kept in the prompt.\n",
-    )
-    yaml_str = yaml_str.replace(
-        f"max_agent_loops: {AgentConfig.DEFAULT_MAX_AGENT_LOOPS}\n",
-        f"max_agent_loops: {AgentConfig.DEFAULT_MAX_AGENT_LOOPS}  # Agent think/tool loop cap.\n",
-    )
-    yaml_str = yaml_str.replace(
-        f"diary_write_batch: {AgentConfig.DIARY_WRITE_BATCH}\n",
-        f"diary_write_batch: {AgentConfig.DIARY_WRITE_BATCH}  # Messages per diary maintenance write; independent of recent_messages.\n",
-    )
-    # Inline comment for reflection interval
-    yaml_str = yaml_str.replace(
-        "subconscious_interval_seconds: 1800\n",
-        "subconscious_interval_seconds: 1800  # Seconds between reflections; 0=off\n",
-    )
-    yaml_str = yaml_str.replace(
-        "diary_context_days: 2\n",
-        "diary_context_days: 2  # Days of diary injected each turn; 0 disables injection.\n",
-    )
-    return yaml_str
+    return yaml.safe_dump(config, sort_keys=False, allow_unicode=False)
 
 
 def _default_identity_markdown() -> str:

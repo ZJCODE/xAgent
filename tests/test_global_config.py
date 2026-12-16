@@ -36,11 +36,9 @@ from xagent.interfaces.global_config import (
 )
 
 
-def _write_agent(path: Path, *, port: int = 8010, public_url: str = "") -> dict:
+def _write_agent(path: Path, *, port: int = 8010) -> dict:
     path.mkdir(parents=True, exist_ok=True)
-    api: dict = {"host": "127.0.0.1", "port": port}
-    if public_url:
-        api["public_url"] = public_url
+    api: dict = {"port": port}
     config = {
         "provider": {"name": "openai", "api_key": "test-key", "model": "gpt-5.4-mini"},
         "channels": {"api": api},
@@ -115,19 +113,16 @@ class GlobalConfigValidationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "per-agent config"):
                 load_global_config(root=root, strict=True)
 
-    def test_agent_config_validates_channels_api_public_url(self):
-        cfg = {
-            "provider": {"name": "openai", "model": "gpt-5.4-mini", "api_key": "k"},
-            "channels": {"api": {"host": "127.0.0.1", "port": 8010, "public_url": "https://work.example.com"}},
-        }
-        validate_agent_config(cfg)
-
-        bad_cfg = {
-            "provider": {"name": "openai", "model": "gpt-5.4-mini", "api_key": "k"},
-            "channels": {"api": {"public_url": "ftp://bad.example.com"}},
-        }
-        with self.assertRaisesRegex(ValueError, "channels.api.public_url"):
-            validate_agent_config(bad_cfg)
+    def test_agent_config_rejects_removed_web_and_public_url_keys(self):
+        base = {"provider": {"name": "openai", "model": "gpt-5.4-mini", "api_key": "k"}}
+        for bad_cfg, expected in [
+            ({**base, "web": {"api_url": "http://127.0.0.1:8010"}}, "Unsupported config key"),
+            ({**base, "image_generation": {"provider": "none"}}, "Unsupported config key"),
+            ({**base, "channels": {"api": {"port": 8010, "public_url": "https://work.example.com"}}}, "Unsupported channels.api key"),
+            ({**base, "agent": {"subconscious_activity": 0.02}}, "Unsupported agent key"),
+        ]:
+            with self.subTest(expected=expected), self.assertRaisesRegex(ValueError, expected):
+                validate_agent_config(bad_cfg)
 
 
 class PublicUrlResolutionTests(unittest.TestCase):
@@ -138,11 +133,11 @@ class PublicUrlResolutionTests(unittest.TestCase):
         self.work_dir = self.root / "agents" / "work"
         self.home_dir = self.root / "agents" / "home"
         self.work_cfg = _write_agent(self.work_dir, port=8010)
-        self.home_cfg = _write_agent(self.home_dir, port=8011, public_url="https://home-only.example.com")
+        self.home_cfg = _write_agent(self.home_dir, port=8011)
         register_agent("work", path=self.work_dir, make_active=True, root=self.root)
         register_agent("home", path=self.home_dir, root=self.root)
 
-    def test_precedence_agent_override_then_global_device_url_then_local(self):
+    def test_precedence_global_device_url_then_local(self):
         save_global_config(
             {
                 "public": {
@@ -152,15 +147,14 @@ class PublicUrlResolutionTests(unittest.TestCase):
             },
             root=self.root,
         )
-        # Registered agent with global device_url -> wss://device.example.com/a/work
+        # Registered agents with global device_url -> wss://device.example.com/a/<agent>
         self.assertEqual(
             resolve_device_public_url(agent_config=self.work_cfg, config_dir=self.work_dir, root=self.root),
             "wss://device.example.com/a/work",
         )
-        # Agent-specific override wins over global device_url
         self.assertEqual(
             resolve_device_public_url(agent_config=self.home_cfg, config_dir=self.home_dir, root=self.root),
-            "wss://home-only.example.com",
+            "wss://device.example.com/a/home",
         )
         # Unregistered standalone dir stays local so it is not misrouted through /a/<agent>
         standalone = self.root / "standalone"

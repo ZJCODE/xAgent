@@ -27,14 +27,11 @@ def web_client_config(
     global_web = global_cfg["web"]
     global_public = global_cfg["public"]
 
-    web_cfg = config.get("web") if isinstance(config, Mapping) else None
-    web_cfg = dict(web_cfg) if isinstance(web_cfg, Mapping) else {}
-
     api_cfg = api_config(config)
-    api_url = str(web_cfg.get("api_url") or "").strip() or _default_api_url(api_cfg)
+    api_url = _default_api_url(api_cfg)
 
     return {
-        "enabled": bool(global_web.get("enabled", True)) and bool(web_cfg.get("enabled", True)),
+        "enabled": bool(global_web.get("enabled", True)),
         "host": str(global_web.get("host") or BaseAgentConfig.DEFAULT_HOST),
         "port": int(global_web.get("port") or DEFAULT_WEB_CLIENT_PORT),
         "api_url": api_url.rstrip("/"),

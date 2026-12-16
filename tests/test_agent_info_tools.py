@@ -61,15 +61,14 @@ class AgentInfoToolsTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_offline_metadata_matches_actual_tools_for_optional_features(self):
         cases = [
-            ("none", "none", True),
-            ("off", "disabled", False),
-            ("openai", "openai", False),
-            ("deepseek_search", "qwen_images", True),
+            ("none", True),
+            ("off", False),
+            ("openai", False),
+            ("deepseek_search", True),
         ]
-        for search, images, vision in cases:
-            with self.subTest(search=search, images=images, vision=vision):
+        for search, vision in cases:
+            with self.subTest(search=search, vision=vision):
                 self.config["search"] = {"provider": search, "api_key": "feature-key"}
-                self.config["image_generation"] = {"provider": images, "api_key": "feature-key"}
                 self.config["provider"]["supports_vision"] = vision
                 self.write_config()
                 with patch.object(BaseAgentRunner, "_initialize_client", return_value=object()), patch.object(
