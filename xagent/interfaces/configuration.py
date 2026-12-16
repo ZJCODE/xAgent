@@ -33,11 +33,9 @@ def validate_agent_config(config: dict[str, Any]) -> dict[str, Any]:
         "agent",
         "provider",
         "search",
-        "image_generation",  # Ignored legacy section. Keep existing config files loadable.
         "channels",
         "runtime",
         "observability",
-        "web",
         "devices",
     })
 
@@ -46,6 +44,19 @@ def validate_agent_config(config: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("channels must be a dictionary")
     if isinstance(channels_cfg, dict):
         _validate_keys(channels_cfg, "channels", {"api", "weixin", "feishu", "voice"})
+        if "api" in channels_cfg:
+            api_cfg = channels_cfg["api"]
+            if not isinstance(api_cfg, dict):
+                raise ValueError("channels.api must be a dictionary")
+            _validate_keys(api_cfg, "channels.api", {"enabled", "host", "port"})
+            if "enabled" in api_cfg and not isinstance(api_cfg["enabled"], bool):
+                raise ValueError("channels.api.enabled must be a boolean")
+            if "host" in api_cfg and (not isinstance(api_cfg["host"], str) or not api_cfg["host"].strip()):
+                raise ValueError("channels.api.host must be a non-empty string")
+            if "port" in api_cfg:
+                port = api_cfg["port"]
+                if isinstance(port, bool) or not isinstance(port, int) or not (1 <= port <= 65535):
+                    raise ValueError("channels.api.port must be an integer between 1 and 65535")
         if "feishu" in channels_cfg:
             from ..integrations.feishu.binding import validate_app_id
             value = channels_cfg["feishu"]
@@ -60,16 +71,6 @@ def validate_agent_config(config: dict[str, Any]) -> dict[str, Any]:
             from .voice.config import VoiceChannelConfig
 
             VoiceChannelConfig.from_dict(voice_cfg)
-
-    web_cfg = config.get("web")
-    if web_cfg is not None:
-        if not isinstance(web_cfg, dict):
-            raise ValueError("web must be a dictionary")
-        _validate_keys(web_cfg, "web", {"enabled", "api_url"})
-        if "enabled" in web_cfg and not isinstance(web_cfg["enabled"], bool):
-            raise ValueError("web.enabled must be a boolean")
-        if "api_url" in web_cfg and not isinstance(web_cfg["api_url"], str):
-            raise ValueError("web.api_url must be a string")
 
     runtime_cfg = config.get("runtime")
     if runtime_cfg is not None and not isinstance(runtime_cfg, dict):
@@ -101,27 +102,14 @@ def validate_agent_config(config: dict[str, Any]) -> dict[str, Any]:
             "diary_write_batch",
             "max_agent_loops",
             "max_concurrent_tools",
-            "subconscious_activity",
             "subconscious_interval_seconds",
             "diary_context_days",
         })
         for key in ("recent_messages", "diary_write_batch", "max_agent_loops", "max_concurrent_tools"):
             if key in agent_cfg:
                 _validate_positive_int(agent_cfg[key], f"agent.{key}")
-        if "subconscious_activity" in agent_cfg:
-            val = agent_cfg["subconscious_activity"]
-            if isinstance(val, bool) or not isinstance(val, (int, float)) or not (0 <= val <= 1):
-                raise ValueError(
-                    f"agent.subconscious_activity must be a number between 0 and 1, got {val!r}"
-                )
         if "subconscious_interval_seconds" in agent_cfg:
             _validate_non_negative_int(agent_cfg["subconscious_interval_seconds"], "agent.subconscious_interval_seconds")
-        elif "subconscious_activity" in agent_cfg:
-            activity = agent_cfg["subconscious_activity"]
-            # Preserve the old probability's cadence (legacy default: 300s).
-            heartbeat = (config.get("runtime") or {}).get("heartbeat_interval_seconds", 300)
-            agent_cfg["subconscious_interval_seconds"] = max(1, round(float(heartbeat) / activity)) if activity else 0
-        agent_cfg.pop("subconscious_activity", None)
         if "diary_context_days" in agent_cfg:
             _validate_non_negative_int(agent_cfg["diary_context_days"], "agent.diary_context_days")
     _validate_observability_config(config.get("observability"))

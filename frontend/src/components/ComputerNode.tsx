@@ -1,5 +1,5 @@
 import { Check, Copy, Eye, FolderOpen, Laptop, Server, Terminal, TriangleAlert, Users } from "lucide-react";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useLocale } from "../context/LocaleContext";
 import { useToast } from "../context/ToastContext";
 import { copyText } from "../lib/clipboard";
@@ -29,6 +29,13 @@ export function ComputerNodeSetup({ status, pairing, id, cancel }: {
   const toast = useToast();
   const mac = id.startsWith("mac-");
   const [address, setAddress] = useState(status.api_url);
+  const lastDefaultAddress = useRef(status.api_url);
+  useEffect(() => {
+    if (status.api_url !== lastDefaultAddress.current) {
+      setAddress((current) => (current === lastDefaultAddress.current ? status.api_url : current));
+      lastDefaultAddress.current = status.api_url;
+    }
+  }, [status.api_url]);
   const group = useId();
   const [mode, setMode] = useState("observer");
   const permissions = [

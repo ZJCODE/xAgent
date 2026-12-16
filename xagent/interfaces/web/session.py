@@ -37,6 +37,7 @@ from ..cli.setup import (
 )
 from ..cli.channels import load_config_file
 from ..cli.web_client import web_client_config
+from ..global_config import local_api_http_url
 from ..server.admin_service import AdminService
 
 
@@ -234,6 +235,14 @@ class WebAgentSession:
         if name is None:
             return self._initial_api_url
         return self._api_url_for_agent(name, self._entry_path(name))
+
+    def get_current_local_api_url(self) -> str:
+        """Return the local loopback API URL for the selected agent (never a public domain)."""
+        name = self._resolve_agent_name()
+        if name is None:
+            return self._initial_api_url
+        cfg = _safe_load_config(self._entry_path(name))
+        return local_api_http_url(cfg)
 
     def get_current_runtime_root(self) -> Optional[Path]:
         from urllib.parse import urlparse

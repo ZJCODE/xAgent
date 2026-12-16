@@ -9,6 +9,10 @@ An Agent remains the same individual across conversations with one or many peopl
 
 Interact with your agents through the terminal, Web UI, voice, Weixin, or Feishu, and manage them from a unified interactive launcher.
 
+## What changed in 0.5.21
+
+Added a provider-agnostic global gateway configuration (`~/.xagent/config.yaml`), an isolated allowlist-only Device Gateway (`127.0.0.1:1416`) routing devices by `/a/<agent>/...`, and a same-origin browser voice WebSocket proxy (`/ws/voice/{session_id}`) so xAgent works cleanly behind dual-subdomain reverse proxies (such as Cloudflare Tunnel, Nginx, or Caddy). Devices UI now includes an inline public device URL editor with `/api/ready` readiness diagnostics, and per-agent `config.yaml` files are simplified by removing redundant `web:` blocks, legacy fields, and default boilerplate.
+
 ## What changed in 0.5.20
 
 Consolidated daily diary pages now use a date-only `## YYYY-MM-DD` heading instead of carrying over the final slice's `HH:MM` timestamp, making it clear at a glance which past days have been rolled up while keeping `HH:MM` timestamps on live in-progress slices.

@@ -590,9 +590,12 @@ class RuntimeHost:
                             await send({"type": "websocket.close", "code": 1013})
                             return
                     await self.app(scope, receive, send)
+            from ...interfaces.global_config import load_global_config
+            trusted_proxies = load_global_config().get("public", {}).get("trusted_proxies") or ["127.0.0.1", "::1"]
             server = _HostedServer(uvicorn.Config(PublicAdmission(service.app),
                 host=cfg.get("host", "127.0.0.1"), port=int(cfg.get("port", 8010)),
                 ws_ping_interval=API_WS_PING_INTERVAL, ws_ping_timeout=API_WS_PING_TIMEOUT,
+                proxy_headers=True, forwarded_allow_ips=trusted_proxies,
                 lifespan="off", access_log=False, timeout_graceful_shutdown=10))
             self._servers["api"] = server
             run = server.serve()

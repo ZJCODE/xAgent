@@ -39,7 +39,10 @@ from .processes import (
     tail_text,
 )
 from .web_client import (
+    device_gateway_config,
+    device_gateway_local_url,
     web_client_config,
+    web_client_local_url,
     web_client_paths,
     web_client_public_url,
 )
@@ -196,13 +199,22 @@ def _start_background_web(args: argparse.Namespace) -> tuple[bool, bool]:
     if ":" in browse_host:
         browse_host = f"[{browse_host}]"
     readiness_url = f"http://{browse_host}:{port}/api/ready"
+    gw_cfg = device_gateway_config()
+    gateway_readiness_url = f"{device_gateway_local_url()}/api/ready" if gw_cfg["enabled"] else None
     from urllib.request import ProxyHandler, build_opener
     opener = build_opener(ProxyHandler({}))
     def ready(pid: int) -> bool:
         try:
             with opener.open(readiness_url, timeout=0.2) as response:
                 result = json.load(response)
-                return bool(result.get("web")) and result.get("pid") == pid
+                if not (bool(result.get("web")) and result.get("pid") == pid):
+                    return False
+            if gateway_readiness_url is not None:
+                with opener.open(gateway_readiness_url, timeout=0.2) as gw_response:
+                    gw_result = json.load(gw_response)
+                    if not (bool(gw_result.get("device_gateway")) and gw_result.get("pid") == pid):
+                        return False
+            return True
         except (OSError, ValueError):
             return False
     result = start_background(
@@ -266,13 +278,23 @@ def handle_web_status(args: argparse.Namespace) -> int:
 
     paths = web_client_paths()
     pid = running_pid(paths.pid_path)
-    row = {
+    gw_cfg = device_gateway_config()
+    local_url = web_client_local_url(config)
+    public_url = str(web_client_config(config).get("public_url") or "").strip()
+    row: dict[str, Any] = {
         "status": "running" if pid is not None else "stopped",
         "pid": pid,
         "pid_path": str(paths.pid_path),
         "log_path": str(paths.log_path),
-        "url": web_client_public_url(config),
+        "url": local_url,
+        "device_gateway_enabled": bool(gw_cfg["enabled"]),
     }
+    if public_url:
+        row["public_url"] = public_url
+    if gw_cfg["enabled"]:
+        row["device_gateway_url"] = device_gateway_local_url()
+    if gw_cfg.get("public_url"):
+        row["public_device_url"] = gw_cfg["public_url"]
 
     if getattr(args, "json_output", False):
         print(json.dumps({"web": row}, indent=2, sort_keys=True))
@@ -281,6 +303,12 @@ def handle_web_status(args: argparse.Namespace) -> int:
     pid_text = f" pid={row['pid']}" if row["pid"] is not None else ""
     print(f"web: {row['status']}{pid_text}")
     print(f"  url: {row['url']}")
+    if public_url:
+        print(f"  public_url: {public_url}")
+    if row.get("device_gateway_url"):
+        print(f"  device_gateway: {row['device_gateway_url']}")
+    if row.get("public_device_url"):
+        print(f"  public_device_url: {row['public_device_url']}")
     print(f"  pid: {row['pid_path']}")
     print(f"  log: {row['log_path']}")
     return 0
@@ -359,6 +387,27 @@ def handle_observe(args: argparse.Namespace) -> int:
         return 1
 
 def handle_config(args: argparse.Namespace) -> int:
+    if getattr(args, "global_config", False):
+        import yaml
+        from ..global_config import default_global_config, global_config_path, load_global_config
+
+        path = global_config_path()
+        if args.config_command == "path":
+            print(path)
+            return 0
+        if args.config_command == "show":
+            if path.is_file():
+                print(path.read_text(encoding="utf-8"), end="")
+            else:
+                print(yaml.safe_dump(default_global_config(), sort_keys=False, allow_unicode=False), end="")
+            return 0
+        if args.config_command == "validate":
+            load_global_config(strict=True)
+            print(f"Global config OK: {path}")
+            return 0
+        print(f"Unknown config command: {args.config_command}")
+        return 1
+
     path = config_path(args)
     if args.config_command == "path":
         print(path)

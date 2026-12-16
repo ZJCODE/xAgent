@@ -306,6 +306,12 @@ def build_parser() -> argparse.ArgumentParser:
     for command_name in ("show", "validate", "path"):
         config_cmd = config_sub.add_parser(command_name, help=f"{command_name} config.yaml")
         _add_agent_argument(config_cmd)
+        config_cmd.add_argument(
+            "--global",
+            action="store_true",
+            dest="global_config",
+            help="Target the global host/gateway configuration (~/.xagent/config.yaml)",
+        )
         config_cmd.set_defaults(handler=runtime.handle_config)
 
     memory_parser = subparsers.add_parser("memory", help="Browse or search long-term memory")

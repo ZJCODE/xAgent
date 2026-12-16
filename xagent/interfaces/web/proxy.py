@@ -7,7 +7,7 @@ import logging
 import json
 from pathlib import Path
 from typing import Callable
-from urllib.parse import urljoin
+from urllib.parse import quote, urljoin
 
 import httpx
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
@@ -16,6 +16,7 @@ from starlette.responses import JSONResponse, Response
 from ...integrations.api.chat_service import PublicHTTPException, collect_chat_response
 from ...integrations.api.input_normalization import chat_arguments, turn_arguments
 from ..cli.web_client import api_url_to_ws_url
+from .device_gateway import proxy_websocket_to_upstream
 
 _HOP_BY_HOP_HEADERS = {
     "connection",
@@ -33,16 +34,19 @@ def register_api_proxy(
     app: FastAPI,
     *,
     resolve_api_url: Callable[[], str],
+    resolve_local_api_url: Callable[[], str] | None = None,
     resolve_runtime_root: Callable[[], Path | None] | None = None,
     logger: logging.Logger | None = None,
 ) -> None:
-    """Forward chat/observe/health traffic to whichever agent is currently selected.
+    """Forward chat/observe/health/voice traffic to whichever agent is currently selected.
 
     ``/api/*`` routes are intentionally NOT proxied here — they
     are served locally by the admin routes mounted directly on the web client,
     so those tabs work without any api channel running. Only the routes that
     require a live model/tool-executing agent are forwarded: chat, observe,
-    chat stop, the scheduled-task/subconscious push socket, and health checks.
+    chat stop, the scheduled-task/subconscious push socket, browser voice
+    sockets (``/ws/voice/{session_id}``), and health checks.
+    Device sockets (``/ws/devices/*``) are served separately by the Device Gateway.
     """
     logger = logger or logging.getLogger(__name__)
 
@@ -71,41 +75,58 @@ def register_api_proxy(
             include_in_schema=False,
         )
 
+    def _voice_session_id(ws_path: str) -> str | None:
+        parts = ws_path.split("/")
+        if len(parts) == 2 and parts[0] == "voice" and parts[1] and parts[1] not in {".", ".."}:
+            return parts[1]
+        return None
+
     @app.websocket("/ws/{path:path}")
     async def proxy_websocket(websocket: WebSocket, path: str):
-        await websocket.accept()
+        query = websocket.scope.get("query_string", b"").decode()
+        voice_session_id = _voice_session_id(path)
         root = resolve_runtime_root() if resolve_runtime_root is not None else None
+
+        if voice_session_id is not None:
+            upstream = (
+                resolve_local_api_url().rstrip("/")
+                if root is not None and resolve_local_api_url is not None
+                else resolve_api_url().rstrip("/")
+            )
+            ws_upstream = api_url_to_ws_url(upstream).rstrip("/")
+            target = f"{ws_upstream}/ws/voice/{quote(voice_session_id, safe='')}"
+            if query:
+                target = f"{target}?{query}"
+            await proxy_websocket_to_upstream(
+                websocket,
+                target,
+                logger=logger,
+                unavailable_reason="Device voice API is unavailable",
+            )
+            return
+
         if root is not None:
+            await websocket.accept()
             await _local_websocket(websocket, path, root, logger)
             return
+
+        if path not in {"chat", "observe", "tasks"}:
+            await websocket.close(code=1008, reason="Unknown runtime stream")
+            return
+
         upstream = resolve_api_url().rstrip("/")
         ws_upstream = api_url_to_ws_url(upstream)
-        query = websocket.scope.get("query_string", b"").decode()
         target = urljoin(f"{ws_upstream}/", f"ws/{path}")
         if query:
             target = f"{target}?{query}"
+        await proxy_websocket_to_upstream(
+            websocket,
+            target,
+            logger=logger,
+            unavailable_reason="Agent runtime unavailable",
+        )
 
-        try:
-            import websockets
-        except ImportError as exc:  # pragma: no cover - dependency guard
-            await websocket.close(code=1011, reason="websockets package is required for web client proxy")
-            raise RuntimeError("websockets package is required") from exc
-
-        try:
-            try:
-                upstream_connection = websockets.connect(target, proxy=None)
-            except TypeError:
-                upstream_connection = websockets.connect(target)
-            async with upstream_connection as upstream_ws:
-                await _relay_websockets(websocket, upstream_ws)
-        except WebSocketDisconnect:
-            logger.debug("Web client websocket disconnected")
-        except Exception as exc:
-            logger.warning("Web client websocket proxy error: %s", exc)
-            if websocket.client_state.name == "CONNECTED":
-                await websocket.close(code=1011, reason=str(exc))
-
-    logger.info("Proxying chat/observe traffic to the currently selected agent's api channel")
+    logger.info("Proxying chat/observe/voice traffic to the currently selected agent's api channel")
 
 
 def _chat_kwargs(payload: dict) -> dict:
@@ -258,41 +279,3 @@ async def _proxy_http_request(request: Request, target: str) -> Response:
         headers=response_headers,
         media_type=upstream_response.headers.get("content-type"),
     )
-
-
-async def _relay_websockets(client_ws: WebSocket, upstream_ws) -> None:
-    async def client_to_upstream():
-        try:
-            while True:
-                message = await client_ws.receive()
-                if message["type"] == "websocket.disconnect":
-                    await upstream_ws.close()
-                    break
-                if message["type"] == "websocket.receive":
-                    data = message.get("text")
-                    if data is not None:
-                        await upstream_ws.send(data)
-                    else:
-                        await upstream_ws.send(message.get("bytes") or b"")
-        except WebSocketDisconnect:
-            await upstream_ws.close()
-
-    async def upstream_to_client():
-        async for message in upstream_ws:
-            if isinstance(message, bytes):
-                await client_ws.send_bytes(message)
-            else:
-                await client_ws.send_text(message)
-
-    tasks = [
-        asyncio.create_task(client_to_upstream()),
-        asyncio.create_task(upstream_to_client()),
-    ]
-    done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-    for task in pending:
-        task.cancel()
-    await asyncio.gather(*pending, return_exceptions=True)
-    for task in done:
-        exc = task.exception()
-        if exc and not isinstance(exc, WebSocketDisconnect):
-            raise exc

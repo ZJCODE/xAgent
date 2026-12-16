@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from hashlib import sha256
-from urllib.parse import urlsplit
 import httpx
 from fastapi import FastAPI, HTTPException, Response, Request
 from starlette.responses import JSONResponse
@@ -14,6 +13,11 @@ from ...integrations.devices.nodes import node_checksums
 from ...integrations.devices.credentials import DeviceCredentials
 from ...integrations.devices.config import DeviceId
 from ...integrations.devices.profiles import DeviceProfiles, ProfilePatch
+from ..global_config import (
+    is_trusted_admin_origin,
+    local_api_ws_url,
+    resolve_device_public_url,
+)
 
 
 def register_device_admin_routes(app: FastAPI, resolve_admin) -> None:
@@ -21,12 +25,12 @@ def register_device_admin_routes(app: FastAPI, resolve_admin) -> None:
     async def device_admin_boundary(request: Request, call_next):
         if not request.url.path.startswith("/api/devices"):
             return await call_next(request)
-        origin = request.headers.get("origin")
-        try:
-            source = urlsplit(origin) if origin else None
-            trusted_origin = source is None or (source.scheme in {"http", "https"} and source.hostname == request.url.hostname)
-        except ValueError:
-            trusted_origin = False
+        trusted_origin = is_trusted_admin_origin(
+            request.headers.get("origin"),
+            request_hostname=request.url.hostname,
+            client_host=request.client.host if request.client else None,
+            forwarded_host=request.headers.get("x-forwarded-host"),
+        )
         if not trusted_origin:
             return JSONResponse({"detail": "Device administration requires the trusted management origin"},
                                 status_code=403, headers={"Cache-Control": "no-store"})
@@ -40,17 +44,17 @@ def register_device_admin_routes(app: FastAPI, resolve_admin) -> None:
         online = service.devices if service is not None else {}
         voice_sessions = service.voice_sessions if service is not None else {}
         profiles = service.profiles if service is not None else DeviceProfiles(server.config_dir / ".device_profiles.json")
-        api = (server.config.get("channels") or {}).get("api") or {}
-        host = api.get("host", "127.0.0.1")
-        if host in {"0.0.0.0", "::"}:
-            host = "127.0.0.1"
-        if ":" in host:
-            host = f"[{host}]"
+        local_url = local_api_ws_url(server.config)
+        public_url = resolve_device_public_url(
+            agent_config=server.config,
+            config_dir=server.config_dir,
+        )
         return {
             "runtime_available": service is not None,
             "api_available": service is not None and service.accepting,
             "node_checksums": node_checksums(),
-            "api_url": f"ws://{host}:{api.get('port', 8010)}",
+            "api_url": public_url,
+            "local_api_url": local_url,
             "reusable_pairing_enabled": paired.reusable_pairing_digest is not None,
             "devices": [{
                 "device_id": device_id,
