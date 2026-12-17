@@ -113,6 +113,8 @@ struct Window {
     // Preserve Retina detail for compact windows. Model coordinates always
     // refer to the exact PNG sent for this window geometry.
     var pixelScale: CGFloat { max(rect.width, rect.height) <= 512 ? 2 : 1 }
+    var pixelWidth: Int { Int(rect.width * pixelScale) }
+    var pixelHeight: Int { Int(rect.height * pixelScale) }
     var token: String { "\(pid):\(id):\(rect)" }
 }
 
@@ -128,6 +130,46 @@ func frontWindow(_ bundle: String) throws -> Window {
     return Window(pid: app.processIdentifier, id: id, rect: rect)
 }
 
+// A window bounds scan alone cannot distinguish a click-through overlay
+// (e.g. the Dock) from a panel that actually receives the mouse event.
+func validateClick(_ status: AXError, hitPID: pid_t?, point: CGPoint, window: Window,
+                   fallback: () throws -> Void) throws {
+    guard window.rect.contains(point) else { throw DesktopError("outside_window") }
+    switch status {
+    case .success:
+        guard hitPID == window.pid else { throw DesktopError("click_target_pid_mismatch") }
+    case .notImplemented:
+        try fallback()
+    default:
+        throw DesktopError("click_hit_test_failed: AX \(status.rawValue)")
+    }
+}
+
+func matchesWindow(_ row: [String: Any], hit: Int, expected w: Window) -> Bool {
+    guard hit > 0, hit == Int(w.id),
+          row["kCGWindowNumber"] as? CGWindowID == w.id,
+          row["kCGWindowOwnerPID"] as? pid_t == w.pid,
+          row["kCGWindowLayer"] as? Int == 0,
+          let bounds = row["kCGWindowBounds"] as? NSDictionary else { return false }
+    return CGRect(dictionaryRepresentation: bounds) == w.rect
+}
+
+func checkWindowHit(_ p: CGPoint, _ w: Window) throws {
+    guard AXIsProcessTrusted(), CGPreflightScreenCaptureAccess() else {
+        throw DesktopError("click_permissions_changed")
+    }
+    guard Thread.isMainThread else { throw DesktopError("click_requires_main_thread") }
+    _ = NSApplication.shared
+    // Quartz uses top-left global coordinates, AppKit uses bottom-left.
+    guard let screen = NSScreen.screens.first,
+          let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]],
+          let row = rows.first(where: { $0["kCGWindowNumber"] as? CGWindowID == w.id }),
+          matchesWindow(row, hit: NSWindow.windowNumber(
+              at: NSPoint(x: p.x, y: screen.frame.maxY - p.y), belowWindowWithWindowNumber: 0
+          ), expected: w)
+    else { throw DesktopError("click_target_obscured_or_changed") }
+}
+
 func input(_ a: Action, _ w: Window, bundle: String, fd: Int32) throws {
     guard AXIsProcessTrusted() else { throw DesktopError("accessibility_required: enable Accessibility for xagent-node") }
     if a.type == "click", let x = a.x, let y = a.y {
@@ -136,10 +178,13 @@ func input(_ a: Action, _ w: Window, bundle: String, fd: Int32) throws {
         guard w.rect.contains(p) else { throw DesktopError("Outside window") }
         var hit: AXUIElement?
         var pid: pid_t = 0
-        guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(p.x), Float(p.y), &hit) == .success,
-              let hit, AXUIElementGetPid(hit, &pid) == .success, pid == w.pid,
-              try frontWindow(bundle).token == w.token
-        else { throw DesktopError("Click target changed or inaccessible") }
+        let status = AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(p.x), Float(p.y), &hit)
+        let hitPID = hit.flatMap { AXUIElementGetPid($0, &pid) == .success ? pid : nil }
+        try validateClick(status, hitPID: hitPID, point: p, window: w) {
+            try checkWindowHit(p, w)
+            FileHandle.standardError.write(Data("click: AX -25208, verified window hit\n".utf8))
+        }
+        guard try frontWindow(bundle).token == w.token else { throw DesktopError("click_window_changed") }
         try checkActive(fd)
         for kind in [CGEventType.leftMouseDown, .leftMouseUp] {
             guard let e = CGEvent(mouseEventSource: nil, mouseType: kind, mouseCursorPosition: p, mouseButton: .left)
@@ -223,8 +268,8 @@ func capture(_ w: Window, fd: Int32) throws -> NSBitmapImageRep {
         guard let window = content?.windows.first(where: { $0.windowID == w.id && $0.owningApplication?.processID == w.pid })
         else { done.signal(); return }
         let config = SCStreamConfiguration()
-        config.width = Int(w.rect.width * w.pixelScale)
-        config.height = Int(w.rect.height * w.pixelScale)
+        config.width = w.pixelWidth
+        config.height = w.pixelHeight
         config.showsCursor = false
         config.ignoreShadowsSingleWindow = true
         let filter = SCContentFilter(desktopIndependentWindow: window)
@@ -237,6 +282,9 @@ func capture(_ w: Window, fd: Int32) throws -> NSBitmapImageRep {
         try checkActive(fd)
         if done.wait(timeout: .now() + 0.1) == .success {
             guard let image else { throw DesktopError("capture_failed: window unavailable") }
+            guard image.width == w.pixelWidth, image.height == w.pixelHeight else {
+                throw DesktopError("capture_size_mismatch: expected \(w.pixelWidth)x\(w.pixelHeight), got \(image.width)x\(image.height); do not repeat input")
+            }
             return NSBitmapImageRep(cgImage: image)
         }
     }

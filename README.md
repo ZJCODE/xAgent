@@ -9,6 +9,10 @@ An Agent remains the same individual across conversations with one or many peopl
 
 Interact with your agents through the terminal, Web UI, voice, Weixin, or Feishu, and manage them from a unified interactive launcher.
 
+## What changed in 0.5.25
+
+Mac Node can now click in apps such as WeChat and Feishu when Accessibility hit testing returns `-25208`. It checks the actual mouse target against the expected window ID, owner, layer and bounds before clicking. It also rejects screenshots with unexpected dimensions to prevent clicks at incorrect coordinates.
+
 ## What changed in 0.5.24
 
 Mac Computer Use now runs inside xagent-node. On macOS 14 or later, choose full access and type `ALLOW` once in Terminal to enable ongoing desktop control for all users of the paired Agent. Existing full installations can opt in with `~/.local/bin/xagent-node mode full`. See the [Mac Node guide](https://github.com/ZJCODE/xAgent/blob/main/docs/mac-node.md) for privacy settings and revocation.

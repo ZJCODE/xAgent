@@ -207,9 +207,11 @@ Set provider reasoning explicitly to disable automatic selection.
 ### Live Mac checks
 
 Clicks use the system mouse. PID-directed clicks could report success without
-changing Calculator. The node checks the Accessibility hit at the
-requested screen position and rechecks the foreground window before posting
-the mouse down/up pair. Keep the mouse idle during a step. Text and key events
+changing Calculator. The node checks the Accessibility hit at the requested screen position.
+Only when AX reports an unimplemented hit test (-25208), the node checks
+the actual AppKit mouse target against the CoreGraphics window ID, owner PID,
+layer and geometry. A mismatch or unknown target blocks the event. The node
+rechecks the frontmost window before posting the mouse down/up pair. Keep the mouse idle during a step. Text and key events
 remain PID-directed. A successful event dispatch does not prove the UI changed.
 Inspect the returned screenshot before continuing.
 
