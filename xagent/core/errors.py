@@ -14,6 +14,8 @@ ERROR_AUTH_FAILED = "auth_failed"
 ERROR_QUOTA_EXCEEDED = "quota_exceeded"
 ERROR_MODEL_NOT_FOUND = "model_not_found"
 ERROR_NETWORK = "network_error"
+ERROR_TOOL_REPLAY = "tool_replay_blocked"
+ERROR_TOOL_ARGUMENTS = "invalid_tool_arguments"
 ERROR_MODEL_UNAVAILABLE = "model_unavailable"
 ERROR_MODEL_INCOMPLETE = "model_incomplete"
 ERROR_MODEL_REFUSED = "model_refused"
@@ -31,6 +33,14 @@ DEFAULT_MESSAGES: Mapping[str, str] = {
     ERROR_NETWORK: "Could not reach the provider. Check provider.base_url and your network.",
     ERROR_MODEL_INCOMPLETE: "The model stopped before completing its response.",
     ERROR_MODEL_REFUSED: "The provider declined to complete this response.",
+    ERROR_TOOL_REPLAY: (
+        "The model repeated a tool action during correction. The batch was blocked "
+        "to prevent duplicate execution. Check earlier results before continuing."
+    ),
+    ERROR_TOOL_ARGUMENTS: (
+        "The model could not produce a valid tool call after two corrections. "
+        "No tools ran in this step. Check earlier results before continuing."
+    ),
     ERROR_MODEL_UNAVAILABLE: "Model request failed. Please try again.",
     ERROR_EMPTY_RESPONSE: "The model returned no response. Please try again.",
     ERROR_TURN_EXHAUSTED: "Sorry, I could not generate a response after multiple attempts.",
@@ -47,6 +57,8 @@ STATUS_BY_CODE: Mapping[str, int] = {
     ERROR_NETWORK: 502,
     ERROR_MODEL_INCOMPLETE: 502,
     ERROR_MODEL_REFUSED: 422,
+    ERROR_TOOL_ARGUMENTS: 502,
+    ERROR_TOOL_REPLAY: 502,
     ERROR_MODEL_UNAVAILABLE: 502,
     ERROR_EMPTY_RESPONSE: 502,
     ERROR_TURN_EXHAUSTED: 503,
@@ -56,6 +68,8 @@ STATUS_BY_CODE: Mapping[str, int] = {
 }
 
 _MODEL_CODE_MAP: Mapping[str, str] = {
+    ERROR_TOOL_ARGUMENTS: ERROR_TOOL_ARGUMENTS,
+    ERROR_TOOL_REPLAY: ERROR_TOOL_REPLAY,
     "model_incomplete": ERROR_MODEL_INCOMPLETE,
     "model_refused": ERROR_MODEL_REFUSED,
     "model_auth_failed": ERROR_AUTH_FAILED,

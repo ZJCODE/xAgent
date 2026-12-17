@@ -6,6 +6,7 @@ import json
 import logging
 import re
 import time
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any, AsyncGenerator, Callable, Optional, Union
 
@@ -152,6 +153,16 @@ class _TurnOutputError(ValueError):
         self.partial_text = ""
 
 
+class _InvalidArguments(_TurnOutputError):
+    def __init__(self, problem, arguments, position=None):
+        super().__init__("invalid_tool_arguments", "invalid_tool_arguments")
+        self.problem = problem
+        self.length = len(arguments) if isinstance(arguments, str) else 0
+        self.position = position
+        self.names = []
+        self.index = 0
+
+
 def _reject_json_constant(value: str):
     raise ValueError(f"Invalid JSON constant {value}")
 
@@ -159,10 +170,12 @@ def _reject_json_constant(value: str):
 def _tool_arguments(arguments: str) -> dict:
     try:
         value = json.loads(arguments, parse_constant=_reject_json_constant)
-    except (TypeError, ValueError) as exc:
-        raise _TurnOutputError("invalid_tool_arguments", "invalid_tool_call") from exc
+    except json.JSONDecodeError as exc:
+        raise _InvalidArguments("malformed_json", arguments, exc.pos) from None
+    except (TypeError, ValueError, RecursionError):
+        raise _InvalidArguments("invalid_json", arguments) from None
     if not isinstance(value, dict):
-        raise _TurnOutputError("invalid_tool_arguments", "invalid_tool_call")
+        raise _InvalidArguments("expected_object", arguments)
     return value
 
 
@@ -183,7 +196,9 @@ def _check_stop(reason: Optional[str], has_calls: bool, *,
 
 
 def _validate_tool_batch(calls: list[ChatToolCall], specs: Optional[list]) -> None:
-    offered = {_field(_field(spec, "function") or spec, "name") for spec in specs or []}
+    functions = (_field(spec, "function") or spec for spec in specs or [])
+    offered = {_field(fn, "name"): _field(fn, "parameters") or _field(fn, "input_schema")
+               for fn in functions}
     seen = set()
     for call in calls:
         if (call.type != "function" or not isinstance(call.call_id, str) or not call.call_id.strip()
@@ -192,7 +207,107 @@ def _validate_tool_batch(calls: list[ChatToolCall], specs: Optional[list]) -> No
         if call.name not in offered:
             raise _TurnOutputError("unrequested_tool", "invalid_tool_call")
         seen.add(call.call_id)
-        _tool_arguments(call.arguments)
+    # Reject bad identities before considering a repair of any sibling.
+    for index, call in enumerate(calls):
+        try:
+            arguments = _tool_arguments(call.arguments)
+            schema = offered[call.name]
+            if schema:
+                validator = jsonschema.Draft202012Validator(schema, registry=Registry())
+                violation = next(validator.iter_errors(arguments), None)
+                if violation:
+                    # ValidationError.message may include secrets from the instance.
+                    raise _InvalidArguments(f"schema_{violation.validator}", call.arguments)
+        except _InvalidArguments as exc:
+            exc.names = [c.name for c in calls]
+            exc.index = index
+            raise
+
+
+def _action_key(call: ChatToolCall):
+    args = _tool_arguments(call.arguments)
+    if call.name == "run_command":
+        # A new call ID or timeout does not make a shell command a new action.
+        args = {"command": args.get("command"), "cwd": args.get("working_directory") or "."}
+        if isinstance(args["command"], str):
+            args["command"] = args["command"].strip()
+    return call.name, json.dumps(args, sort_keys=True, separators=(",", ":"))
+
+
+def _completed_actions(messages):
+    start = next((i for i, m in enumerate(messages)
+                  if _field(m, "name") == AgentConfig.CURRENT_TASK_NAME), 0)
+    history = messages[start:]
+    ids = {_field(m, "tool_call_id") or _field(m, "call_id") for m in history
+           if _field(m, "role") == "tool" or _field(m, "type") == "function_call_output"}
+    keys = set()
+    for message in history:
+        calls = [message] if _field(message, "type") == "function_call" else _field(message, "tool_calls")
+        for raw in calls or []:
+            call = ChatToolCall.for_execution(raw)
+            if call.call_id in ids:
+                try:
+                    keys.add(_action_key(call))
+                except _InvalidArguments:
+                    pass  # Legacy history can contain malformed arguments.
+    return ids, keys
+
+
+class _ToolRepair:
+    """Request-local corrections. Only an unexecuted batch may be replaced."""
+
+    limit = 2
+
+    def __init__(self, client, messages, instructions):
+        self.client = client
+        self.messages = messages
+        self.original = self.instructions = instructions
+        self.attempt = 0
+
+    def retry(self, error):
+        if not self.attempt:
+            self.allowed = Counter(error.names)
+        name = error.names[error.index]
+        logger.warning(
+            "Tool batch rejected provider=%s model=%s tool=%s index=%d reason=%s "
+            "argument_chars=%d json_position=%s correction=%d/%d",
+            self.client.provider_name, self.client.model, name, error.index,
+            error.problem, error.length, error.position, self.attempt, self.limit,
+        )
+        if self.attempt >= self.limit:
+            if error.problem == "duplicate_action":
+                raise _TurnOutputError("duplicate_action", "tool_replay_blocked") from None
+            raise error
+        self.attempt += 1
+        location = f" at character offset {error.position}" if error.position is not None else ""
+        feedback = (
+            f"Tool correction {self.attempt}/{self.limit}. Call {error.index + 1} ({name}) "
+            f"was rejected: {error.problem}{location}. No calls in that batch ran. "
+            "Regenerate only the pending batch with valid JSON objects matching the tool schemas. "
+            "Use double quotes and escape newlines, quotes and backslashes. "
+            "Use existing tool results. Never repeat completed actions or earlier commentary. "
+            "If nothing remains, answer directly."
+        )
+        if isinstance(self.original, list):
+            self.instructions = [*self.original, {"role": "system", "content": feedback}]
+        else:
+            self.instructions = ((self.original or "") + "\n\n" + feedback).strip()
+
+    def check(self, calls):
+        if not self.attempt or not calls:
+            return
+        ids, keys = _completed_actions(self.messages)
+        remaining = self.allowed.copy()
+        for index, call in enumerate(calls):
+            key = _action_key(call)
+            remaining[call.name] -= 1
+            if call.call_id in ids or key in keys or remaining[call.name] < 0:
+                reason = "duplicate_action" if call.call_id in ids or key in keys else "unexpected_action"
+                error = _InvalidArguments(reason, call.arguments)
+                error.names = [c.name for c in calls]
+                error.index = index
+                raise error
+            keys.add(key)
 
 
 def _requires_json(fmt: Optional[dict]) -> bool:
@@ -418,6 +533,21 @@ class ModelClient:
         response_format: Optional[dict] = None,
         allow_format_fallback: bool = False,
     ):
+        repair = _ToolRepair(self, messages, instructions)
+        while True:
+            try:
+                text, calls = await self._request_output_once(
+                    messages, tool_specs, repair.instructions, response_format=response_format,
+                    allow_format_fallback=allow_format_fallback,
+                )
+                repair.check(calls)
+                return text, calls
+            except _InvalidArguments as exc:
+                repair.retry(exc)
+
+    async def _request_output_once(
+        self, messages, tool_specs, instructions, *, response_format, allow_format_fallback,
+    ):
         empty_retries = 0
         async for attempt in self._retries():
             with attempt:
@@ -482,6 +612,33 @@ class ModelClient:
                        finish_reason in {None, "stop", "insufficient_system_resource"}),
         )
 
+    async def _stream_with_repairs(self, repair: _ToolRepair, tool_specs, **kwargs):
+        visible = False
+        while True:
+            events = self._stream_response_once(repair.messages, tool_specs, repair.instructions, **kwargs)
+            buffered = []
+            try:
+                async for event in events:
+                    if event.type == "tool_calls":
+                        repair.check(event.tool_calls)
+                        if not visible:
+                            for part in buffered:
+                                yield part
+                        yield event
+                        return
+                    if repair.attempt and event.type == "delta":
+                        buffered.append(event)
+                    else:
+                        visible |= event.type == "delta"
+                        yield event
+                for part in buffered:
+                    yield part
+                return
+            except _InvalidArguments as exc:
+                repair.retry(exc)
+            finally:
+                await events.aclose()
+
     async def _stream_response_once(
         self, messages: list, tool_specs: Optional[list],
         instructions: Optional[Union[str, list[dict]]],
@@ -540,7 +697,7 @@ class ModelClient:
         response_format: Optional[dict] = None,
         allow_format_fallback: bool = False,
     ) -> AsyncGenerator[ModelStreamEvent, None]:
-        """Emit one model turn; retry streams only before any event is exposed.
+        """Emit one model turn. Transport retries stop after the first visible event.
 
         Per-call budgets can reduce the configured ceiling without mutating the
         shared foreground client. Maintenance calls may also disable reasoning.
@@ -566,10 +723,12 @@ class ModelClient:
                     yield event
                 return
 
+            # Preserve replay checks and the correction budget across transport retries.
+            repair = _ToolRepair(client, messages, instructions)
             async for attempt in client._retries(lambda: not emitted):
                 with attempt:
-                    events = client._stream_response_once(
-                        messages, tool_specs, instructions, response_format=response_format,
+                    events = client._stream_with_repairs(
+                        repair, tool_specs, response_format=response_format,
                         allow_format_fallback=allow_format_fallback,
                     )
                     structured = _requires_json(response_format) and not tool_specs
@@ -1507,15 +1666,24 @@ class ModelClient:
         assistant_content: Optional[str] = None,
     ) -> list[ChatToolCall]:
         normalized_blocks = []
+        raw_inputs = []
         for index in sorted(content_blocks):
             block = dict(content_blocks[index])
             if block.get("type") == "tool_use":
                 raw = block.pop("input_json", "")
+                raw_inputs.append(raw)
                 if raw:
-                    block["input"] = _tool_arguments(raw)
+                    try:
+                        block["input"] = _tool_arguments(raw)
+                    except _InvalidArguments:
+                        pass  # Validate raw arguments together after checking all identities.
             normalized_blocks.append(block)
 
         if assistant_content is None:
             assistant_content = ModelClient._text_from_anthropic_blocks(normalized_blocks) or None
 
-        return ModelClient._anthropic_calls(normalized_blocks, normalized_blocks, assistant_content)
+        calls = ModelClient._anthropic_calls(normalized_blocks, normalized_blocks, assistant_content)
+        for call, raw in zip(calls, raw_inputs):
+            if raw:
+                call.arguments = raw
+        return calls

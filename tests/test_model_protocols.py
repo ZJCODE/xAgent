@@ -80,7 +80,7 @@ def incomplete(api, text):
 
 
 class ProtocolTests(unittest.IsolatedAsyncioTestCase):
-    async def events(self, api, response, *, stream=True):
+    async def events(self, api, response, *, stream=True, expected_requests=1):
         requests = []
 
         def handle(request):
@@ -90,7 +90,7 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
         async with sdk_client(api, handle) as client:
             model = ModelClient(client, "test", api)
             events = [e async for e in model.model_turn_events([], [LOOKUP], stream=stream)]
-        self.assertEqual(len(requests), 1)
+        self.assertEqual(len(requests), expected_requests)
         return events
 
     async def test_partial_text_and_eof_never_complete_on_any_protocol(self):
@@ -132,6 +132,115 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(replay[0], error)
                     self.assertEqual(len(requests), 1)
 
+    async def test_command_repair_preserves_results_and_blocks_replay(self):
+        for stream in (False, True):
+            with self.subTest(stream=stream):
+                requests = []
+                arguments = [
+                    '{"command":"first"}',
+                    '{"command":"SECRET',
+                    '{"timeout":30, "command":"first","working_directory":"."}',
+                    '{"command":"second"}',
+                ]
+
+                def handle(request):
+                    requests.append(json.loads(request.content))
+                    n = len(requests)
+                    if n > len(arguments):
+                        return stream_text(CHAT, "done") if stream else success_response(CHAT, "done")
+                    call = {"type": "function", "id": f"call-{n}", "function": {
+                        "name": "run_command", "arguments": arguments[n - 1]}}
+                    if stream:
+                        return sse(CHAT, [choice({"content": "working"}),
+                            choice({"tool_calls": [{"index": 0, **call}]}, "tool_calls")])
+                    payload = success_response(CHAT, "working").json()
+                    payload["choices"][0]["finish_reason"] = "tool_calls"
+                    payload["choices"][0]["message"]["tool_calls"] = [call]
+                    return httpx.Response(200, json=payload)
+
+                async with sdk_client(CHAT, handle) as client:
+                    model = ModelClient(client, "deepseek-flash", CHAT, provider_name=PROVIDER_DEEPSEEK)
+                    storage = chat.InMemoryMessageStorage()
+                    run = AsyncMock(return_value="completed")
+                    run.retry_safety = "external"
+                    agent = chat.AgentChatFlowTests()._build_agent(storage, model, tools={"run_command": run})
+                    agent.workspace_dir = "/tmp"
+                    agent.tool_manager.cached_tool_specs = [
+                        {"type": "function", "function": {"name": "run_command", "parameters": {"type": "object"}}}]
+                    agent.tool_executor = ToolExecutor(agent.tool_manager, storage, client)
+                    with self.assertLogs("xagent.core.handlers.model", level="WARNING") as logs:
+                        events = [e async for e in agent.chat_events(user_message="run", user_id="alice", stream=stream)]
+                self.assertEqual([c.kwargs["command"] for c in run.await_args_list], ["first", "second"])
+                self.assertEqual(len(requests), 5)
+                self.assertEqual([e["content"] for e in events if e["type"] == "message_done" and e.get("phase") == "final"], ["done"])
+                self.assertIn("malformed_json", str(requests[2]))
+                self.assertIn("duplicate_action", str(requests[3]))
+                self.assertIn("completed", str(requests[3]))
+                self.assertNotIn("Tool correction", str(requests[4]))
+                self.assertNotIn("SECRET", str(requests) + str(logs.output))
+                self.assertIn("json_position=11", str(logs.output))
+                self.assertIn("tool=run_command", str(logs.output))
+                if stream:
+                    self.assertEqual(sum(e.get("delta") == "working" for e in events), 2)
+
+    async def test_repair_exhaustion_is_distinct_and_never_dispatches_siblings(self):
+        requests = []
+
+        def handle(request):
+            requests.append(request)
+            return sse(CHAT, [choice({"tool_calls": [
+                {"index": i, "type": "function", "id": str(i),
+                 "function": {"name": "lookup", "arguments": args}}
+                for i, args in enumerate(["{}", "[]"])]}, "tool_calls")])
+
+        async with sdk_client(CHAT, handle) as client:
+            storage = chat.InMemoryMessageStorage()
+            lookup = AsyncMock()
+            agent = chat.AgentChatFlowTests()._build_agent(storage, ModelClient(client, "test", CHAT),
+                                                           tools={"lookup": lookup})
+            agent.tool_manager.cached_tool_specs = [LOOKUP]
+            agent.tool_executor = ToolExecutor(agent.tool_manager, storage, client)
+            events = [e async for e in agent.chat_events(user_message="check", user_id="alice", stream=True)]
+        self.assertEqual(len(requests), 3)
+        lookup.assert_not_awaited()
+        error = next(e for e in events if e["type"] == "error")
+        self.assertEqual(error["error_code"], "invalid_tool_arguments")
+        self.assertIn(error["error_id"], error["error"])
+        self.assertIn("No tools ran in this step", error["error"])
+
+    async def test_schema_correction_survives_transport_retry_without_replaying_responses(self):
+        spec = {"type": "function", "function": {"name": "lookup", "parameters": {
+            "type": "object", "required": ["q"], "properties": {"q": {"type": "string"}}}}}
+        history = [result_item("old", '{"q":"one","page":1}'),
+                   {"type": "function_call_output", "call_id": "old", "output": "done"}]
+        requests = []
+
+        def handle(request):
+            requests.append(json.loads(request.content))
+            args = '{"q":42}' if len(requests) == 1 else '{"page":1, "q":"one"}'
+            return sse(RESPONSES, [{"type": "response.completed", "response": {
+                "status": "completed", "output": [result_item("new", args)]}}])
+
+        async with sdk_client(RESPONSES, handle) as client:
+            model = ModelClient(client, "test", RESPONSES)
+            create = model._create_response
+            attempts = []
+
+            async def interrupted(*args, **kwargs):
+                attempts.append(args[2])
+                if len(attempts) == 2:
+                    raise ConnectionError("disconnected")
+                return await create(*args, **kwargs)
+
+            model._create_response = interrupted
+            events = [e async for e in model.model_turn_events(history, [spec], "base", stream=True)]
+        self.assertEqual([e.type for e in events], ["error"])
+        self.assertEqual(events[0].error.code, "tool_replay_blocked")
+        self.assertEqual(len(attempts), 4)
+        self.assertEqual(attempts[1], attempts[2])
+        self.assertIn("schema_type", requests[1]["instructions"])
+        self.assertIn("duplicate_action", requests[2]["instructions"])
+
     async def test_atomic_nonstream_tool_validation(self):
         for api in (CHAT, RESPONSES, ANTHROPIC):
             for invalid in ("duplicate", "missing_id", "missing_name", "array", "absent_args", "unoffered", "bad_stop"):
@@ -164,7 +273,11 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
                         payload["stop_reason"] = "end_turn" if invalid == "bad_stop" else "tool_use"
                         payload["content"].extend({"type": "tool_use", "id": it.get("call_id"), "name": it["name"],
                             "input": json.loads(it.get("arguments", "null"))} for it in items)
-                    events = await self.events(api, httpx.Response(200, json=payload), stream=False)
+                    repairable = invalid in ("array", "absent_args")
+                    events = await self.events(api, httpx.Response(200, json=payload), stream=False,
+                                               expected_requests=3 if repairable else 1)
+                    if repairable:
+                        self.assertEqual(events[-1].error.code, "invalid_tool_arguments")
                     self.assertEqual([e.type for e in events], ["text", "error"])
                     self.assertEqual(events[0].delta, "preface")
 
@@ -179,7 +292,8 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
             valid + message_end("model_context_window_exceeded"),
         ):
             with self.subTest(events=events):
-                result = await self.events(ANTHROPIC, sse(ANTHROPIC, events))
+                result = await self.events(ANTHROPIC, sse(ANTHROPIC, events),
+                                           expected_requests=3 if events == truncated + message_end("tool_use") else 1)
                 self.assertEqual([e.type for e in result], ["error"])
         result = await self.events(ANTHROPIC, sse(ANTHROPIC, valid + message_end("tool_use")))
         self.assertEqual(result[0].tool_calls[0].arguments, "{}")

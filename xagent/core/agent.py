@@ -1032,7 +1032,10 @@ class Agent:
                     if model_event.type == "error":
                         error = model_event.error
                         model_error = turn_error(code=map_model_error(error), cause=error)
-                        if isinstance(error, ModelErrorEvent) and error.code in {"model_incomplete", "model_refused", "invalid_tool_call"}:
+                        if isinstance(error, ModelErrorEvent) and error.code in {
+                            "model_incomplete", "model_refused", "invalid_tool_call",
+                            "invalid_tool_arguments", "tool_replay_blocked",
+                        }:
                             model_error["stop_reason"] = error.details
                         break
 
