@@ -14,32 +14,45 @@ func TestLocalPolicy(t *testing.T) {
 	call := func(name, params string) (object, error) {
 		return n.execute(command{Capability: name, Params: json.RawMessage(params)})
 	}
-	if _, err := call("system.info", "{}"); err != nil {
-		t.Fatal(err)
+	if caps := n.config.registrationCapabilities(); caps == nil || len(caps) != 0 {
+		t.Fatal(caps)
 	}
-	if _, err := call("fs.list", `{"path":"."}`); err == nil {
+	if _, err := call("filesystem", `{"action":"list","path":"."}`); err == nil {
 		t.Fatal("observer listed files")
 	}
 	n.config.Mode = "operator"
-	if _, err := call("shell.exec", `{"command":"true"}`); err == nil {
+	if _, err := call("shell", `{"action":"exec","command":"true"}`); err == nil {
 		t.Fatal("operator started shell")
 	}
-	if _, err := call("fs.write", `{"path":"note","content":"hello"}`); err != nil {
+	if _, err := call("filesystem", `{"action":"write","path":"note","content":"hello"}`); err != nil {
 		t.Fatal(err)
 	}
-	data, err := call("fs.read", `{"path":"note"}`)
+	data, err := call("filesystem", `{"action":"read","path":"note"}`)
 	if err != nil || data["content"] != "hello" {
 		t.Fatal(data, err)
 	}
-	if _, err := call("fs.write", `{"path":"note","content":"overwritten"}`); err == nil {
+	if _, err := call("filesystem", `{"action":"write","path":"note","content":"overwritten"}`); err == nil {
 		t.Fatal("overwritten")
 	}
 	if err := os.Symlink("/etc", "outside"); err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range []string{`{"path":"../note"}`, `{"path":"outside/passwd"}`, `{"path":null}`, `{"path":"/etc/passwd"}`, `{"path":"note","extra":true}`} {
-		if _, err := call("fs.read", p); err == nil {
+	for _, p := range []string{`{"action":"read","path":"../note"}`, `{"action":"read","path":"outside/passwd"}`, `{"action":"read","path":null}`, `{"action":"read","path":"/etc/passwd"}`, `{"action":"read","path":"note","extra":true}`} {
+		if _, err := call("filesystem", p); err == nil {
 			t.Fatal("accepted", p)
+		}
+	}
+
+	if caps := n.config.registrationCapabilities(); len(caps) != 1 || caps[0]["name"] != "filesystem" {
+		t.Fatal(caps)
+	}
+	n.config.Mode = "full"
+	if _, err := call("filesystem", `{"action":"read","path":"note"}`); err == nil {
+		t.Fatal("full exposed filesystem")
+	}
+	for _, p := range []string{`{"action":"read","path":"note"}`, `{"action":"exec","command":"true","async":"true"}`, `{"command":"true"}`} {
+		if _, err := call("shell", p); err == nil {
+			t.Fatal(p)
 		}
 	}
 }
@@ -47,11 +60,14 @@ func TestLocalPolicy(t *testing.T) {
 func TestJobs(t *testing.T) {
 	t.Chdir(t.TempDir())
 	n := newNode(config{Mode: "full"})
-	result, err := n.start("printf hello; exit 7", false, "sync")
+	result, err := n.start("printf hello; exit 7", "sync", time.Second)
 	if err != nil || result["output"] != "hello" || result["exit_code"] != 7 || result["state"] != "failed" {
 		t.Fatal(result, err)
 	}
-	result, err = n.start("sleep 30", true, "async")
+	if len(n.jobs) != 0 || len(n.events) != 0 {
+		t.Fatal("quick command registered a job")
+	}
+	result, err = n.start("sleep 30", "async", time.Millisecond)
 	if err != nil {
 		t.Fatal(err)
 	}

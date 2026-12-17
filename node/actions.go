@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"syscall"
+	"time"
 	"unicode/utf8"
 )
 
@@ -22,45 +23,55 @@ func metrics() object {
 	return m
 }
 
-type action struct{ name, description, fields string }
+type operation struct{ name, fields string }
 
-func actions(mode string) []action {
-	list := []action{{"system.info", "Host CPU count, one-minute load, RAM and root disk usage", ""}}
-	if mode == "operator" || mode == "full" {
-		list = append(list, action{"fs.list", "List up to 100 entries under the node workspace. Use . for root.", "path"},
-			action{"fs.read", "Read a workspace UTF-8 file up to 8192 bytes.", "path"},
-			action{"fs.write", "Create a new UTF-8 workspace file up to 8192 bytes. Never overwrites.", "path content"})
+func policy(mode string) (string, string, []operation) {
+	switch mode {
+	case "operator":
+		return "filesystem",
+			"Workspace only. List up to 100 entries (use . for root), read UTF-8 or create a new UTF-8 file without overwriting. Limit 8192 bytes.",
+			[]operation{{"list", "path"}, {"read", "path"}, {"write", "path content"}}
+	case "full":
+		return "shell",
+			"Execute /bin/sh in the workspace. After 2s the same process continues in background (1h limit). Use status or cancel with job_id, never rerun. Combined output limited to 8192 bytes.",
+			[]operation{{"exec", "command"}, {"status", "job_id"}, {"cancel", "job_id"}}
+	default:
+		return "", "", nil
 	}
-	if mode == "full" {
-		list = append(list, action{"shell.exec", "Run /bin/sh in the node workspace for up to 5 seconds. For longer commands use job.start.", "command"},
-			action{"job.start", "Start a shell job (up to one hour). Returns job_id. Poll job.status for output.", "command"},
-			action{"job.status", "Get status, exit code and bounded combined output.", "job_id"},
-			action{"job.cancel", "Request cancellation of the running process group.", "job_id"})
-	}
-	return list
 }
 
 func capabilities(mode string) []object {
-	var out []object
-	for _, a := range actions(mode) {
-		props := object{}
-		fields := strings.Fields(a.fields)
+	name, description, ops := policy(mode)
+	if len(ops) == 0 {
+		return []object{}
+	}
+	variants := []object{}
+	for _, op := range ops {
+		props := object{"action": object{"const": op.name}}
+		fields := strings.Fields(op.fields)
 		for _, k := range fields {
 			props[k] = object{"type": "string"}
 		}
-		out = append(out, object{"name": a.name, "description": a.description, "parameters": object{"type": "object", "additionalProperties": false, "properties": props, "required": fields}})
+		variants = append(variants, object{"properties": props, "required": append([]string{"action"}, fields...), "additionalProperties": false})
 	}
-	return out
+	return []object{{"name": name, "description": description, "parameters": object{"type": "object", "oneOf": variants}}}
 }
 
 func (n *node) execute(cmd command) (object, error) {
-	for _, a := range actions(n.config.Mode) {
-		if a.name != cmd.Capability {
+	name, _, ops := policy(n.config.Mode)
+	if name == "" || name != cmd.Capability {
+		return nil, errors.New("capability disabled by local policy")
+	}
+	var p map[string]*string
+	if json.Unmarshal(cmd.Params, &p) != nil || p["action"] == nil {
+		return nil, errors.New("expected action and string arguments")
+	}
+	for _, op := range ops {
+		if *p["action"] != op.name {
 			continue
 		}
-		var p map[string]*string
-		fields := strings.Fields(a.fields)
-		if json.Unmarshal(cmd.Params, &p) != nil || p == nil || len(p) != len(fields) {
+		fields := strings.Fields(op.fields)
+		if len(p) != len(fields)+1 {
 			return nil, errors.New("invalid arguments")
 		}
 		for _, k := range fields {
@@ -68,18 +79,16 @@ func (n *node) execute(cmd command) (object, error) {
 				return nil, errors.New("missing " + k)
 			}
 		}
-		switch a.name {
-		case "system.info":
-			return metrics(), nil
-		case "shell.exec", "job.start":
-			return n.start(*p["command"], a.name == "job.start", cmd.ID)
-		case "job.status", "job.cancel":
-			return n.lookup(*p["job_id"], a.name == "job.cancel")
+		switch op.name {
+		case "exec":
+			return n.start(*p["command"], cmd.ID, 2*time.Second)
+		case "status", "cancel":
+			return n.lookup(*p["job_id"], op.name == "cancel")
 		default:
-			return workspace(a.name, *p["path"], p["content"])
+			return workspace(op.name, *p["path"], p["content"])
 		}
 	}
-	return nil, errors.New("capability disabled by local policy")
+	return nil, errors.New("unsupported action")
 }
 
 func workspace(op, path string, content *string) (object, error) {
@@ -91,7 +100,7 @@ func workspace(op, path string, content *string) (object, error) {
 		return nil, err
 	}
 	defer root.Close()
-	if op == "fs.write" {
+	if op == "write" {
 		if len(*content) > 8192 {
 			return nil, errors.New("file too large")
 		}
@@ -108,7 +117,7 @@ func workspace(op, path string, content *string) (object, error) {
 		return nil, err
 	}
 	defer f.Close()
-	if op == "fs.list" {
+	if op == "list" {
 		names, err := f.Readdirnames(101)
 		if err != nil && err != io.EOF {
 			return nil, err

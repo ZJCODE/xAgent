@@ -46,22 +46,22 @@ type desktopSession struct {
 }
 
 func desktopCapability(target string) object {
-	types := []string{"screenshot", "click", "type", "keypress", "batch"}
+	types := []string{"observe", "click", "type", "keypress", "batch"}
 	props := object{"x": object{"type": "integer"}, "y": object{"type": "integer"},
 		"text": object{"type": "string", "maxLength": 256}, "key": object{"type": "string", "enum": []string{"enter", "tab", "backspace", "escape"}}}
 	if target == "demo" {
 		types = types[:2]
 	} else {
-		item := object{"type": object{"type": "string", "enum": types[1:4]}}
+		item := object{"action": object{"type": "string", "enum": types[1:4]}}
 		for k, v := range props {
 			item[k] = v
 		}
-		props["actions"] = object{"type": "array", "minItems": 2, "maxItems": 6, "items": object{"type": "object", "required": []string{"type"}, "additionalProperties": false, "properties": item}}
+		props["actions"] = object{"type": "array", "minItems": 2, "maxItems": 6, "items": object{"type": "object", "required": []string{"action"}, "additionalProperties": false, "properties": item}}
 	}
 	props["frame_id"] = object{"type": "string"}
-	props["type"] = object{"type": "string", "enum": types}
-	return object{"name": "computer.step", "description": "Mac window (" + target + "). Screenshot already goes to vision. Do not call see_image. Start with screenshot, then use latest frame_id and screenshot pixels from top left. Batch only on stable layouts when advertised. Stop on error; never replay uncertain input.",
-		"parameters": object{"type": "object", "additionalProperties": false, "required": []string{"type"}, "properties": props}}
+	props["action"] = object{"type": "string", "enum": types}
+	return object{"name": "computer", "description": "Mac window (" + target + "). Start with empty params to observe. Each action automatically sends the next image to vision. Use computer for input in pixels from top left. Batch only on stable layouts when advertised. Stop on error; never replay uncertain input.",
+		"parameters": object{"type": "object", "additionalProperties": false, "properties": props}}
 }
 
 func serveDesktop(base, target string) error {
@@ -73,7 +73,7 @@ func serveDesktop(base, target string) error {
 	}
 	d := &desktopSession{target: target}
 	var err error
-	c := config{URL: base, Mode: "observer", ID: "mac-" + randomID(), desktop: d}
+	c := config{URL: base, Mode: "desktop", ID: "mac-" + randomID(), desktop: d}
 	if err = c.validate(); err != nil {
 		return err
 	}
@@ -101,7 +101,7 @@ func serveDesktop(base, target string) error {
 }
 
 type desktopAction struct {
-	Type    string          `json:"type"`
+	Type    string          `json:"action"`
 	Actions []desktopAction `json:"actions,omitempty"`
 	Frame   string          `json:"frame_id,omitempty"`
 	X       *int            `json:"x,omitempty"`
@@ -114,11 +114,14 @@ func (d *desktopSession) validate(a desktopAction) error {
 	if a.Type != "batch" && a.Actions != nil {
 		return errors.New("unexpected actions")
 	}
-	if a.Type == "screenshot" {
+	if a.Type == "observe" {
+		if a.Frame != "" || a.X != nil || a.Y != nil || a.Key != "" || a.Text != "" {
+			return errors.New("unexpected observation fields")
+		}
 		return nil
 	}
 	if d.target == "demo" && a.Type != "click" {
-		return errors.New("demo supports only screenshot and click")
+		return errors.New("demo supports only observe and click")
 	}
 	if d.frame == "" || a.Frame != d.frame {
 		return errors.New("missing or stale frame")
@@ -128,7 +131,7 @@ func (d *desktopSession) validate(a desktopAction) error {
 			return errors.New("expected 2-6 actions")
 		}
 		for i, sub := range a.Actions {
-			if sub.Frame != "" || sub.Actions != nil || sub.Type == "batch" || sub.Type == "screenshot" || (sub.Key == "enter" && i < len(a.Actions)-1) {
+			if sub.Frame != "" || sub.Actions != nil || sub.Type == "batch" || sub.Type == "observe" || (sub.Key == "enter" && i < len(a.Actions)-1) {
 				return fmt.Errorf("invalid batch action %d", i+1)
 			}
 			sub.Frame = d.frame
@@ -160,10 +163,10 @@ func (d *desktopSession) validate(a desktopAction) error {
 }
 
 func (d *desktopSession) step(c config, raw json.RawMessage) (object, string, error) {
-	var a desktopAction
+	a := desktopAction{Type: "observe"}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
-	if dec.Decode(&a) != nil {
+	if !bytes.HasPrefix(bytes.TrimSpace(raw), []byte("{")) || !json.Valid(raw) || dec.Decode(&a) != nil {
 		return nil, "", errors.New("invalid desktop parameters")
 	}
 	if time.Now().After(d.expires) {
@@ -185,7 +188,7 @@ func (d *desktopSession) step(c config, raw json.RawMessage) (object, string, er
 	}
 	out, err := nativeStep(ctx, d.target, d.scope, canonical)
 	if err != nil {
-		if a.Type != "screenshot" {
+		if a.Type != "observe" {
 			return nil, "", fmt.Errorf("%w. Input may have been sent; never replay it", err)
 		}
 		return nil, "", err

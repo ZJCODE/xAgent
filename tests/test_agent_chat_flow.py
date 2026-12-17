@@ -2543,10 +2543,9 @@ class AgentChatFlowTests(unittest.IsolatedAsyncioTestCase):
 
             client = Client([
                 (ReplyType.TOOL_CALL, [FakeToolCall("device", json.dumps({
-                    "action": "call", "device_id": "mac-test", "capability": "computer.step",
-                    "params": {"type": "screenshot"},
+                    "action": "call", "device_id": "mac-test", "capability": "computer",
                 }))]),
-                (ReplyType.TOOL_CALL, [FakeToolCall("computer", '{"type":"click","x":0,"y":0}')]),
+                (ReplyType.TOOL_CALL, [FakeToolCall("computer", '{"action":"click","x":0,"y":0}')]),
                 (ReplyType.SIMPLE_REPLY, "Stopped"),
             ])
             agent = self._vision_agent(workspace, InMemoryMessageStorage(), client, [create_device_tool(service)])
@@ -2559,7 +2558,7 @@ class AgentChatFlowTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(["see_image" in names for names in specs], [True, False, True])
             request = service.call.await_args.args[0]
             self.assertEqual(request.device_id, "mac-test")
-            self.assertEqual(request.params, {"type": "click", "x": 0, "y": 0, "frame_id": "fresh"})
+            self.assertEqual(request.params, {"action": "click", "x": 0, "y": 0, "frame_id": "fresh"})
 
     async def test_chat_events_see_image_opens_stored_file_on_followup(self):
         with tempfile.TemporaryDirectory() as tmpdir:

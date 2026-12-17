@@ -18,12 +18,14 @@ asleep or the user is signed out.
 
 ## Shared access
 
-All users of this Agent share the selected access. Observer reports CPU count,
-one-minute load, estimated memory usage and disk usage. Operator also allows
+All users of this Agent share the selected access. All modes report system metrics in
+`metadata.metrics` every 20 seconds. Observer has no callable capabilities.
+Operator exposes only `filesystem` for
 listing, reading and creating small text files under
 `~/Library/Application Support/xAgentNode/workspace`.
 
-**Full mode runs arbitrary shell commands as the signed-in Mac user.**
+Full mode exposes `shell` and, when authorized, `computer`.
+**Shell commands run as the signed-in Mac user.**
 Everyone using this Agent can access files, credentials and network resources
 available to that account. Only enable it for trusted users. A dedicated
 standard Mac account can limit exposure. macOS privacy controls still apply.
@@ -43,8 +45,7 @@ The LaunchAgent is `~/Library/LaunchAgents/com.xagent.node.plist`. The private
 credential and settings are in `~/Library/Application Support/xAgentNode/node.json`.
 Keep this file private. To change permissions without removing the device, use
 `~/.local/bin/xagent-node mode observer` (or `operator` / `full`). This restarts
-the service and ends running jobs. Older clients can edit the `mode` field
-locally and restart.
+the service and ends running jobs.
 
 Removing a device revokes pairing but leaves the LaunchAgent installed.
 Run a new installation command for the same Agent URL to pair again.
@@ -82,7 +83,7 @@ not delete previously uploaded screenshots.
 Build on macOS with Go 1.26 and Swift. From the repository root, run the following
 as the signed-in user when no jobs are running. This replaces the binary while
 retaining the existing ID and credential. The final command selects full mode.
-For a legacy full installation type `ALLOW` once to opt into unattended desktop
+To enable desktop control type `ALLOW` once to opt into unattended desktop
 control. Use `restart` instead of `mode full` to keep an existing restricted mode.
 The old xagent-desktop file, if present, is no longer used.
 
@@ -99,7 +100,7 @@ install -m 755 "xagent/integrations/devices/bin/xagent-node-mac-$arch" "$bin.new
   "$bin" mode full
 ```
 
-Ask the Agent to list devices supporting `computer.step` to verify the upgrade.
+Ask the Agent to list devices supporting `computer` to verify the upgrade.
 
 ### Code signing
 
@@ -136,7 +137,7 @@ on stdin. Use WSS remotely. The Gateway must proxy both WebSocket and media PUT.
 .venv/bin/xagent-node computer wss://devices.example.org/a/alpha demo
 ```
 
-Ask the Agent to list devices with capability `computer.step`, take a screenshot
+Ask the Agent to list devices with capability `computer`, take a screenshot
 of the demo, click Tokyo, and report the selected city from the returned image.
 A bundle ID instead of `demo` starts an explicit five-minute foreground session
 limited to that app. Ctrl-C or a disconnect ends the temporary session. Remove
@@ -149,13 +150,13 @@ a new screenshot. This is not a sandbox. Input can have effects even when captur
 
 ### Action contract
 
-Use `device(action="call", device_id=..., capability="computer.step", params=...)`.
-Start with `{"type":"screenshot"}`. Successful results contain a PNG attachment
+Use `device(action="call", device_id=..., capability="computer", params=...)`.
+Omit params or pass `{}` to observe. Each input or batch returns a fresh image. Successful results contain a PNG attachment
 queued automatically for vision and `data.frame_id`, `width`, `height` and
-`target`. Supply the last frame ID for exactly one action or batch. For example:
+`target`. The Agent binds the latest frame to the next computer action. Direct Gateway clients must supply the ID once per action or batch.
 
 ```json
-{"type":"click","x":245,"y":210,"frame_id":"<latest>"}
+{"action":"click","x":245,"y":210,"frame_id":"<latest>"}
 ```
 
 Coordinates are pixels from the image's top left. Live windows also accept
@@ -168,11 +169,11 @@ call ID. Native computer calls and automatic retries are not implemented.
 ### Stable-layout batches
 
 When the last frame advertises `max_batch: 6`, send two to six ordered actions
-under one single-use frame ID. DeepSeek Flash can use the short
+under one single-use frame ID. Vision models can use the short
 `computer` tool without copying the frame or device ID. For the generic tool:
 
 ```json
-{"type":"batch","frame_id":"<latest>","actions":[{"type":"click","x":130,"y":210},{"type":"type","text":"Mac 42"}]}
+{"action":"batch","frame_id":"<latest>","actions":[{"action":"click","x":130,"y":210},{"action":"type","text":"Mac 42"}]}
 ```
 
 The Node checks the entire list before input. Enter can only be last. Nested

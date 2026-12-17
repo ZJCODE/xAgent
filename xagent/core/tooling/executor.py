@@ -247,7 +247,7 @@ class ToolExecutor:
                 tool_obs.set_error(str(e))
 
             display = None
-            if (name == "device" and args.get("capability") == "computer.step"
+            if (name == "device" and args.get("capability") == "computer"
                     and isinstance(result, dict) and result.get("status") == "success"):
                 attachments = result.get("attachments") or []
                 if len(attachments) == 1 and attachments[0].get("mime_type") == "image/png":
@@ -265,7 +265,7 @@ class ToolExecutor:
                         )
                         self.computer_frame = ComputerFrame(
                             args["device_id"], data["frame_id"], supports_batch=data.get("max_batch") == 6,
-                            initial_screen=(args.get("params") or {}).get("type") == "screenshot",
+                            initial_screen=(args.get("params") or {}).get("action", "observe") == "observe",
                         )
                 else:
                     result["vision_error"] = "Missing screenshot. Stop and do not repeat input."

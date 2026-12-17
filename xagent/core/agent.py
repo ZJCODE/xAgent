@@ -74,6 +74,7 @@ from .providers import (
     normalize_provider_name,
 )
 from .tooling import ChannelModalityGuard, ToolExecutor, ToolManager
+from .tooling.computer import computer_request
 from .tooling.guards import WorkspaceShellGuard
 from .context.sharing import RoomMemoryGuard
 from .context.audience import active_scope
@@ -1006,6 +1007,8 @@ class Agent:
                 # Never mutate the shared client or override an explicit reasoning policy.
                 overrides = {}
                 if (computer_frame and not steer_messages
+                        and getattr(self, "provider_name", None) == PROVIDER_DEEPSEEK
+                        and self.model == "deepseek-flash"
                         and computer_frame.fast_action(inbox_item.content, getattr(self, "reasoning", None))):
                     overrides["reasoning"] = ReasoningConfig(enabled=False)
                 events = self.model_client.model_turn_events(
@@ -1045,7 +1048,10 @@ class Agent:
                             model_error["stop_reason"] = error.details
                         break
 
-                if computer_frame and len(tool_calls) > 1 and any(c.name == "computer" for c in tool_calls):
+                if len(tool_calls) > 1 and any(
+                    (computer_frame and c.name == "computer") or computer_request(c)
+                    for c in tool_calls
+                ):
                     # Sibling calls would race to consume the same frame.
                     model_error = turn_error(code=ERROR_MODEL_UNAVAILABLE,
                                              cause="Use one computer call with ordered actions per frame")
@@ -1139,8 +1145,7 @@ class Agent:
                         # Bind only the image actually added for this one device action.
                         frame = None
                         if (len(tool_calls) == 1 and tool_calls[0].name == "device" and len(paths) == 1
-                                and getattr(self, "provider_name", None) == PROVIDER_DEEPSEEK
-                                and self.model == "deepseek-flash" and self.supports_vision
+                                and self.supports_vision
                                 and not self.tool_manager.get_tool("computer")):
                             frame = getattr(self.tool_executor, "computer_frame", None)
                         visible = MessageHandler.apply_see_image_paths(

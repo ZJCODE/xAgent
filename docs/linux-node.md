@@ -39,9 +39,13 @@ Choose the lowest level that supports your use case.
 
 | Local mode | Available operations |
 | --- | --- |
-| observer (default) | `system.info`, CPU count, 1-minute load, RAM and root disk usage. The panel refreshes from 20-second samples. |
-| operator | Also `fs.list`, `fs.read` and create-only `fs.write` under `/var/lib/xagent-node`. UTF-8 text up to 8 KiB per file. |
-| full | Also `shell.exec` (5 seconds) and `job.start`, `job.status`, `job.cancel`. Runs /bin/sh as the service user. |
+| observer (default) | Empty capability list. |
+| operator | Only `filesystem`. Use `action` of `list`, `read` or `write` with `path` under `/var/lib/xagent-node`. Write requires `content` and creates a new file. UTF-8 text up to 8 KiB per file. |
+| full | Only `shell`. Runs /bin/sh as the service user. |
+
+All modes report CPU count, one-minute load, RAM and root disk usage in
+`metadata.metrics` at registration and every 20 seconds. Read them with
+`device(action="list")`. Upgrade the Agent and Node together.
 
 Full mode gives all Agent users arbitrary command execution with access to the
 service credential, readable host files, shared jobs and network. Use it only
@@ -50,11 +54,12 @@ makes the system filesystem read-only and limits the service to 512 MiB and
 128 tasks. Shell commands are not confined to the file API's workspace.
 To switch permissions without removing the device, run
 `sudo xagent-node mode observer` (or `operator` / `full`). The service restarts.
-On older clients, edit only the `mode` field with
-`sudoedit /etc/xagent-node/node.json`, then restart. Never paste this file into chat.
 
-Try asking the Agent to check the node's load, or in full mode to run
-`uname -a` there. Each job returns a job_id. Query it to inspect state,
+For `shell`, send `{"action":"exec","command":"uname -a"}`. Quick commands
+return the result immediately. After two seconds a running command continues
+in the same process and returns `state=running` and a `job_id`. Use
+`{"action":"status","job_id":"…"}` to poll or `action=cancel` to stop the
+process group. Never resubmit a running command. Results include state,
 exit code and up to 8 KiB of combined output. A nonzero exit is recorded in
 the result. Up to four concurrent jobs may run for an hour each. The 32 most
 recent records (retaining running jobs) survive reconnects in memory. A service

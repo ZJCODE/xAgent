@@ -59,31 +59,23 @@ func (n *node) lookup(id string, cancel bool) (object, error) {
 }
 
 // Only the session loop mutates the registry. Finished jobs survive reconnects.
-func (n *node) start(command string, async bool, request string) (object, error) {
+func (n *node) start(command string, request string, foreground time.Duration) (object, error) {
 	if len(command) > 8192 {
 		return nil, errors.New("command too large")
 	}
-	limit := 5 * time.Second
-	if async {
-		limit = time.Hour
-		running := 0
-		oldest := -1
-		for i, key := range n.order {
-			if n.jobs[key].snapshot()["state"] == "running" {
-				running++
-			} else if oldest < 0 {
-				oldest = i
-			}
-		}
-		if running >= 4 {
-			return nil, errors.New("four jobs already running")
-		}
-		if len(n.order) >= 32 {
-			delete(n.jobs, n.order[oldest])
-			n.order = append(n.order[:oldest], n.order[oldest+1:]...)
+	running := 0
+	oldest := -1
+	for i, key := range n.order {
+		if n.jobs[key].snapshot()["state"] == "running" {
+			running++
+		} else if oldest < 0 {
+			oldest = i
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	if running >= 4 {
+		return nil, errors.New("four jobs already running")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
 	j := &job{state: "running", exit: -1, cancel: cancel}
 	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", command)
 	cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8", "HOME=."}
@@ -97,7 +89,9 @@ func (n *node) start(command string, async bool, request string) (object, error)
 		return nil, err
 	}
 	id := randomID()
-	wait := func() {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
 		defer cancel()
 		err := cmd.Wait()
 		state := "completed"
@@ -114,21 +108,31 @@ func (n *node) start(command string, async bool, request string) (object, error)
 		j.exit = cmd.ProcessState.ExitCode()
 		j.mu.Unlock()
 		log.Printf("request=%q job=%s state=%s exit=%d", request, id, state, j.exit)
-		if async {
-			event := object{"type": "event", "event_type": "job.finished", "event_id": randomID(), "context": "Linux job " + id + " " + state, "data": object{"job_id": id, "state": state}}
-			select {
-			case n.events <- event:
-			default:
-				log.Print("completion queue full; use job.status")
-			}
-		}
-	}
-	if !async {
-		wait()
+	}()
+	select {
+	case <-done:
 		return j.snapshot(), nil
+	case <-time.After(foreground):
+	}
+	result := j.snapshot()
+	if result["state"] != "running" {
+		return result, nil
+	}
+	if len(n.order) >= 32 {
+		delete(n.jobs, n.order[oldest])
+		n.order = append(n.order[:oldest], n.order[oldest+1:]...)
 	}
 	n.jobs[id] = j
 	n.order = append(n.order, id)
-	go wait()
-	return object{"job_id": id}, nil
+	result["job_id"] = id
+	go func() {
+		<-done
+		event := object{"type": "event", "event_type": "job.finished", "event_id": randomID(), "context": "Shell job " + id + " " + j.state, "data": object{"job_id": id, "state": j.state}}
+		select {
+		case n.events <- event:
+		default:
+			log.Print("completion queue full; use shell action=status")
+		}
+	}()
+	return result, nil
 }

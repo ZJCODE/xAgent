@@ -42,9 +42,9 @@ export function ComputerNodeSetup({ status, pairing, id, cancel }: {
     { value: "observer", icon: Eye, label: t("系统只读", "View metrics"),
       detail: t("仅查看负载、内存和磁盘用量", "Check system load, memory and disk usage.") },
     { value: "operator", icon: FolderOpen, label: t("工作目录", "Workspace"),
-      detail: t("另可在工作目录内读取和新建文件", "Also read and create workspace files.") },
+      detail: t("仅可在工作目录内列出、读取和新建文件", "List, read and create workspace files only.") },
     { value: "full", icon: Terminal, label: mac ? t("Shell 与桌面", "Shell & desktop") : t("Shell 执行", "Shell access"),
-      detail: t("另可运行任意命令和后台任务", "Also run arbitrary commands and background jobs.") },
+      detail: t("可运行任意命令，超过 2 秒自动转入后台", "Run arbitrary commands. After 2 seconds they continue in the background.") },
   ];
   const [now, setNow] = useState(Date.now);
   useEffect(() => {

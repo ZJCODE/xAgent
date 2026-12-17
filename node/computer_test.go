@@ -18,7 +18,7 @@ func TestDesktopRegistration(t *testing.T) {
 			c.Token = token
 			count := 0
 			for _, cap := range c.registrationCapabilities() {
-				if cap["name"] == "computer.step" {
+				if cap["name"] == "computer" {
 					count++
 				}
 			}
@@ -35,7 +35,7 @@ func TestDesktopRegistration(t *testing.T) {
 
 func TestDesktopExpiry(t *testing.T) {
 	d := desktopSession{ctx: context.Background(), frame: "old", expires: time.Now().Add(-time.Second)}
-	_, _, err := d.step(config{}, json.RawMessage(`{"type":"type","text":"x","frame_id":"old"}`))
+	_, _, err := d.step(config{}, json.RawMessage(`{"action":"type","text":"x","frame_id":"old"}`))
 	if err == nil || d.frame != "" {
 		t.Fatal("expired frame accepted")
 	}
@@ -59,7 +59,7 @@ func TestDesktopPolicy(t *testing.T) {
 	for _, bad := range []desktopAction{
 		a, {Type: "click", Frame: "current"}, {Type: "keypress", Frame: "current", Key: "command"},
 		{Type: "type", Frame: "current", Text: "hello\n"}, {Type: "type", Frame: "old", Text: "hello"},
-		{Type: "shell.exec", Frame: "current"},
+		{Type: "shell", Frame: "current"},
 	} {
 		if d.validate(bad) == nil {
 			t.Errorf("accepted %+v", bad)
@@ -83,7 +83,7 @@ func TestDesktopBatchPreflight(t *testing.T) {
 	check(true, click, write, enter)
 	check(false, enter, click)
 	check(false, click, desktopAction{Type: "batch", Actions: []desktopAction{click, write}})
-	check(false, click, desktopAction{Type: "screenshot"})
+	check(false, click, desktopAction{Type: "observe"})
 	check(false, click)
 	check(false, click, click, click, click, click, click, click)
 	check(false, write, desktopAction{Type: "click", X: &x})

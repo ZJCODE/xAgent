@@ -142,16 +142,21 @@ cat "$SOURCE" > "$5"
                     self.assertIsNone(process.returncode)
                     await asyncio.sleep(0.01)
                 def check_registration():
-                    rows = self.service.list_devices(capability="computer.step")["devices"]
+                    rows = self.service.list_devices(capability="computer")["devices"]
                     self.assertEqual([row["device_id"] for row in rows],
                                      ["linux-test"] if os.environ.get("XAGENT_TEST_MAC_DESKTOP") else [])
 
                 check_registration()
                 self.assertFalse(self.service.authenticate("other", "Bearer " + code))
-                self.assertGreater((await call("system.info"))["cpus"], 0)
-                await call("fs.write", path="hello", content="world")
-                self.assertEqual((await call("shell.exec", command="cat hello"))["output"], "world")
-                job = await call("job.start", command="printf ok")
+                row = self.service.list_devices()["devices"][0]
+                self.assertGreater(row["metadata"]["metrics"]["cpus"], 0)
+                self.assertEqual([cap["name"] for cap in row["capabilities"]],
+                                 ["shell", "computer"] if os.environ.get("XAGENT_TEST_MAC_DESKTOP") else ["shell"])
+                quick = await call("shell", action="exec", command="printf world")
+                self.assertEqual(quick["output"], "world")
+                self.assertNotIn("job_id", quick)
+                job = await call("shell", action="exec", command="printf ok >> marker; sleep 3; cat marker")
+                self.assertEqual(job["state"], "running")
                 while not self.events.await_count:
                     await asyncio.sleep(0.01)
                 old = self.service.devices["linux-test"]
@@ -159,7 +164,7 @@ cat "$SOURCE" > "$5"
                 while self.service.devices.get("linux-test", old) is old:
                     await asyncio.sleep(0.01)
                 check_registration()
-                self.assertEqual((await call("job.status", **job))["output"], "ok")
+                self.assertEqual((await call("shell", action="status", job_id=job["job_id"]))["output"], "ok")
                 await self.service.revoke("linux-test")
                 self.assertEqual(await process.wait(), 0)
             finally:

@@ -42,27 +42,41 @@ class ComputerBatchTests(unittest.TestCase):
     def test_action_schema_rejects_mixed_fields_before_dispatch(self):
         spec = ComputerFrame("mac", "latest", supports_batch=True).spec
         validator = jsonschema.Draft202012Validator(spec["function"]["parameters"])
-        write = {"type": "type", "text": "test"}
+        write = {"action": "type", "text": "test"}
         mixed = dict(write, x=1, y=2)
         self.assertTrue(validator.is_valid(write))
         self.assertFalse(validator.is_valid(mixed))
-        self.assertFalse(validator.is_valid({"type": "batch", "actions": [write, mixed]}))
-        self.assertFalse(validator.is_valid({"type": "click", "x": 3}))
+        self.assertFalse(validator.is_valid({"action": "batch", "actions": [write, mixed]}))
+        self.assertFalse(validator.is_valid({"action": "click", "x": 3}))
+
+    def test_device_input_only_binds_missing_frame_on_observed_device(self):
+        frame = ComputerFrame("mac", "fresh")
+
+        def routed(device, params):
+            args = dict(action="call", device_id=device, capability="computer", params=params)
+            call = ChatToolCall("c", "device", json.dumps(args))
+            return json.loads(frame.expand(call).arguments)["params"]
+
+        click = dict(action="click", x=1, y=2)
+        self.assertEqual(routed("mac", click), dict(click, frame_id="fresh"))
+        self.assertEqual(routed("other", click), click)
+        self.assertEqual(routed("mac", {}), {})
+        self.assertEqual(routed("mac", dict(click, frame_id="old"))["frame_id"], "old")
 
     def test_batch_is_opt_in_and_routes_to_the_observed_frame(self):
         old = ComputerFrame("demo", "old")
         live = ComputerFrame("mac-test", "latest", supports_batch=True)
         self.assertNotIn("actions", old.spec["function"]["parameters"]["properties"])
         self.assertIn("actions", live.spec["function"]["parameters"]["properties"])
-        actions = [{"type": "click", "x": 40, "y": 99}, {"type": "type", "text": "Mac 42"}]
+        actions = [{"action": "click", "x": 40, "y": 99}, {"action": "type", "text": "Mac 42"}]
         call = ChatToolCall("c", "computer", json.dumps({
-            "type": "batch", "actions": actions, "frame_id": "wrong",
+            "action": "batch", "actions": actions, "frame_id": "wrong",
         }))
         routed = live.expand(call)
         self.assertEqual(routed.name, "device")
         self.assertEqual(json.loads(routed.arguments), {
-            "action": "call", "device_id": "mac-test", "capability": "computer.step",
-            "params": {"type": "batch", "frame_id": "latest", "actions": actions},
+            "action": "call", "device_id": "mac-test", "capability": "computer",
+            "params": {"action": "batch", "frame_id": "latest", "actions": actions},
         })
 
 
@@ -96,7 +110,7 @@ class ComputerSmoke(unittest.TestCase):
         tool = create_device_tool(service)
         executor = ToolExecutor(ToolManager([tool]), InMemoryMessageStorage(), None, workspace_dir=workspace)
         device = next(iter(service.devices))
-        common = dict(action="call", device_id=device, capability="computer.step")
+        common = dict(action="call", device_id=device, capability="computer")
 
         async def step(call):
             executor.begin_see_image_turn()
@@ -116,9 +130,9 @@ class ComputerSmoke(unittest.TestCase):
             self.assertEqual(messages[0]["content"][-1]["type"], "image_url")
             return messages
 
-        frame, paths = await step(command({"type": "screenshot"}))
+        frame, paths = await step(command({}))
         frame_id = frame["frame_id"]
-        args = dict(type="click", frame_id=frame_id, x=245, y=210)
+        args = dict(action="click", frame_id=frame_id, x=245, y=210)
         call = command(args)
         config = os.getenv("XAGENT_FLASH_CONFIG")
         if config:
@@ -129,7 +143,7 @@ class ComputerSmoke(unittest.TestCase):
             binding = executor.computer_frame
             self.assertIsNotNone(binding)
             task = (f"Click Tokyo in the screenshot ({frame['width']}x{frame['height']} pixels). "
-                    "Call computer once with type=click and x,y in pixels.")
+                    "Call computer once with action=click and x,y in pixels.")
             started = time.monotonic()
             self.assertTrue(binding.fast_action(task, None))
             fast = ModelClient(client, "deepseek-flash", provider_name="deepseek",
@@ -144,7 +158,7 @@ class ComputerSmoke(unittest.TestCase):
             proposed = json.loads(call.arguments)
             for k, v in common.items():
                 self.assertEqual(proposed[k], v)
-            self.assertEqual(proposed["params"]["type"], "click")
+            self.assertEqual(proposed["params"]["action"], "click")
             print("Flash click", proposed["params"]["x"], proposed["params"]["y"])
         after, new_paths = await step(call)
         self.assertNotEqual(after["frame_id"], frame_id)

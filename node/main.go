@@ -35,7 +35,7 @@ func (c config) validate() error {
 		(u.Scheme != "wss" && !(u.Scheme == "ws" && (u.Hostname() == "127.0.0.1" || u.Hostname() == "::1" || u.Hostname() == "localhost"))) {
 		return errors.New("use wss:// or a loopback WebSocket through an SSH tunnel")
 	}
-	if c.Mode != "observer" && c.Mode != "operator" && c.Mode != "full" {
+	if c.Mode != "observer" && c.Mode != "operator" && c.Mode != "full" && !(c.Mode == "desktop" && c.desktop != nil) {
 		return errors.New("invalid mode")
 	}
 	return nil
@@ -173,7 +173,7 @@ func (n *node) session(ws *websocket.Conn) error {
 			var data object
 			var attachment string
 			var err error
-			if cmd.Capability == "computer.step" && desktop != nil {
+			if cmd.Capability == "computer" && desktop != nil {
 				data, attachment, err = desktop.step(n.config, cmd.Params)
 				if err != nil {
 					log.Printf("desktop failed id=%q reason=%v", cmd.ID, err)

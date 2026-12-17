@@ -9,6 +9,12 @@ An Agent remains the same individual across conversations with one or many peopl
 
 Interact with your agents through the terminal, Web UI, voice, Weixin, or Feishu, and manage them from a unified interactive launcher.
 
+## What changed in 0.5.26
+
+Upgrade the Agent and Node together. This release replaces the previous Node capability names. All modes report system metrics in device metadata. Observer exposes no actions, operator exposes only `filesystem`, and full exposes `shell` plus `computer` on authorized Macs.
+
+Shell commands that run longer than two seconds continue in the background with a job ID. Computer actions and batches automatically return a fresh screenshot for the next decision.
+
 ## What changed in 0.5.25
 
 Mac Node can now click in apps such as WeChat and Feishu when Accessibility hit testing returns `-25208`. It checks the actual mouse target against the expected window ID, owner, layer and bounds before clicking. It also rejects screenshots with unexpected dimensions to prevent clicks at incorrect coordinates.
@@ -21,7 +27,7 @@ The node reports macOS permissions when it connects and sends WebSocket pings in
 
 ## What changed in 0.5.23
 
-The Mac Node now registers `computer.step` automatically in full mode. The bundled helper asks for local approval before capturing or controlling the frontmost window. Existing installations can upgrade the node and keep their device ID and pairing. See the [Mac Node guide](https://github.com/ZJCODE/xAgent/blob/main/docs/mac-node.md).
+This release introduced automatic desktop registration in full mode. See the [Mac Node guide](https://github.com/ZJCODE/xAgent/blob/main/docs/mac-node.md) for current permissions and setup.
 
 When a model generates invalid tool arguments, xAgent gives it up to two chances to correct the pending batch. It checks corrections against completed calls to prevent replay and reports blocked duplicates separately from invalid arguments.
 

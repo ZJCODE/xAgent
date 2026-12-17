@@ -3,7 +3,7 @@ import AppKit
 import CryptoKit
 
 struct Action: Decodable {
-    let type: String
+    let action: String
     let actions: [Action]?
     let x, y: Int?
     let text, key: String?
@@ -37,7 +37,7 @@ func demo(_ action: Action) throws -> Data {
         button.font = .systemFont(ofSize: 24)
         button.appearance = NSAppearance(named: .aqua)
         view.addSubview(button)
-        if action.type == "click", let x = action.x, let y = action.y,
+        if action.action == "click", let x = action.x, let y = action.y,
            button.frame.contains(NSPoint(x: x, y: 360 - y)) {
             button.performClick(nil)
             if button.state == .on { label.stringValue = "Selected: " + title }
@@ -172,7 +172,7 @@ func checkWindowHit(_ p: CGPoint, _ w: Window) throws {
 
 func input(_ a: Action, _ w: Window, bundle: String, fd: Int32) throws {
     guard AXIsProcessTrusted() else { throw DesktopError("accessibility_required: enable Accessibility for xagent-node") }
-    if a.type == "click", let x = a.x, let y = a.y {
+    if a.action == "click", let x = a.x, let y = a.y {
         let p = CGPoint(x: w.rect.minX + CGFloat(x) / w.pixelScale,
                         y: w.rect.minY + CGFloat(y) / w.pixelScale)
         guard w.rect.contains(p) else { throw DesktopError("Outside window") }
@@ -195,7 +195,7 @@ func input(_ a: Action, _ w: Window, bundle: String, fd: Int32) throws {
         }
     } else {
         let keys: [String: CGKeyCode] = ["enter": 36, "tab": 48, "backspace": 51, "escape": 53]
-        let parts = a.type == "type" ? (a.text ?? "").map(String.init) : [""]
+        let parts = a.action == "type" ? (a.text ?? "").map(String.init) : [""]
         for part in parts {
             try checkActive(fd)
             guard try frontWindow(bundle).token == w.token else { throw DesktopError("window_changed") }
@@ -306,7 +306,7 @@ func live(_ target: String, _ previous: String, _ action: Action, _ fd: Int32) t
           target == "frontmost" || target == bundle else { throw DesktopError("target_not_frontmost") }
     let w = try frontWindow(bundle)
     let initial = try scope(w)
-    if action.type != "screenshot" {
+    if action.action != "observe" {
         guard previous == initial else { throw DesktopError("window_or_document_changed: request a new screenshot") }
         let steps = action.actions ?? [action]
         for (index, step) in steps.enumerated() {
@@ -315,7 +315,7 @@ func live(_ target: String, _ previous: String, _ action: Action, _ fd: Int32) t
             try checkActive(fd)
             try input(step, w, bundle: bundle, fd: fd)
             let last = index == steps.count - 1
-            Thread.sleep(forTimeInterval: last ? (step.type == "type" ? 0.15 : 0.45) : 0.18)
+            Thread.sleep(forTimeInterval: last ? (step.action == "type" ? 0.15 : 0.45) : 0.18)
         }
     }
     guard try frontWindow(bundle).token == w.token, try scope(w) == initial
