@@ -9,6 +9,12 @@ An Agent remains the same individual across conversations with one or many peopl
 
 Interact with your agents through the terminal, Web UI, voice, Weixin, or Feishu, and manage them from a unified interactive launcher.
 
+## What changed in 0.5.24
+
+Mac Computer Use now runs inside xagent-node. On macOS 14 or later, choose full access and type `ALLOW` once in Terminal to enable ongoing desktop control for all users of the paired Agent. Existing full installations can opt in with `~/.local/bin/xagent-node mode full`. See the [Mac Node guide](https://github.com/ZJCODE/xAgent/blob/main/docs/mac-node.md) for privacy settings and revocation.
+
+The node reports macOS permissions when it connects and sends WebSocket pings independently of desktop actions. DeepSeek Flash receives the latest screenshot for each device automatically.
+
 ## What changed in 0.5.23
 
 The Mac Node now registers `computer.step` automatically in full mode. The bundled helper asks for local approval before capturing or controlling the frontmost window. Existing installations can upgrade the node and keep their device ID and pairing. See the [Mac Node guide](https://github.com/ZJCODE/xAgent/blob/main/docs/mac-node.md).

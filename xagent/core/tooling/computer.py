@@ -16,14 +16,18 @@ COMPUTER_SPEC = {
         "name": "computer",
         "description": (
             "Prefer this for one action on the latest screenshot. Device and frame are already bound. "
-            "Click the visual center of each target in screenshot pixels from top left, type text, or press a key. Use cyan x,y labels when present. "
-            "For clear action requests invoke this tool instead of describing the actions. "
+            "Click the visual center of each target in screenshot pixels from top left, type text, or press a key. Only click takes x,y. For type send only type and text to the focused field. Use cyan x,y labels when present. "
+            "First check whether the requested outcome is already visible. If complete, answer and stop. Never repeat a completed action. "
             "Stop if unsure. Verify the resulting image."
         ),
         "parameters": {
             "type": "object",
             "additionalProperties": False,
             "required": ["type"],
+            "oneOf": [
+                {"properties": {"type": {"const": kind}}, "required": fields, "maxProperties": len(fields) + 1}
+                for kind, fields in (("click", ["x", "y"]), ("type", ["text"]), ("keypress", ["key"]))
+            ],
             "properties": {
                 "type": {"type": "string", "enum": ["click", "type", "keypress"]},
                 "x": {"type": "integer"},
@@ -40,7 +44,10 @@ BATCH_SPEC = deepcopy(COMPUTER_SPEC)
 _batch = BATCH_SPEC["function"]
 _batch["description"] += (
     " Use exactly one computer call. For a stable layout prefer type=batch with 2-6 ordered actions. "
-    "Use Enter only last. Split at navigation, dialogs or uncertain state. Never retry partial input."
+    "For more than six steps, do a prefix and continue from the returned screenshot. Never skip steps to fit. Use Enter only last. Split at navigation, dialogs or uncertain state. Never retry partial input."
+)
+_batch["parameters"]["oneOf"].append(
+    {"properties": {"type": {"const": "batch"}}, "required": ["actions"], "maxProperties": 2}
 )
 _params = _batch["parameters"]["properties"]
 _params["type"]["enum"].append("batch")

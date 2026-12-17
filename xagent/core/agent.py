@@ -969,7 +969,13 @@ class Agent:
                 added_steers = await take_steers()
                 if added_steers:
                     computer_frame = None
-                iteration_specs = [*tool_specs, computer_frame.spec] if computer_frame else tool_specs
+                iteration_specs = tool_specs
+                if computer_frame:
+                    # This PNG is already in the request. Reopening it would waste
+                    # the only turn bound to this frame and lose the short action.
+                    iteration_specs = [spec for spec in tool_specs
+                                       if spec.get("function", spec).get("name") != "see_image"]
+                    iteration_specs.append(computer_frame.spec)
                 if added_steers or iteration_index > 0:
                     input_messages = msg_handler.sanitize_input_messages(list(iteration_messages))
 
@@ -1129,19 +1135,21 @@ class Agent:
                         self.tool_executor, "pending_see_image_paths", None
                     )
                     if callable(pending_see_image_paths):
-                        MessageHandler.apply_see_image_paths(
-                            iteration_messages,
-                            pending_see_image_paths(),
+                        paths = pending_see_image_paths()
+                        # Bind only the image actually added for this one device action.
+                        frame = None
+                        if (len(tool_calls) == 1 and tool_calls[0].name == "device" and len(paths) == 1
+                                and getattr(self, "provider_name", None) == PROVIDER_DEEPSEEK
+                                and self.model == "deepseek-flash" and self.supports_vision
+                                and not self.tool_manager.get_tool("computer")):
+                            frame = getattr(self.tool_executor, "computer_frame", None)
+                        visible = MessageHandler.apply_see_image_paths(
+                            iteration_messages, paths,
                             workspace_dir=getattr(self, "workspace_dir", None),
+                            desktop_device=frame.device_id if frame else "",
                         )
-
-                    # Bind only a single successful step, never a parallel batch or a new request.
-                    if (len(tool_calls) == 1 and tool_calls[0].name == "device"
-                            and getattr(self, "provider_name", None) == PROVIDER_DEEPSEEK
-                            and self.model == "deepseek-flash" and self.supports_vision
-                            and not self.tool_manager.get_tool("computer")
-                            and MessageHandler.count_current_task_images(iteration_messages)):
-                        computer_frame = getattr(self.tool_executor, "computer_frame", None)
+                        if visible:
+                            computer_frame = frame
 
                     for tool_call in tool_calls:
                         yield self._tool_event("tool_result", tool_call)

@@ -1,4 +1,6 @@
+import ScreenCaptureKit
 import AppKit
+import CryptoKit
 
 struct Action: Decodable {
     let type: String
@@ -7,22 +9,20 @@ struct Action: Decodable {
     let text, key: String?
 }
 
-func stop(_ reason: String) -> Never {
-    FileHandle.standardError.write(Data((reason + "\n").utf8))
-    exit(1)
+struct DesktopError: Error {
+    let message: String
+    init(_ message: String) { self.message = message }
 }
 
-func send(_ token: String, _ bitmap: NSBitmapImageRep) {
-    guard let png = bitmap.representation(using: .png, properties: [:]) else { stop("PNG failed") }
-    let header = Data((token + "\n").utf8)
-    var length = UInt32(header.count + png.count).bigEndian
-    withUnsafeBytes(of: &length) { FileHandle.standardOutput.write(Data($0)) }
-    FileHandle.standardOutput.write(header)
-    FileHandle.standardOutput.write(png)
+func png(_ bitmap: NSBitmapImageRep) throws -> Data {
+    guard let data = bitmap.representation(using: .png, properties: [:])
+    else { throw DesktopError("capture_failed: PNG encoding") }
+    return data
 }
 
 // AppKit fixture: never capture the desktop or post system input.
-func demo(_ action: Action) {
+func demo(_ action: Action) throws -> Data {
+    _ = NSApplication.shared
     let view = NSView(frame: NSRect(x: 0, y: 0, width: 640, height: 360))
     view.wantsLayer = true
     view.layer?.backgroundColor = NSColor.white.cgColor
@@ -45,9 +45,9 @@ func demo(_ action: Action) {
     }
     guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 640, pixelsHigh: 360,
         bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
-        bytesPerRow: 0, bitsPerPixel: 0) else { stop("Render failed") }
+        bytesPerRow: 0, bitsPerPixel: 0) else { throw DesktopError("Render failed") }
     view.cacheDisplay(in: view.bounds, to: bitmap)
-    send("demo", bitmap)
+    return try png(bitmap)
 }
 
 // Find repeated solid-color tiles using only the screenshot. Work on a
@@ -116,7 +116,7 @@ struct Window {
     var token: String { "\(pid):\(id):\(rect)" }
 }
 
-func frontWindow(_ bundle: String) -> Window {
+func frontWindow(_ bundle: String) throws -> Window {
     guard let app = NSWorkspace.shared.frontmostApplication, app.bundleIdentifier == bundle,
           let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]],
           let row = windows.first(where: { $0["kCGWindowLayer"] as? Int == 0 }),
@@ -124,25 +124,26 @@ func frontWindow(_ bundle: String) -> Window {
           let id = row["kCGWindowNumber"] as? CGWindowID,
           let bounds = row["kCGWindowBounds"] as? NSDictionary,
           let rect = CGRect(dictionaryRepresentation: bounds), rect.width > 1, rect.height > 1
-    else { stop("Bring the requested application window to the front") }
+    else { throw DesktopError("window_changed: bring the requested window to the front") }
     return Window(pid: app.processIdentifier, id: id, rect: rect)
 }
 
-func input(_ a: Action, _ w: Window, bundle: String) {
-    guard AXIsProcessTrusted() else { stop("Accessibility permission required") }
+func input(_ a: Action, _ w: Window, bundle: String, fd: Int32) throws {
+    guard AXIsProcessTrusted() else { throw DesktopError("accessibility_required: enable Accessibility for xagent-node") }
     if a.type == "click", let x = a.x, let y = a.y {
         let p = CGPoint(x: w.rect.minX + CGFloat(x) / w.pixelScale,
                         y: w.rect.minY + CGFloat(y) / w.pixelScale)
-        guard w.rect.contains(p) else { stop("Outside window") }
+        guard w.rect.contains(p) else { throw DesktopError("Outside window") }
         var hit: AXUIElement?
         var pid: pid_t = 0
         guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(p.x), Float(p.y), &hit) == .success,
               let hit, AXUIElementGetPid(hit, &pid) == .success, pid == w.pid,
-              frontWindow(bundle).token == w.token
-        else { stop("Click target changed or inaccessible") }
+              try frontWindow(bundle).token == w.token
+        else { throw DesktopError("Click target changed or inaccessible") }
+        try checkActive(fd)
         for kind in [CGEventType.leftMouseDown, .leftMouseUp] {
             guard let e = CGEvent(mouseEventSource: nil, mouseType: kind, mouseCursorPosition: p, mouseButton: .left)
-            else { stop("Click failed") }
+            else { throw DesktopError("Click failed") }
             e.setIntegerValueField(.mouseEventClickState, value: 1)
             e.post(tap: .cghidEventTap)
             if kind == .leftMouseDown { Thread.sleep(forTimeInterval: 0.06) }
@@ -151,9 +152,11 @@ func input(_ a: Action, _ w: Window, bundle: String) {
         let keys: [String: CGKeyCode] = ["enter": 36, "tab": 48, "backspace": 51, "escape": 53]
         let parts = a.type == "type" ? (a.text ?? "").map(String.init) : [""]
         for part in parts {
-            guard let code = part.isEmpty ? keys[a.key ?? ""] : 0 else { stop("Unknown key") }
+            try checkActive(fd)
+            guard try frontWindow(bundle).token == w.token else { throw DesktopError("window_changed") }
+            guard let code = part.isEmpty ? keys[a.key ?? ""] : 0 else { throw DesktopError("Unknown key") }
             for down in [true, false] {
-                guard let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down) else { stop("Key failed") }
+                guard let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down) else { throw DesktopError("Key failed") }
                 if !part.isEmpty {
                     let chars = Array(part.utf16)
                     e.keyboardSetUnicodeString(stringLength: chars.count, unicodeString: chars)
@@ -164,160 +167,146 @@ func input(_ a: Action, _ w: Window, bundle: String) {
     }
 }
 
-func read(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+func read(_ element: AXUIElement, _ name: String) throws -> CFTypeRef? {
     var value: CFTypeRef?
     let status = AXUIElementCopyAttributeValue(element, name as CFString, &value)
     if status == .attributeUnsupported || status == .noValue { return nil }
-    guard status == .success else { stop("Cannot check batch context") }
+    guard status == .success else { throw DesktopError("Cannot check batch context") }
     return value
 }
 
 // Safari exposes the active URL on AXWebArea, not the containing window.
-func webDocument(_ window: AXUIElement) -> String {
+func webDocument(_ window: AXUIElement) throws -> String {
     var pending = [window]
     for _ in 0..<384 {
         guard let item = pending.popLast() else { break }
-        let role = read(item, kAXRoleAttribute) as? String
+        let role = try read(item, kAXRoleAttribute) as? String
         if role == "AXWebArea" {
-            if let url = read(item, "AXURL") as? URL { return url.absoluteString }
+            if let url = try read(item, "AXURL") as? URL { return url.absoluteString }
             break
         }
         if role == "AXToolbar" { continue }
-        pending.append(contentsOf: read(item, kAXChildrenAttribute) as? [AXUIElement] ?? [])
+        pending.append(contentsOf: try read(item, kAXChildrenAttribute) as? [AXUIElement] ?? [])
     }
-    stop("Cannot establish Safari page identity")
+    throw DesktopError("Cannot establish Safari page identity")
 }
 
 // Compare document identity locally; URLs and titles never enter the protocol.
-func batchContext(_ w: Window) -> [String] {
+func batchContext(_ w: Window) throws -> [String] {
     let app = AXUIElementCreateApplication(w.pid)
-    guard let element = read(app, kAXFocusedWindowAttribute),
-          CFGetTypeID(element) == AXUIElementGetTypeID() else { stop("No focused window") }
+    AXUIElementSetMessagingTimeout(app, 2)
+    guard let element = try read(app, kAXFocusedWindowAttribute),
+          CFGetTypeID(element) == AXUIElementGetTypeID() else { throw DesktopError("No focused window") }
     let window = element as! AXUIElement
-    guard read(window, kAXModalAttribute) as? Bool != true,
-          (read(window, "AXSheets") as? [Any] ?? []).isEmpty,
-          read(window, kAXSubroleAttribute) as? String != kAXDialogSubrole
-    else { stop("Dialog opened during batch") }
-    var result = [kAXTitleAttribute, kAXDocumentAttribute].map { read(window, $0) as? String ?? "" }
+    guard try read(window, kAXModalAttribute) as? Bool != true,
+          (try read(window, "AXSheets") as? [Any] ?? []).isEmpty,
+          try read(window, kAXSubroleAttribute) as? String != kAXDialogSubrole
+    else { throw DesktopError("Dialog opened during batch") }
+    var result = try [kAXTitleAttribute, kAXDocumentAttribute].map { try read(window, $0) as? String ?? "" }
     if NSRunningApplication(processIdentifier: w.pid)?.bundleIdentifier == "com.apple.Safari" {
-        result.append(webDocument(window))
+        result.append(try webDocument(window))
     }
     return result
 }
 
-struct WindowScope: Equatable {
-    let token: String
-    let document: [String]
+// The cancellation pipe becomes readable on timeout or disconnect.
+func checkActive(_ fd: Int32) throws {
+    var p = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+    if poll(&p, 1, 0) != 0 { throw DesktopError("desktop_cancelled") }
 }
 
-struct DesktopSession {
-    var previous: WindowScope?
-    var grant: WindowScope?
+@available(macOS 14.0, *)
+func capture(_ w: Window, fd: Int32) throws -> NSBitmapImageRep {
+    let done = DispatchSemaphore(value: 0)
+    var image: CGImage?
+    SCShareableContent.getExcludingDesktopWindows(true, onScreenWindowsOnly: true) { content, _ in
+        guard let window = content?.windows.first(where: { $0.windowID == w.id && $0.owningApplication?.processID == w.pid })
+        else { done.signal(); return }
+        let config = SCStreamConfiguration()
+        config.width = Int(w.rect.width * w.pixelScale)
+        config.height = Int(w.rect.height * w.pixelScale)
+        config.showsCursor = false
+        config.ignoreShadowsSingleWindow = true
+        let filter = SCContentFilter(desktopIndependentWindow: window)
+        SCScreenshotManager.captureImage(contentFilter: filter, configuration: config) { result, _ in
+            image = result
+            done.signal()
+        }
+    }
+    for _ in 0..<100 {
+        try checkActive(fd)
+        if done.wait(timeout: .now() + 0.1) == .success {
+            guard let image else { throw DesktopError("capture_failed: window unavailable") }
+            return NSBitmapImageRep(cgImage: image)
+        }
+    }
+    throw DesktopError("capture_timeout")
 }
 
-func ask(_ bundle: String, _ steps: [Action], _ raw: Data, canGrant: Bool) -> Bool {
-    let alert = NSAlert()
-    alert.messageText = "xAgent · " + bundle
-    alert.informativeText = "Allow this step and send the resulting window screenshot to the Agent workspace and model?\n" + String(decoding: raw, as: UTF8.self)
-    if steps.contains(where: { $0.type == "click" }) {
-        alert.informativeText += "\nThis uses the system mouse. Keep the target window in front."
-    }
-    alert.addButton(withTitle: "Cancel")
-    alert.addButton(withTitle: "Allow once")
-    if canGrant {
-        alert.informativeText += "\nSession access lets all users of this Agent capture and control this window without further prompts for the remaining session (up to 5 minutes). Switch windows to interrupt control. Restart the node to revoke access."
-        alert.addButton(withTitle: "Allow this window for session")
-    }
-    let choice = alert.runModal()
-    guard choice == .alertSecondButtonReturn || (canGrant && choice == .alertThirdButtonReturn)
-    else { stop("Denied") }
-    alert.window.orderOut(nil)
-    // Let the confirmation sheet leave the foreground. Only wait while the
-    // helper is still active; never force another application into focus.
-    for _ in 0..<15 {
-        Thread.sleep(forTimeInterval: 0.02)
-        if NSWorkspace.shared.frontmostApplication?.processIdentifier != getpid() { break }
-    }
-    return choice == .alertThirdButtonReturn
+// Only an opaque digest is returned to Go. Titles and URLs remain local.
+
+func scope(_ w: Window) throws -> String {
+    let context = try [w.token] + batchContext(w)
+    return Data(SHA256.hash(data: try JSONEncoder().encode(context))).base64EncodedString()
 }
 
-func live(_ bundle: String, _ session: inout DesktopSession, _ action: Action, _ raw: Data) throws {
-    let w = frontWindow(bundle)
-
-    let steps = action.actions ?? [action]
-    let scope = AXIsProcessTrusted() ? WindowScope(token: w.token, document: batchContext(w)) : nil
-    if action.type != "screenshot" && (scope == nil || session.previous != scope) {
-        stop("The observed window or document has changed")
-    }
-    if session.grant == nil || session.grant != scope {
-        session.grant = nil
-        if ask(bundle, steps, raw, canGrant: scope != nil) { session.grant = scope }
-    }
-    if let scope, batchContext(w) != scope.document { stop("Document changed during approval") }
-    guard frontWindow(bundle).token == w.token else { stop("Window changed") }
+func live(_ target: String, _ previous: String, _ action: Action, _ fd: Int32) throws -> (String, Data) {
+    guard #available(macOS 14.0, *) else { throw DesktopError("desktop_requires_macos_14") }
+    guard AXIsProcessTrusted() else { throw DesktopError("accessibility_required: enable Accessibility for xagent-node and restart the node") }
+    guard CGPreflightScreenCaptureAccess() else { throw DesktopError("screen_recording_required: enable Screen Recording for xagent-node and restart the node") }
+    guard let bundle = NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
+          target == "frontmost" || target == bundle else { throw DesktopError("target_not_frontmost") }
+    let w = try frontWindow(bundle)
+    let initial = try scope(w)
     if action.type != "screenshot" {
-        let context = steps.count > 1 ? batchContext(w) : nil
+        guard previous == initial else { throw DesktopError("window_or_document_changed: request a new screenshot") }
+        let steps = action.actions ?? [action]
         for (index, step) in steps.enumerated() {
-            if index > 0 {
-                guard frontWindow(bundle).token == w.token, batchContext(w) == context
-                else { stop("Batch interrupted; earlier actions may have executed") }
-            }
-            input(step, w, bundle: bundle)
+            guard try frontWindow(bundle).token == w.token, try scope(w) == initial
+            else { throw DesktopError("batch_interrupted: window or document changed") }
+            try checkActive(fd)
+            try input(step, w, bundle: bundle, fd: fd)
             let last = index == steps.count - 1
             Thread.sleep(forTimeInterval: last ? (step.type == "type" ? 0.15 : 0.45) : 0.18)
         }
     }
-    guard frontWindow(bundle).token == w.token else { stop("Window changed after action") }
-    if let grant = session.grant, batchContext(w) != grant.document {
-        stop("Authorized document changed; input may have executed")
-    }
-    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-    defer { try? FileManager.default.removeItem(at: dir) }
-    let file = dir.appendingPathComponent("frame.png")
-    let capture = Process()
-    capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-    capture.arguments = ["-x", "-o", "-l\(w.id)", file.path]
-    try capture.run()
-    capture.waitUntilExit()
-    guard capture.terminationStatus == 0, let image = NSImage(contentsOf: file),
-          let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(w.rect.width * w.pixelScale), pixelsHigh: Int(w.rect.height * w.pixelScale),
-            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
-          let context = NSGraphicsContext(bitmapImageRep: bitmap) else { stop("Screen recording permission or capture failed") }
-    NSGraphicsContext.current = context
-    context.cgContext.scaleBy(x: w.pixelScale, y: w.pixelScale)
-    image.draw(in: CGRect(origin: .zero, size: w.rect.size))
-    NSGraphicsContext.current = nil
-    if let grant = session.grant {
-        guard frontWindow(bundle).token == grant.token, batchContext(w) == grant.document
-        else { stop("Window changed during capture") }
-    }
-    if action.type == "screenshot" && w.pixelScale > 1 { markDenseTargets(bitmap) }
-    session.previous = scope
-    send(w.token, bitmap)
+    guard try frontWindow(bundle).token == w.token, try scope(w) == initial
+    else { throw DesktopError("window_or_document_changed_after_action") }
+    let bitmap = try capture(w, fd: fd)
+    guard try frontWindow(bundle).token == w.token, try scope(w) == initial
+    else { throw DesktopError("window_or_document_changed_during_capture") }
+    if w.pixelScale > 1 { markDenseTargets(bitmap) }
+    return (initial, try png(bitmap))
 }
 
-guard CommandLine.arguments.count == 3, CommandLine.arguments[2] == "--session"
-else { stop("Start via xagent-node computer") }
-let target = CommandLine.arguments[1]
-_ = NSApplication.shared
-var session = DesktopSession()
-while let line = readLine() {
-    try autoreleasepool {
-        let raw = Data(line.utf8)
-        let action = try JSONDecoder().decode(Action.self, from: raw)
-        if target == "demo" {
-            demo(action)
-        } else {
-            let bundle: String
-            if target == "frontmost" {
-                guard let current = NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
-                      !current.isEmpty else { stop("No frontmost application") }
-                bundle = current
-            } else {
-                bundle = target
-            }
-            try live(bundle, &session, action, raw)
+@_cdecl("xa_permissions")
+public func permissions() -> Int32 {
+    var flags: Int32 = 0
+    if #available(macOS 14.0, *) { flags |= 4 }
+    if AXIsProcessTrusted() { flags |= 1 }
+    if CGPreflightScreenCaptureAccess() { flags |= 2 }
+    return flags
+}
+
+@_cdecl("xa_step")
+public func desktopStep(_ target: UnsafePointer<CChar>, _ previous: UnsafePointer<CChar>,
+                        _ json: UnsafePointer<CChar>, _ fd: Int32,
+                        _ output: UnsafeMutablePointer<UnsafeMutableRawPointer?>) -> Int32 {
+    autoreleasepool {
+        do {
+            let action = try JSONDecoder().decode(Action.self, from: Data(String(cString: json).utf8))
+            let app = String(cString: target)
+            try checkActive(fd)
+            let (scope, image) = try app == "demo" ? ("demo", demo(action)) : live(app, String(cString: previous), action, fd)
+            let data = Data((scope + "\n").utf8) + image
+            guard data.count <= 64 << 20, let buffer = malloc(data.count) else { throw DesktopError("oversized_capture") }
+            data.copyBytes(to: buffer.assumingMemoryBound(to: UInt8.self), count: data.count)
+            output.pointee = buffer
+            return Int32(data.count)
+        } catch {
+            let message = (error as? DesktopError)?.message ?? "invalid_desktop_request"
+            output.pointee = UnsafeMutableRawPointer(strdup(message))
+            return -1
         }
     }
 }

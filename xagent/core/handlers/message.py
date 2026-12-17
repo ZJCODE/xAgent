@@ -395,10 +395,11 @@ class MessageHandler:
         extra_sources: list[str],
         *,
         workspace_dir: Optional[Union[str, Path]] = None,
-    ) -> None:
-        """Add queued workspace images onto current_task using a sliding window."""
+        desktop_device: str = "",
+    ) -> bool:
+        """Append images, replacing the previous desktop frame for the same device."""
         if not extra_sources:
-            return
+            return False
         for message in messages:
             if message.get("name") != AgentConfig.CURRENT_TASK_NAME:
                 continue
@@ -445,6 +446,15 @@ class MessageHandler:
                     continue
                 new_block = {"type": "image_url", "image_url": {"url": image_url}}
 
+                if desktop_device:
+                    for idx in range(len(metas) - 1, -1, -1):
+                        if metas[idx].get("desktop_device") == desktop_device:
+                            blocks.pop(idx)
+                            metas.pop(idx)
+                meta = {"kind": "see_image", "path": path_key}
+                if desktop_device:
+                    meta["desktop_device"] = desktop_device
+
                 user_match = next(
                     (
                         idx for idx, meta in enumerate(metas)
@@ -473,7 +483,7 @@ class MessageHandler:
                     blocks.pop(see_match)
                     metas.pop(see_match)
                     blocks.append(new_block)
-                    metas.append({"kind": "see_image", "path": path_key})
+                    metas.append(meta)
                     changed = True
                     continue
 
@@ -505,13 +515,14 @@ class MessageHandler:
                     metas[evict_idx] = {"kind": "closed", "path": evicted_path}
 
                 blocks.append(new_block)
-                metas.append({"kind": "see_image", "path": path_key})
+                metas.append(meta)
                 changed = True
 
             if changed:
                 message["content"] = blocks
                 message[_IMAGE_SLOTS_KEY] = metas
-            return
+            return changed
+        return False
 
     @staticmethod
     def _build_recent_experience_context(

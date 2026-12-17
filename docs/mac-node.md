@@ -56,25 +56,35 @@ paired entry in Devices to revoke its credential as well.
 
 ## Computer Use
 
-Select **Shell & desktop** (`full`) when pairing. The packaged Mac Node advertises
-`computer.step` alongside its other capabilities using the same device ID at
-pairing and on every reconnect. Observer and operator modes do not expose it.
-The installed binary includes the Swift helper. No separate pairing or Terminal
-session is needed.
+Live control requires macOS 14 or newer. Select **Shell & desktop** (`full`)
+and type `ALLOW` in the Mac terminal when pairing. Press Return to keep shell
+access without desktop control. Observer and operator have no desktop access.
+All users of the Agent share the grant. They can capture and control the
+frontmost window without additional approval until you revoke access.
+Screenshots are saved in the Agent workspace and sent to the configured model.
+Only use this with trusted Agent users and a dedicated account.
 
-Bring a non-sensitive window to the front and ask the Agent to take a screenshot
-on that Mac. Approve one step or grant control of that window for up to five
-minutes. All users of the Agent share the grant. The first request starts the
-helper in `~/Library/Application Support/xAgentNode/`. macOS may require Screen
-Recording and Accessibility permission. A disconnect, denial, restart or expiry
-ends the grant. After expiry or a window change, request a fresh screenshot.
-Restarting the node also ends running jobs.
+The node links the Swift implementation into one executable. It uses
+ScreenCaptureKit for window capture. In System Settings → Privacy & Security,
+allow Accessibility and Screen Recording for `~/.local/bin/xagent-node`.
+The Devices panel shows the permission snapshot from the latest connection.
+If a previously approved executable fails after upgrading, remove its stale
+entry, add the installed binary again and restart the node. Running a test
+from an authorized Terminal can have different permissions from a LaunchAgent.
+
+The local grant persists across reconnects. Restarting invalidates old frames.
+Run `~/.local/bin/xagent-node mode operator` to revoke both desktop and shell
+access. Mode changes restart the node and interrupt jobs. Revocation does
+not delete previously uploaded screenshots.
 
 ### Upgrade an existing paired Mac from source
 
 Build on macOS with Go 1.26 and Swift. From the repository root, run the following
 as the signed-in user when no jobs are running. This replaces the binary while
-keeping `node.json`, the device ID and the selected access mode.
+retaining the existing ID and credential. The final command selects full mode.
+For a legacy full installation type `ALLOW` once to opt into unattended desktop
+control. Use `restart` instead of `mode full` to keep an existing restricted mode.
+The old xagent-desktop file, if present, is no longer used.
 
 ```sh
 scripts/build-nodes.sh darwin
@@ -86,10 +96,18 @@ esac
 bin="$HOME/.local/bin/xagent-node"
 install -m 755 "xagent/integrations/devices/bin/xagent-node-mac-$arch" "$bin.new" &&
   mv "$bin.new" "$bin" &&
-  "$bin" restart
+  "$bin" mode full
 ```
 
 Ask the Agent to list devices supporting `computer.step` to verify the upgrade.
+
+### Code signing
+
+Set `XAGENT_MAC_SIGN_IDENTITY` to a Developer ID Application identity in the
+build keychain to sign both architectures with the identifier `com.xagent.node`.
+Keep the same signing team and identity across releases. Without a signing
+identity the build explicitly uses ad-hoc signing. Its code hash can change
+on every upgrade and macOS may require fresh grants.
 
 ### Optional foreground demo
 
@@ -120,24 +138,14 @@ on stdin. Use WSS remotely. The Gateway must proxy both WebSocket and media PUT.
 
 Ask the Agent to list devices with capability `computer.step`, take a screenshot
 of the demo, click Tokyo, and report the selected city from the returned image.
-For an experimental live window replace `demo` with e.g. `com.apple.TextEdit`.
-Keep a disposable document frontmost on the Mac and use a separate chat client.
-macOS Screen Recording and Accessibility permissions may be needed. The first live
-step asks locally before input and capture. Choose Cancel, Allow once, or allow
-this window for the remaining session. The last option requires Accessibility
-access and covers **all Agent users**. Window control includes mouse and keyboard.
-No grant is saved to disk. A prompt denial, helper failure, disconnect or timeout
-ends the grant. Ctrl-C
-stops the Node. The session ends after five minutes or disconnect, without
-reconnecting. Remove the offline device in Devices afterwards.
+A bundle ID instead of `demo` starts an explicit five-minute foreground session
+limited to that app. Ctrl-C or a disconnect ends the temporary session. Remove
+the offline device afterwards. For regular use, use the paired node above.
 
-All Agent users can request steps. Use a dedicated trusted test Agent and
-non-sensitive windows. Captures are stored as regular device media in the
-workspace and sent to the configured model. Ending the session does not erase
-them. Window identity, geometry and available Accessibility document/title
+Window identity, geometry and available Accessibility document/title
 are checked. Safari also checks the active web area URL. Changes within the same
 page may be invisible to those checks. After a window or document change request
-a new screenshot and approve the new scope. This is not a sandbox. Input can have effects even when capture fails.
+a new screenshot. This is not a sandbox. Input can have effects even when capture fails.
 
 ### Action contract
 
@@ -160,7 +168,7 @@ call ID. Native computer calls and automatic retries are not implemented.
 ### Stable-layout batches
 
 When the last frame advertises `max_batch: 6`, send two to six ordered actions
-under one frame ID and one local approval. DeepSeek Flash can use the short
+under one single-use frame ID. DeepSeek Flash can use the short
 `computer` tool without copying the frame or device ID. For the generic tool:
 
 ```json
@@ -177,18 +185,18 @@ some actions may already have run. Never retry the list automatically.
 
 ### Session performance
 
-The Node reuses one Swift helper over private pipes for the session.
-Rebuild both binaries together. The helper does not listen on a socket. Its state
-is discarded on shutdown. Failed commands are never replayed.
+Each connection owns its frame state. Frames expire after five minutes or
+one action. A separate goroutine sends WebSocket pings during desktop work.
+A disconnect cancels pending input. Failed commands are never replayed.
 
 Target selection is visual across applications. Window and process checks
 use Accessibility for authorization and input safety only. No button names,
 control trees or app-specific keys are supplied to the model. For windows up
-to 512 points on the long side, the helper renders at two pixels per point
-and converts clicks back to points. On explicit screenshots of those windows,
+to 512 points on the long side, the node renders at two pixels per point
+and converts clicks back to points. On screenshots of those windows,
 it labels clusters of similar solid-color tiles with their center coordinates
 in cyan. These hints use only PNG pixels and can miss targets or cover detail.
-The post-action screenshot is unmarked for visual verification.
+Post-action frames retain these hints for the next step.
 
 With no explicit provider reasoning setting, DeepSeek Flash can skip thinking
 for a short direct motor instruction on a requested screenshot. A keyword
@@ -199,13 +207,13 @@ Set provider reasoning explicitly to disable automatic selection.
 ### Live Mac checks
 
 Clicks use the system mouse. PID-directed clicks could report success without
-changing Calculator. The helper now checks the Accessibility hit at the
+changing Calculator. The node checks the Accessibility hit at the
 requested screen position and rechecks the foreground window before posting
 the mouse down/up pair. Keep the mouse idle during a step. Text and key events
 remain PID-directed. A successful event dispatch does not prove the UI changed.
 Inspect the returned screenshot before continuing.
 
-For a manual regression check, approve each step locally and use disposable
+For a manual regression check, use disposable
 content. Check mixed Chinese and ASCII input in a new TextEdit document, clear
 Calculator and click 2 + 3 = (expect 5), then click a local Safari page button
 whose label changes. Check the visible result, not just the command status.

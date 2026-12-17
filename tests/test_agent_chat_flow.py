@@ -2503,6 +2503,22 @@ class AgentChatFlowTests(unittest.IsolatedAsyncioTestCase):
                 for event in events
             ))
 
+    def test_latest_desktop_image_replaces_only_its_own_device(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            workspace = Path(tmpdir)
+            task = [{"role": "user", "name": AgentConfig.CURRENT_TASK_NAME, "content": "check"}]
+            for i, device in enumerate(["mac-a", "mac-b", "mac-a"]):
+                path = f"screen-{i}.png"
+                self._write_png(workspace / path)
+                self.assertTrue(MessageHandler.apply_see_image_paths(
+                    task, [path], workspace_dir=workspace, desktop_device=device,
+                ))
+            self.assertEqual(MessageHandler.count_current_task_images(task), 2)
+            self.assertFalse(MessageHandler.apply_see_image_paths(
+                task, ["missing.png"], workspace_dir=workspace, desktop_device="mac-a",
+            ))
+            self.assertEqual(MessageHandler.count_current_task_images(task), 2)
+
     async def test_flash_binds_short_action_to_latest_device_frame_only(self):
         from xagent.tools.device_tool import create_device_tool
 
@@ -2534,11 +2550,13 @@ class AgentChatFlowTests(unittest.IsolatedAsyncioTestCase):
                 (ReplyType.SIMPLE_REPLY, "Stopped"),
             ])
             agent = self._vision_agent(workspace, InMemoryMessageStorage(), client, [create_device_tool(service)])
+            agent.tool_manager.cached_tool_specs = [{"function": {"name": "see_image"}}]
             agent.provider_name = "deepseek"
             agent.model = "deepseek-flash"
             await agent.chat(user_message="Click", user_id="alice")
             self.assertEqual([None if o is None else o.enabled for o in overrides], [None, False, None])
             self.assertEqual(["computer" in names for names in specs], [False, True, False])
+            self.assertEqual(["see_image" in names for names in specs], [True, False, True])
             request = service.call.await_args.args[0]
             self.assertEqual(request.device_id, "mac-test")
             self.assertEqual(request.params, {"type": "click", "x": 0, "y": 0, "frame_id": "fresh"})

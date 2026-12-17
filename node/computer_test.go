@@ -2,14 +2,18 @@ package main
 
 import (
 	"context"
-	"os"
-	"path/filepath"
+	"encoding/json"
+	"github.com/gorilla/websocket"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestDesktopRegistration(t *testing.T) {
 	for _, mode := range []string{"observer", "operator", "full"} {
-		c := config{Mode: mode}
+		c := config{Mode: mode, DesktopAllowed: true}
 		for _, token := range []string{"pair_test", "dvc_test"} {
 			c.Token = token
 			count := 0
@@ -19,7 +23,7 @@ func TestDesktopRegistration(t *testing.T) {
 				}
 			}
 			want := 0
-			if platform == "mac" && mode == "full" && len(desktopBinary) > 0 {
+			if platform == "mac" && mode == "full" && nativeStep != nil {
 				want = 1
 			}
 			if count != want {
@@ -30,40 +34,17 @@ func TestDesktopRegistration(t *testing.T) {
 }
 
 func TestDesktopExpiry(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	d := desktopSession{workerCtx: ctx, stopWorker: cancel, frame: "observed"}
-	d.expireWorker()
-	if d.frame == "" {
-		t.Fatal("live frame expired")
-	}
-	cancel()
-	d.expireWorker()
-	if d.frame != "" || d.validate(desktopAction{Type: "type", Frame: "observed", Text: "test"}) == nil {
+	d := desktopSession{ctx: context.Background(), frame: "old", expires: time.Now().Add(-time.Second)}
+	_, _, err := d.step(config{}, json.RawMessage(`{"type":"type","text":"x","frame_id":"old"}`))
+	if err == nil || d.frame != "" {
 		t.Fatal("expired frame accepted")
 	}
 }
 
-func TestDesktopHelper(t *testing.T) {
-	if len(desktopBinary) == 0 {
-		t.Skip("requires embedded helper")
-	}
-	dir := t.TempDir()
-	path, err := desktopHelper(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	info, err := os.Stat(path)
-	if err != nil || info.Mode().Perm() != 0700 || info.Size() != int64(len(desktopBinary)) {
-		t.Fatal("invalid helper")
-	}
-	if err = os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
-	if err = os.Symlink(filepath.Join(dir, "unrelated"), path); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = desktopHelper(dir); err == nil {
-		t.Fatal("followed symlink")
+func TestOldFullConfigNeedsLocalDesktopConsent(t *testing.T) {
+	c := config{Mode: "full"}
+	if c.hasManagedDesktop() {
+		t.Fatal("legacy config gained unattended access")
 	}
 }
 
@@ -117,6 +98,44 @@ func TestDesktopKeysAreAppIndependent(t *testing.T) {
 			if d.validate(desktopAction{Type: "keypress", Frame: "observed", Key: key}) == nil {
 				t.Fatalf("%s accepted app-specific key %q", target, key)
 			}
+		}
+	}
+}
+
+func TestPingWhileCommandBlocked(t *testing.T) {
+	ping := make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		up := websocket.Upgrader{}
+		ws, err := up.Upgrade(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer ws.Close()
+		ws.SetPingHandler(func(string) error {
+			select {
+			case ping <- struct{}{}:
+			default:
+			}
+			return nil
+		})
+		ws.ReadMessage()
+	}))
+	defer server.Close()
+	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	done := make(chan struct{})
+	defer close(done)
+	go keepAlive(ws, done, 10*time.Millisecond)
+	// Simulate a blocked data writer through multiple heartbeat intervals.
+	for range 3 {
+		select {
+		case <-ping:
+		case <-time.After(2 * time.Second):
+			t.Fatal("missing heartbeat")
 		}
 	}
 }

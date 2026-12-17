@@ -22,7 +22,7 @@ func TestChangeMode(t *testing.T) {
 		t.Fatal(err)
 	}
 	restart := func() error { return errors.New("restart failed") }
-	if updateMode("node.json", "full", restart) == nil {
+	if updateModeWithConsent("node.json", "full", restart, func(string) (bool, error) { return true, nil }) == nil {
 		t.Fatal("restart failure ignored")
 	}
 	if updateMode("node.json", "invalid", func() error { return nil }) == nil {
@@ -119,5 +119,29 @@ func TestReinstall(t *testing.T) {
 	}
 	if _, _, err = existingInstall("node.json", "node", "unit", []byte("changed")); err == nil {
 		t.Fatal("accepted mismatched service")
+	}
+}
+
+func TestDesktopConsentPersistsAndRevokes(t *testing.T) {
+	if nativeStep == nil {
+		t.Skip("requires native build")
+	}
+	t.Chdir(t.TempDir())
+	c := config{URL: "ws://localhost:8015", ID: platform + "-" + randomID(), Mode: "full", Token: "dvc_old"}
+	data, _ := json.Marshal(c)
+	if err := os.WriteFile("node.json", data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for _, mode := range []string{"full", "full", "operator"} {
+		err := updateModeWithConsent("node.json", mode, func() error { return nil }, func(string) (bool, error) { count++; return true, nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile("node.json")
+		var got config
+		if err != nil || json.Unmarshal(b, &got) != nil || got.ID != c.ID || got.Token != c.Token || got.hasManagedDesktop() != (mode == "full") || count != 1 {
+			t.Fatal("wrong grant, identity, or prompt count")
+		}
 	}
 }

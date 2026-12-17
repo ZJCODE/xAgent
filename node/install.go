@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"debug/buildinfo"
 	"encoding/hex"
@@ -117,6 +118,15 @@ func installFiles(settings, binary, unit string, service []byte) (config, error)
 	if err := json.NewDecoder(io.LimitReader(os.Stdin, 8192)).Decode(&c); err != nil {
 		return c, err
 	}
+	// Never accept an unattended desktop grant from installer JSON.
+	c.DesktopAllowed = false
+	if platform == "mac" && c.Mode == "full" && nativeStep != nil {
+		allowed, err := confirmDesktop(c.URL)
+		if err != nil {
+			return c, err
+		}
+		c.DesktopAllowed = allowed
+	}
 	return installConfig(settings, binary, unit, service, c)
 }
 
@@ -179,6 +189,10 @@ func installConfig(settings, binary, unit string, service []byte, c config) (con
 }
 
 func updateMode(path, mode string, restart func() error) error {
+	return updateModeWithConsent(path, mode, restart, confirmDesktop)
+}
+
+func updateModeWithConsent(path, mode string, restart func() error, approve func(string) (bool, error)) error {
 	lock, err := lockInstall(path)
 	if err != nil {
 		return err
@@ -191,6 +205,14 @@ func updateMode(path, mode string, restart func() error) error {
 	var c config
 	if json.Unmarshal(data, &c) != nil || !validID(c.ID) || !strings.HasPrefix(c.Token, "dvc_") {
 		return errors.New("invalid node configuration")
+	}
+	if mode != "full" {
+		c.DesktopAllowed = false
+	} else if platform == "mac" && nativeStep != nil && !c.DesktopAllowed {
+		c.DesktopAllowed, err = approve(c.URL)
+		if err != nil {
+			return err
+		}
 	}
 	c.Mode = mode
 	if err = c.validate(); err != nil {
@@ -205,4 +227,19 @@ func updateMode(path, mode string, restart func() error) error {
 	}
 	fmt.Println("Restarted", c.ID, "mode", mode)
 	return nil
+}
+
+// Read from the local terminal, never from the piped configuration or Gateway.
+func confirmDesktop(endpoint string) (bool, error) {
+	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
+	if err != nil {
+		return false, errors.New("desktop approval requires an interactive terminal")
+	}
+	defer tty.Close()
+	fmt.Fprintf(tty, "Full access for %q includes arbitrary shell commands. All Agent users can also capture and control your frontmost window without further prompts. Screenshots go to the Agent workspace and model. Run xagent-node mode operator to revoke full access.\nType ALLOW to enable desktop control, or press Return for shell only: ", endpoint)
+	line, err := bufio.NewReader(tty).ReadString('\n')
+	if err != nil {
+		return false, err
+	}
+	return strings.TrimSpace(line) == "ALLOW", nil
 }

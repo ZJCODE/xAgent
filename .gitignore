@@ -69,3 +69,4 @@ webchat_registry.json
 /xagent/interfaces/static/
 /xagent/integrations/devices/bin/
 /node/desktop/xagent-desktop
+/node/desktop/libXAgentDesktop.a

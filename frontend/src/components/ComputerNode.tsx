@@ -83,7 +83,7 @@ export function ComputerNodeSetup({ status, pairing, id, cancel }: {
         <div className="node-access-warning" role="alert">
           <TriangleAlert size={16} aria-hidden />
           {mac
-            ? t("所有用户都能以当前 Mac 账户执行命令，访问该账户可读取的文件、凭证和内网。桌面截图和操作需在 Mac 上确认，可授权当前窗口最多 5 分钟。仅在可信环境中启用。", "All users can run commands as your Mac account and access its files, credentials and network. Desktop capture and control require local approval for one step or up to 5 minutes on the current window. Use only in trusted environments.")
+            ? t("所有用户都能以当前 Mac 账户执行命令，访问该账户可读取的文件、凭证和内网。在 Mac 终端输入 ALLOW 后，所有用户都能持续截取和操作前台窗口，无需再次确认。截图会发送至工作区和模型。仅在可信环境中启用。", "All users can run commands as your Mac account and access its files, credentials and network. Typing ALLOW in Terminal grants all users ongoing frontmost window capture and control without further prompts. Screenshots go to the workspace and model. Use only in trusted environments.")
             : t("所有用户都能以服务账户执行命令，访问其凭证和内网。仅在可信环境中启用。", "All users can run commands as the service account and access its credentials and network. Use only in trusted environments.")}
         </div>
       )}
@@ -119,5 +119,18 @@ export function ComputerNodeInfo({ metadata }: { metadata?: Record<string, unkno
   add("load", t("1 分钟负载 ", "1m load "));
   add("memory_pct", t("内存 ", "RAM "), "%");
   add("disk_pct", t("磁盘 ", "Disk "), "%");
+  const desktop = metadata.kind === "mac-node" && metadata.mode === "full"
+    ? metadata.desktop as Record<string, unknown> | undefined : undefined;
+  if (desktop) {
+    if (desktop.enabled === false) {
+      labels.push(t("桌面未授权，在 Mac 运行 ~/.local/bin/xagent-node mode full", "Desktop disabled. Run ~/.local/bin/xagent-node mode full on the Mac"));
+    } else if (desktop.supported === false) {
+      labels.push(t("桌面控制需要 macOS 14 或更高版本", "Desktop requires macOS 14 or newer"));
+    } else {
+      if (desktop.accessibility === false) labels.push(t("需开启辅助功能", "Accessibility required"));
+      if (desktop.screen_recording === false) labels.push(t("需开启屏幕录制", "Screen Recording required"));
+      if (desktop.accessibility === true && desktop.screen_recording === true) labels.push(t("桌面权限已开启", "Desktop permissions granted"));
+    }
+  }
   return <p>{labels.join(" · ")}</p>;
 }

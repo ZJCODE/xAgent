@@ -3,18 +3,14 @@ package main
 import (
 	"bytes"
 	"context"
-	encodingbinary "encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"image/png"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"os/signal"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -22,11 +18,12 @@ import (
 
 const frontmost = "frontmost"
 
-// Populated only in Mac releases built with the Swift helper.
-var desktopBinary []byte
+// The native bridge is linked only in desktop-enabled macOS builds.
+var nativeStep func(context.Context, string, string, []byte) ([]byte, error)
+var desktopPermissions func() object
 
 func (c config) hasManagedDesktop() bool {
-	return platform == "mac" && c.Mode == "full" && c.desktop == nil && len(desktopBinary) != 0
+	return platform == "mac" && c.Mode == "full" && c.desktop == nil && nativeStep != nil && c.DesktopAllowed
 }
 
 func (c config) registrationCapabilities() []object {
@@ -40,36 +37,12 @@ func (c config) registrationCapabilities() []object {
 	return caps
 }
 
-func desktopHelper(dir string) (string, error) {
-	path := filepath.Join(dir, "xagent-desktop")
-	info, err := os.Lstat(path)
-	if err == nil {
-		if !info.Mode().IsRegular() {
-			return "", errors.New("unsafe desktop helper path")
-		}
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return "", err
-		}
-		if bytes.Equal(data, desktopBinary) && info.Mode().Perm() == 0700 {
-			return path, nil
-		}
-	} else if !os.IsNotExist(err) {
-		return "", err
-	}
-	return path, atomicWrite(path, desktopBinary, 0700)
-}
-
 type desktopSession struct {
-	helper, target, frame string
-	width, height         int
-	ctx                   context.Context
-	cancel                context.CancelFunc
-	worker                *exec.Cmd
-	workerCtx             context.Context
-	stopWorker            context.CancelFunc
-	requests              io.WriteCloser
-	responses             io.ReadCloser
+	target, frame, scope string
+	width, height        int
+	ctx                  context.Context
+	cancel               context.CancelFunc
+	expires              time.Time
 }
 
 func desktopCapability(target string) object {
@@ -87,7 +60,7 @@ func desktopCapability(target string) object {
 	}
 	props["frame_id"] = object{"type": "string"}
 	props["type"] = object{"type": "string", "enum": types}
-	return object{"name": "computer.step", "description": "Mac window (" + target + "). Requires local approval. Start with screenshot, then use latest frame_id and screenshot pixels from top left. Batch only on stable layouts when advertised. Stop on error; never replay uncertain input.",
+	return object{"name": "computer.step", "description": "Mac window (" + target + "). Screenshot already goes to vision. Do not call see_image. Start with screenshot, then use latest frame_id and screenshot pixels from top left. Batch only on stable layouts when advertised. Stop on error; never replay uncertain input.",
 		"parameters": object{"type": "object", "additionalProperties": false, "required": []string{"type"}, "properties": props}}
 }
 
@@ -95,14 +68,11 @@ func serveDesktop(base, target string) error {
 	if platform != "mac" || os.Geteuid() == 0 || target == "" {
 		return errors.New("run as a signed-in Mac user with demo or an app bundle ID")
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		return err
+	if nativeStep == nil {
+		return errors.New("build the Mac Node with desktop support")
 	}
-	d := &desktopSession{helper: filepath.Join(filepath.Dir(exe), "xagent-desktop"), target: target}
-	if _, err = os.Stat(d.helper); err != nil {
-		return err
-	}
+	d := &desktopSession{target: target}
+	var err error
 	c := config{URL: base, Mode: "observer", ID: "mac-" + randomID(), desktop: d}
 	if err = c.validate(); err != nil {
 		return err
@@ -196,18 +166,29 @@ func (d *desktopSession) step(c config, raw json.RawMessage) (object, string, er
 	if dec.Decode(&a) != nil {
 		return nil, "", errors.New("invalid desktop parameters")
 	}
-	d.expireWorker()
+	if time.Now().After(d.expires) {
+		d.frame, d.scope = "", ""
+	}
 	if err := d.validate(a); err != nil {
 		return nil, "", err
 	}
 	d.frame = "" // consume before dispatch, including failures after an input event
 	ctx, cancel := context.WithTimeout(d.ctx, 70*time.Second)
 	defer cancel()
-	out, err := d.exchange(ctx, a)
+	if err := ctx.Err(); err != nil {
+		return nil, "", err
+	}
+	// Pass the validated values to Swift, never parse untrusted fields twice.
+	canonical, err := json.Marshal(a)
 	if err != nil {
-		d.closeWorker()
-
-		return nil, "", errors.New("desktop stopped or denied; check local helper. Do not repeat input")
+		return nil, "", err
+	}
+	out, err := nativeStep(ctx, d.target, d.scope, canonical)
+	if err != nil {
+		if a.Type != "screenshot" {
+			return nil, "", fmt.Errorf("%w. Input may have been sent; never replay it", err)
+		}
+		return nil, "", err
 	}
 	win, img, ok := bytes.Cut(out, []byte("\n"))
 	size, err := png.DecodeConfig(bytes.NewReader(img))
@@ -235,6 +216,8 @@ func (d *desktopSession) step(c config, raw json.RawMessage) (object, string, er
 		return nil, "", fmt.Errorf("frame upload HTTP %d; do not repeat input", resp.StatusCode)
 	}
 	d.frame = randomID()[:16]
+	d.scope = string(win)
+	d.expires = time.Now().Add(5 * time.Minute)
 
 	d.width, d.height = size.Width, size.Height
 	data := object{"frame_id": d.frame, "width": d.width, "height": d.height, "target": d.target}
@@ -245,74 +228,4 @@ func (d *desktopSession) step(c config, raw json.RawMessage) (object, string, er
 		data["dispatched"] = len(a.Actions)
 	}
 	return data, id, nil
-}
-
-// Commands are serialized by node.session. Never retry an interrupted exchange.
-func (d *desktopSession) exchange(ctx context.Context, a desktopAction) ([]byte, error) {
-	if d.worker == nil {
-		if d.target == frontmost && d.helper == "" {
-			settings, err := credentialPath()
-			if err != nil {
-				return nil, err
-			}
-			helper, err := desktopHelper(filepath.Dir(settings))
-			if err != nil {
-				return nil, err
-			}
-			d.helper = helper
-		}
-		d.workerCtx, d.stopWorker = context.WithTimeout(d.ctx, 5*time.Minute)
-		cmd := exec.CommandContext(d.workerCtx, d.helper, d.target, "--session")
-		cmd.Stderr = os.Stderr
-		in, err := cmd.StdinPipe()
-		if err != nil {
-			return nil, err
-		}
-		out, err := cmd.StdoutPipe()
-		if err != nil {
-			in.Close()
-			return nil, err
-		}
-		if err = cmd.Start(); err != nil {
-			return nil, err
-		}
-		d.worker, d.requests, d.responses = cmd, in, out
-	}
-	proc := d.worker.Process
-	stop := context.AfterFunc(ctx, func() { _ = proc.Kill() })
-	defer stop()
-	if err := json.NewEncoder(d.requests).Encode(a); err != nil {
-		return nil, err
-	}
-	var size uint32
-	if err := encodingbinary.Read(d.responses, encodingbinary.BigEndian, &size); err != nil {
-		return nil, err
-	}
-	if size == 0 || size > 64<<20 {
-		return nil, errors.New("invalid desktop response length")
-	}
-	data := make([]byte, size)
-	_, err := io.ReadFull(d.responses, data)
-	return data, err
-}
-
-func (d *desktopSession) expireWorker() {
-	if d.workerCtx != nil && d.workerCtx.Err() != nil {
-		d.closeWorker()
-	}
-}
-
-func (d *desktopSession) closeWorker() {
-	d.frame = ""
-	if d.stopWorker != nil {
-		d.stopWorker()
-		d.stopWorker, d.workerCtx = nil, nil
-	}
-	if d.worker == nil {
-		return
-	}
-	d.requests.Close()
-	d.worker.Process.Kill()
-	d.worker.Wait()
-	d.worker = nil
 }

@@ -258,6 +258,11 @@ class ToolExecutor:
                     elif (isinstance(data, dict) and isinstance(data.get("frame_id"), str)
                           and data["frame_id"] and args.get("device_id") == result.get("device_id")
                           and args.get("action") == "call"):
+                        result["vision"] = (
+                            "The last image in the task is the NEW screenshot returned by this call. "
+                            "It replaces the old frame. Inspect it now. If complete, answer immediately. "
+                            "Do not call see_image or request another screenshot to confirm the same action."
+                        )
                         self.computer_frame = ComputerFrame(
                             args["device_id"], data["frame_id"], supports_batch=data.get("max_batch") == 6,
                             initial_screen=(args.get("params") or {}).get("type") == "screenshot",

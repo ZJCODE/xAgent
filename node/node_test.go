@@ -99,7 +99,7 @@ func TestAgentSession(t *testing.T) {
 	if !strings.HasPrefix(endpoint, "ws://127.0.0.1:") {
 		t.Fatal("expected loopback test server")
 	}
-	c := config{URL: endpoint, ID: "linux-test", Mode: "full", Token: os.Getenv("XAGENT_TEST_NODE_CODE")}
+	c := config{URL: endpoint, ID: "linux-test", Mode: "full", DesktopAllowed: true, Token: os.Getenv("XAGENT_TEST_NODE_CODE")}
 	c, err := c.pair()
 	if err != nil {
 		t.Fatal(err)

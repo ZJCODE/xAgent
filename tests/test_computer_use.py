@@ -6,6 +6,7 @@ import subprocess
 import time
 import unittest
 
+import jsonschema
 import yaml
 from openai import AsyncOpenAI
 
@@ -38,6 +39,16 @@ class ComputerBatchTests(unittest.TestCase):
         self.assertFalse(frame.fast_action("Click", ReasoningConfig(enabled=True)))
         self.assertFalse(ComputerFrame("mac-test", "after").fast_action("Click", None))
 
+    def test_action_schema_rejects_mixed_fields_before_dispatch(self):
+        spec = ComputerFrame("mac", "latest", supports_batch=True).spec
+        validator = jsonschema.Draft202012Validator(spec["function"]["parameters"])
+        write = {"type": "type", "text": "test"}
+        mixed = dict(write, x=1, y=2)
+        self.assertTrue(validator.is_valid(write))
+        self.assertFalse(validator.is_valid(mixed))
+        self.assertFalse(validator.is_valid({"type": "batch", "actions": [write, mixed]}))
+        self.assertFalse(validator.is_valid({"type": "click", "x": 3}))
+
     def test_batch_is_opt_in_and_routes_to_the_observed_frame(self):
         old = ComputerFrame("demo", "old")
         live = ComputerFrame("mac-test", "latest", supports_batch=True)
@@ -55,7 +66,7 @@ class ComputerBatchTests(unittest.TestCase):
         })
 
 
-@unittest.skipUnless(os.getenv("XAGENT_COMPUTER_NODE"), "requires Mac node and Swift helper")
+@unittest.skipUnless(os.getenv("XAGENT_COMPUTER_NODE"), "requires a desktop-enabled Mac node")
 class ComputerSmoke(unittest.TestCase):
     def test_gateway(self):
         fixture = gateway.DeviceGatewayAndVoiceProxyTests()
