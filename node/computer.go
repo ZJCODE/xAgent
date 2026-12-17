@@ -20,13 +20,54 @@ import (
 	"time"
 )
 
-// Only an explicit foreground process can advertise this capability.
+const frontmost = "frontmost"
+
+// Populated only in Mac releases built with the Swift helper.
+var desktopBinary []byte
+
+func (c config) hasManagedDesktop() bool {
+	return platform == "mac" && c.Mode == "full" && c.desktop == nil && len(desktopBinary) != 0
+}
+
+func (c config) registrationCapabilities() []object {
+	caps := capabilities(c.Mode)
+	if c.desktop != nil {
+		return append(caps, desktopCapability(c.desktop.target))
+	}
+	if c.hasManagedDesktop() {
+		return append(caps, desktopCapability(frontmost))
+	}
+	return caps
+}
+
+func desktopHelper(dir string) (string, error) {
+	path := filepath.Join(dir, "xagent-desktop")
+	info, err := os.Lstat(path)
+	if err == nil {
+		if !info.Mode().IsRegular() {
+			return "", errors.New("unsafe desktop helper path")
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return "", err
+		}
+		if bytes.Equal(data, desktopBinary) && info.Mode().Perm() == 0700 {
+			return path, nil
+		}
+	} else if !os.IsNotExist(err) {
+		return "", err
+	}
+	return path, atomicWrite(path, desktopBinary, 0700)
+}
+
 type desktopSession struct {
 	helper, target, frame string
 	width, height         int
 	ctx                   context.Context
 	cancel                context.CancelFunc
 	worker                *exec.Cmd
+	workerCtx             context.Context
+	stopWorker            context.CancelFunc
 	requests              io.WriteCloser
 	responses             io.ReadCloser
 }
@@ -46,7 +87,7 @@ func desktopCapability(target string) object {
 	}
 	props["frame_id"] = object{"type": "string"}
 	props["type"] = object{"type": "string", "enum": types}
-	return object{"name": "computer.step", "description": "Mac window (" + target + "). Start with screenshot, then use latest frame_id and screenshot pixels from top left. Batch only on stable layouts when advertised. Stop on error; never replay uncertain input.",
+	return object{"name": "computer.step", "description": "Mac window (" + target + "). Requires local approval. Start with screenshot, then use latest frame_id and screenshot pixels from top left. Batch only on stable layouts when advertised. Stop on error; never replay uncertain input.",
 		"parameters": object{"type": "object", "additionalProperties": false, "required": []string{"type"}, "properties": props}}
 }
 
@@ -83,7 +124,7 @@ func serveDesktop(base, target string) error {
 	if err != nil {
 		return err
 	}
-	defer d.closeWorker()
+
 	fmt.Fprintf(os.Stderr, "Computer session %s on %s (5 minutes, Ctrl-C to stop)\n", c.ID, target)
 	go func() { <-ctx.Done(); ws.Close() }()
 	return newNode(c).session(ws)
@@ -155,6 +196,7 @@ func (d *desktopSession) step(c config, raw json.RawMessage) (object, string, er
 	if dec.Decode(&a) != nil {
 		return nil, "", errors.New("invalid desktop parameters")
 	}
+	d.expireWorker()
 	if err := d.validate(a); err != nil {
 		return nil, "", err
 	}
@@ -208,7 +250,19 @@ func (d *desktopSession) step(c config, raw json.RawMessage) (object, string, er
 // Commands are serialized by node.session. Never retry an interrupted exchange.
 func (d *desktopSession) exchange(ctx context.Context, a desktopAction) ([]byte, error) {
 	if d.worker == nil {
-		cmd := exec.CommandContext(d.ctx, d.helper, d.target, "--session")
+		if d.target == frontmost && d.helper == "" {
+			settings, err := credentialPath()
+			if err != nil {
+				return nil, err
+			}
+			helper, err := desktopHelper(filepath.Dir(settings))
+			if err != nil {
+				return nil, err
+			}
+			d.helper = helper
+		}
+		d.workerCtx, d.stopWorker = context.WithTimeout(d.ctx, 5*time.Minute)
+		cmd := exec.CommandContext(d.workerCtx, d.helper, d.target, "--session")
 		cmd.Stderr = os.Stderr
 		in, err := cmd.StdinPipe()
 		if err != nil {
@@ -242,7 +296,18 @@ func (d *desktopSession) exchange(ctx context.Context, a desktopAction) ([]byte,
 	return data, err
 }
 
+func (d *desktopSession) expireWorker() {
+	if d.workerCtx != nil && d.workerCtx.Err() != nil {
+		d.closeWorker()
+	}
+}
+
 func (d *desktopSession) closeWorker() {
+	d.frame = ""
+	if d.stopWorker != nil {
+		d.stopWorker()
+		d.stopWorker, d.workerCtx = nil, nil
+	}
 	if d.worker == nil {
 		return
 	}

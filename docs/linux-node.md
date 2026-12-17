@@ -83,8 +83,9 @@ For a different Agent URL, uninstall locally first.
 
 ## Building from source
 
-From the repository root use Go 1.26+ and run `scripts/build-nodes.sh`
-before packaging xAgent. All four Linux and Mac binaries are generated under
+Use Go 1.26+ and run `scripts/build-nodes.sh linux` for Linux clients.
+To build all clients before packaging xAgent, run `scripts/build-nodes.sh`
+on macOS with Swift installed. The Mac builds embed the Swift desktop helper. All four Linux and Mac binaries are generated under
 `xagent/integrations/devices/bin/`. CI builds them before the Python
 distribution. For local integration testing on Linux or macOS:
 

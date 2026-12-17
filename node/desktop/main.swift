@@ -225,7 +225,7 @@ func ask(_ bundle: String, _ steps: [Action], _ raw: Data, canGrant: Bool) -> Bo
     alert.addButton(withTitle: "Cancel")
     alert.addButton(withTitle: "Allow once")
     if canGrant {
-        alert.informativeText += "\nSession access lets all users of this Agent capture and control this window without further prompts for the remaining session (up to 5 minutes). Ctrl-C in Terminal stops access."
+        alert.informativeText += "\nSession access lets all users of this Agent capture and control this window without further prompts for the remaining session (up to 5 minutes). Switch windows to interrupt control. Restart the node to revoke access."
         alert.addButton(withTitle: "Allow this window for session")
     }
     let choice = alert.runModal()
@@ -309,7 +309,15 @@ while let line = readLine() {
         if target == "demo" {
             demo(action)
         } else {
-            try live(target, &session, action, raw)
+            let bundle: String
+            if target == "frontmost" {
+                guard let current = NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
+                      !current.isEmpty else { stop("No frontmost application") }
+                bundle = current
+            } else {
+                bundle = target
+            }
+            try live(bundle, &session, action, raw)
         }
     }
 }

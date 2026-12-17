@@ -141,6 +141,12 @@ cat "$SOURCE" > "$5"
                 while "linux-test" not in self.service.devices:
                     self.assertIsNone(process.returncode)
                     await asyncio.sleep(0.01)
+                def check_registration():
+                    rows = self.service.list_devices(capability="computer.step")["devices"]
+                    self.assertEqual([row["device_id"] for row in rows],
+                                     ["linux-test"] if os.environ.get("XAGENT_TEST_MAC_DESKTOP") else [])
+
+                check_registration()
                 self.assertFalse(self.service.authenticate("other", "Bearer " + code))
                 self.assertGreater((await call("system.info"))["cpus"], 0)
                 await call("fs.write", path="hello", content="world")
@@ -152,6 +158,7 @@ cat "$SOURCE" > "$5"
                 await old.websocket.close()
                 while self.service.devices.get("linux-test", old) is old:
                     await asyncio.sleep(0.01)
+                check_registration()
                 self.assertEqual((await call("job.status", **job))["output"], "ok")
                 await self.service.revoke("linux-test")
                 self.assertEqual(await process.wait(), 0)

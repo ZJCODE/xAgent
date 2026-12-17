@@ -11,9 +11,16 @@ jobs:
         with:
           go-version: '1.26.x'
           cache-dependency-path: node/go.sum
-      - run: go test -race ./...
+      - run: swiftc desktop/main.swift -o desktop/xagent-desktop && go test -tags=desktop -race ./...
         working-directory: node
+      - run: scripts/build-nodes.sh darwin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-nodes
+          path: xagent/integrations/devices/bin/xagent-node-mac-*
+          if-no-files-found: error
   distribution:
+    needs: mac-node
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -33,7 +40,12 @@ jobs:
           cache-dependency-path: node/go.sum
       - run: go test -race ./... && go test -c -o "$RUNNER_TEMP/node.test"
         working-directory: node
-      - run: scripts/build-nodes.sh
+      - run: scripts/build-nodes.sh linux
+      - uses: actions/download-artifact@v4
+        with:
+          name: mac-nodes
+          path: xagent/integrations/devices/bin
+      - run: chmod +x xagent/integrations/devices/bin/xagent-node-mac-*
       - run: echo "XAGENT_NODE_TEST_BINARY=$RUNNER_TEMP/node.test" >> "$GITHUB_ENV"
       - run: uv lock --check
       - name: Run Python tests

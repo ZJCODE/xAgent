@@ -2,6 +2,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -60,10 +61,7 @@ func (c config) connect() (*websocket.Conn, error) {
 	if len(name) > 240 {
 		name = name[:240]
 	}
-	caps := capabilities(c.Mode)
-	if c.desktop != nil {
-		caps = append(caps, desktopCapability(c.desktop.target))
-	}
+	caps := c.registrationCapabilities()
 	err = send(ws, object{"type": "register", "device_id": c.ID, "name": name, "capabilities": caps,
 		"metadata": object{"kind": platform + "-node", "mode": c.Mode, "arch": runtime.GOARCH, "metrics": metrics()}})
 	if err != nil {
@@ -112,13 +110,23 @@ type command struct {
 
 func (n *node) session(ws *websocket.Conn) error {
 	defer ws.Close()
+	// Each connection owns its helper, authorization and single-use frames.
+	desktop := n.config.desktop
+	if n.config.hasManagedDesktop() {
+		ctx, cancel := context.WithCancel(context.Background())
+		desktop = &desktopSession{target: frontmost, ctx: ctx, cancel: cancel}
+	}
+	if desktop != nil {
+		defer desktop.closeWorker()
+		defer desktop.cancel()
+	}
 	done := make(chan struct{})
 	defer close(done)
 	input := make(chan command)
 	go func() {
 		defer close(input)
-		if d := n.config.desktop; d != nil {
-			defer d.cancel()
+		if desktop != nil {
+			defer desktop.cancel()
 		}
 		refresh := func(string) error { return ws.SetReadDeadline(time.Now().Add(75 * time.Second)) }
 		ws.SetPongHandler(refresh)
@@ -148,8 +156,8 @@ func (n *node) session(ws *websocket.Conn) error {
 			var data object
 			var attachment string
 			var err error
-			if cmd.Capability == "computer.step" && n.config.desktop != nil {
-				data, attachment, err = n.config.desktop.step(n.config, cmd.Params)
+			if cmd.Capability == "computer.step" && desktop != nil {
+				data, attachment, err = desktop.step(n.config, cmd.Params)
 			} else {
 				data, err = n.execute(cmd)
 			}
@@ -162,6 +170,9 @@ func (n *node) session(ws *websocket.Conn) error {
 			}
 			log.Printf("result id=%q ok=%t", cmd.ID, err == nil)
 		case <-tick.C:
+			if desktop != nil {
+				desktop.expireWorker()
+			}
 			if err := ws.WriteControl(websocket.PingMessage, nil, time.Now().Add(time.Second*5)); err != nil {
 				return err
 			}

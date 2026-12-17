@@ -43,7 +43,7 @@ export function ComputerNodeSetup({ status, pairing, id, cancel }: {
       detail: t("仅查看负载、内存和磁盘用量", "Check system load, memory and disk usage.") },
     { value: "operator", icon: FolderOpen, label: t("工作目录", "Workspace"),
       detail: t("另可在工作目录内读取和新建文件", "Also read and create workspace files.") },
-    { value: "full", icon: Terminal, label: t("Shell 执行", "Shell access"),
+    { value: "full", icon: Terminal, label: mac ? t("Shell 与桌面", "Shell & desktop") : t("Shell 执行", "Shell access"),
       detail: t("另可运行任意命令和后台任务", "Also run arbitrary commands and background jobs.") },
   ];
   const [now, setNow] = useState(Date.now);
@@ -83,7 +83,7 @@ export function ComputerNodeSetup({ status, pairing, id, cancel }: {
         <div className="node-access-warning" role="alert">
           <TriangleAlert size={16} aria-hidden />
           {mac
-            ? t("所有用户都能以当前 Mac 账户执行命令，访问该账户可读取的文件、凭证和内网。仅在可信环境中启用。", "All users can run commands as your Mac account and access its files, credentials and network. Use only in trusted environments.")
+            ? t("所有用户都能以当前 Mac 账户执行命令，访问该账户可读取的文件、凭证和内网。桌面截图和操作需在 Mac 上确认，可授权当前窗口最多 5 分钟。仅在可信环境中启用。", "All users can run commands as your Mac account and access its files, credentials and network. Desktop capture and control require local approval for one step or up to 5 minutes on the current window. Use only in trusted environments.")
             : t("所有用户都能以服务账户执行命令，访问其凭证和内网。仅在可信环境中启用。", "All users can run commands as the service account and access its credentials and network. Use only in trusted environments.")}
         </div>
       )}

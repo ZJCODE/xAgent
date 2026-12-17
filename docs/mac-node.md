@@ -8,7 +8,8 @@ a private, single-use code valid for five minutes.
 
 The command tries GitHub first and falls back to the Agent after a download
 failure or five seconds. The Agent serves the binary and SHA-256 digest.
-Remote connections require WSS. Forward `/api/mac-node`, `/api/mac-node/{arch}.sha256`,
+Remote connections require WSS. For Computer Use, also forward PUT requests under `/api/device-media/`.
+Forward `/api/mac-node`, `/api/mac-node/{arch}.sha256`,
 `/api/mac-node/{arch}` and WebSocket upgrades under `/ws/devices/{device_id}`
 to the Agent API. Plain WS works on loopback for a local Agent or an
 [SSH tunnel](linux-node.md). The client reconnects after network interruptions.
@@ -53,9 +54,45 @@ Uninstall removes the LaunchAgent,
 binary and credential while preserving the workspace and log. Remove the
 paired entry in Devices to revoke its credential as well.
 
-## Computer Use prototype (source build)
+## Computer Use
 
-This is a separate foreground Mac Node, not part of the installed LaunchAgent.
+Select **Shell & desktop** (`full`) when pairing. The packaged Mac Node advertises
+`computer.step` alongside its other capabilities using the same device ID at
+pairing and on every reconnect. Observer and operator modes do not expose it.
+The installed binary includes the Swift helper. No separate pairing or Terminal
+session is needed.
+
+Bring a non-sensitive window to the front and ask the Agent to take a screenshot
+on that Mac. Approve one step or grant control of that window for up to five
+minutes. All users of the Agent share the grant. The first request starts the
+helper in `~/Library/Application Support/xAgentNode/`. macOS may require Screen
+Recording and Accessibility permission. A disconnect, denial, restart or expiry
+ends the grant. After expiry or a window change, request a fresh screenshot.
+Restarting the node also ends running jobs.
+
+### Upgrade an existing paired Mac from source
+
+Build on macOS with Go 1.26 and Swift. From the repository root, run the following
+as the signed-in user when no jobs are running. This replaces the binary while
+keeping `node.json`, the device ID and the selected access mode.
+
+```sh
+scripts/build-nodes.sh darwin
+case "$(uname -m)" in
+  arm64) arch=arm64 ;;
+  x86_64) arch=amd64 ;;
+  *) exit 1 ;;
+esac
+bin="$HOME/.local/bin/xagent-node"
+install -m 755 "xagent/integrations/devices/bin/xagent-node-mac-$arch" "$bin.new" &&
+  mv "$bin.new" "$bin" &&
+  "$bin" restart
+```
+
+Ask the Agent to list devices supporting `computer.step` to verify the upgrade.
+
+### Optional foreground demo
+
 Build on macOS with Swift, Go 1.26 and the project Python environment. Run
 from the repository root:
 
@@ -140,7 +177,7 @@ some actions may already have run. Never retry the list automatically.
 
 ### Session performance
 
-The foreground Node reuses one Swift helper over private pipes for the session.
+The Node reuses one Swift helper over private pipes for the session.
 Rebuild both binaries together. The helper does not listen on a socket. Its state
 is discarded on shutdown. Failed commands are never replayed.
 

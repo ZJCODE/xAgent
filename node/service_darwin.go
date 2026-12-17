@@ -125,7 +125,7 @@ func manage(action string) error {
 			return err
 		}
 	}
-	for _, path := range []string{p.unit, p.settings, p.binary} {
+	for _, path := range []string{p.unit, p.settings, p.binary, filepath.Join(filepath.Dir(p.settings), "xagent-desktop")} {
 		if err = os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return err
 		}
