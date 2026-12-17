@@ -63,6 +63,7 @@ from .journal import JournalLLMService
 from .outbound import accepts_kwarg, normalize_outbound_reply
 from .providers import (
     MODEL_API_OPENAI_RESPONSES,
+    PROVIDER_DEEPSEEK,
     PROVIDER_OPENAI,
     ReasoningConfig,
     default_model_max_tokens,
@@ -911,6 +912,7 @@ class Agent:
                     messages.append(assistant)
                 return messages
 
+            computer_frame = None
             drain_steers = False
             held_error: Optional[dict] = None
 
@@ -965,6 +967,9 @@ class Agent:
                 # batch has appended every call/result pair. Later iterations
                 # keep the same iteration_messages list, so the steer stays.
                 added_steers = await take_steers()
+                if added_steers:
+                    computer_frame = None
+                iteration_specs = [*tool_specs, computer_frame.spec] if computer_frame else tool_specs
                 if added_steers or iteration_index > 0:
                     input_messages = msg_handler.sanitize_input_messages(list(iteration_messages))
 
@@ -972,7 +977,7 @@ class Agent:
                     budget = Budget.configured()
                     if budget.window:
                         available = budget.window - budget.margin - self.model_max_tokens
-                        if estimate([input_messages, instructions, tool_specs]) > available:
+                        if estimate([input_messages, instructions, iteration_specs]) > available:
                             report["overflow"] = True
                             self.inbox.close_steering()
                             timing.log(trace_metadata.get("turn_id"))
@@ -992,11 +997,17 @@ class Agent:
                     trace_metadata.get("turn_id"), iteration_index + 1,
                     MessageHandler.count_current_task_images(input_messages),
                 )
+                # Never mutate the shared client or override an explicit reasoning policy.
+                overrides = {}
+                if (computer_frame and not steer_messages
+                        and computer_frame.fast_action(inbox_item.content, getattr(self, "reasoning", None))):
+                    overrides["reasoning"] = ReasoningConfig(enabled=False)
                 events = self.model_client.model_turn_events(
                     messages=input_messages,
-                    tool_specs=tool_specs,
+                    tool_specs=iteration_specs,
                     instructions=instructions,
                     stream=stream,
+                    **overrides,
                 )
                 usage_target = report if iteration_index == 0 else {}
                 async for model_event in measured(events, usage_target, timing):
@@ -1025,6 +1036,13 @@ class Agent:
                             model_error["stop_reason"] = error.details
                         break
 
+                if computer_frame and len(tool_calls) > 1 and any(c.name == "computer" for c in tool_calls):
+                    # Sibling calls would race to consume the same frame.
+                    model_error = turn_error(code=ERROR_MODEL_UNAVAILABLE,
+                                             cause="Use one computer call with ordered actions per frame")
+                elif computer_frame:
+                    tool_calls = [computer_frame.expand(call) for call in tool_calls]
+                computer_frame = None
                 timing.add_usage(usage_target)
                 timing.finish_model()
                 if model_error is not None:
@@ -1113,6 +1131,14 @@ class Agent:
                             pending_see_image_paths(),
                             workspace_dir=getattr(self, "workspace_dir", None),
                         )
+
+                    # Bind only a single successful step, never a parallel batch or a new request.
+                    if (len(tool_calls) == 1 and tool_calls[0].name == "device"
+                            and getattr(self, "provider_name", None) == PROVIDER_DEEPSEEK
+                            and self.model == "deepseek-flash" and self.supports_vision
+                            and not self.tool_manager.get_tool("computer")
+                            and MessageHandler.count_current_task_images(iteration_messages)):
+                        computer_frame = getattr(self.tool_executor, "computer_frame", None)
 
                     for tool_call in tool_calls:
                         yield self._tool_event("tool_result", tool_call)

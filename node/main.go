@@ -20,10 +20,11 @@ import (
 
 type object = map[string]any
 type config struct {
-	URL   string `json:"url"`
-	ID    string `json:"id"`
-	Token string `json:"token"`
-	Mode  string `json:"mode"`
+	desktop *desktopSession
+	URL     string `json:"url"`
+	ID      string `json:"id"`
+	Token   string `json:"token"`
+	Mode    string `json:"mode"`
 }
 
 func (c config) validate() error {
@@ -59,7 +60,11 @@ func (c config) connect() (*websocket.Conn, error) {
 	if len(name) > 240 {
 		name = name[:240]
 	}
-	err = send(ws, object{"type": "register", "device_id": c.ID, "name": name, "capabilities": capabilities(c.Mode),
+	caps := capabilities(c.Mode)
+	if c.desktop != nil {
+		caps = append(caps, desktopCapability(c.desktop.target))
+	}
+	err = send(ws, object{"type": "register", "device_id": c.ID, "name": name, "capabilities": caps,
 		"metadata": object{"kind": platform + "-node", "mode": c.Mode, "arch": runtime.GOARCH, "metrics": metrics()}})
 	if err != nil {
 		ws.Close()
@@ -112,6 +117,9 @@ func (n *node) session(ws *websocket.Conn) error {
 	input := make(chan command)
 	go func() {
 		defer close(input)
+		if d := n.config.desktop; d != nil {
+			defer d.cancel()
+		}
 		refresh := func(string) error { return ws.SetReadDeadline(time.Now().Add(75 * time.Second)) }
 		ws.SetPongHandler(refresh)
 		refresh("")
@@ -137,8 +145,18 @@ func (n *node) session(ws *websocket.Conn) error {
 				return errors.New("connection closed")
 			}
 			log.Printf("request id=%q capability=%q", cmd.ID, cmd.Capability)
-			data, err := n.execute(cmd)
+			var data object
+			var attachment string
+			var err error
+			if cmd.Capability == "computer.step" && n.config.desktop != nil {
+				data, attachment, err = n.config.desktop.step(n.config, cmd.Params)
+			} else {
+				data, err = n.execute(cmd)
+			}
 			msg = object{"type": "result", "command_id": cmd.ID, "ok": err == nil, "data": data}
+			if attachment != "" {
+				msg["attachments"] = []object{{"attachment_id": attachment}}
+			}
 			if err != nil {
 				msg["error"] = err.Error()
 			}
@@ -197,6 +215,12 @@ func run() error {
 }
 
 func main() {
+	if len(os.Args) == 4 && os.Args[1] == "computer" {
+		if err := serveDesktop(os.Args[2], os.Args[3]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if len(os.Args) == 3 && os.Args[1] == "mode" {
 		if err := changeMode(os.Args[2]); err != nil {
 			log.Fatal(err)

@@ -9,6 +9,10 @@ An Agent remains the same individual across conversations with one or many peopl
 
 Interact with your agents through the terminal, Web UI, voice, Weixin, or Feishu, and manage them from a unified interactive launcher.
 
+## What changed in 0.5.22
+
+The experimental Mac Computer Use session lets DeepSeek Flash operate a window through screenshots and keyboard or mouse actions. It supports up to six actions per batch, visual coordinate hints for compact windows, and local approval for one step or a five-minute session. The regular Mac Node stays unchanged until you opt in. Build the separate Swift helper and foreground Node from the source distribution as described in docs/mac-node.md.
+
 ## What changed in 0.5.21
 
 Added a provider-agnostic global gateway configuration (`~/.xagent/config.yaml`), an isolated allowlist-only Device Gateway (`127.0.0.1:1416`) routing devices by `/a/<agent>/...`, and a same-origin browser voice WebSocket proxy (`/ws/voice/{session_id}`) so xAgent works cleanly behind dual-subdomain reverse proxies (such as Cloudflare Tunnel, Nginx, or Caddy). Devices UI now includes an inline public device URL editor with `/api/ready` readiness diagnostics, and per-agent `config.yaml` files are simplified by removing redundant `web:` blocks, legacy fields, and default boilerplate.

@@ -1,4 +1,5 @@
 import asyncio
+import json
 import copy
 import tempfile
 import time
@@ -2501,6 +2502,46 @@ class AgentChatFlowTests(unittest.IsolatedAsyncioTestCase):
                 event.get("type") == "message_done" and "chart" in str(event.get("content") or "")
                 for event in events
             ))
+
+    async def test_flash_binds_short_action_to_latest_device_frame_only(self):
+        from xagent.tools.device_tool import create_device_tool
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            workspace = Path(tmpdir).resolve()
+            self._write_png(workspace / "frame.png")
+            service = SimpleNamespace(credentials=SimpleNamespace(digests={"mac-test": "paired"}))
+            service.call = AsyncMock(side_effect=[
+                {"status": "success", "device_id": "mac-test", "data": {"frame_id": "fresh"},
+                 "attachments": [{"path": "frame.png", "mime_type": "image/png"}]},
+                {"status": "error", "message": "denied"},
+            ])
+            specs = []
+            overrides = []
+
+            class Client(SnapshotModelClient):
+                async def model_turn_events(self, messages, tool_specs, **kwargs):
+                    overrides.append(kwargs.pop("reasoning", None))
+                    specs.append([item["function"]["name"] for item in tool_specs])
+                    async for event in super().model_turn_events(messages, tool_specs, **kwargs):
+                        yield event
+
+            client = Client([
+                (ReplyType.TOOL_CALL, [FakeToolCall("device", json.dumps({
+                    "action": "call", "device_id": "mac-test", "capability": "computer.step",
+                    "params": {"type": "screenshot"},
+                }))]),
+                (ReplyType.TOOL_CALL, [FakeToolCall("computer", '{"type":"click","x":0,"y":0}')]),
+                (ReplyType.SIMPLE_REPLY, "Stopped"),
+            ])
+            agent = self._vision_agent(workspace, InMemoryMessageStorage(), client, [create_device_tool(service)])
+            agent.provider_name = "deepseek"
+            agent.model = "deepseek-flash"
+            await agent.chat(user_message="Click", user_id="alice")
+            self.assertEqual([None if o is None else o.enabled for o in overrides], [None, False, None])
+            self.assertEqual(["computer" in names for names in specs], [False, True, False])
+            request = service.call.await_args.args[0]
+            self.assertEqual(request.device_id, "mac-test")
+            self.assertEqual(request.params, {"type": "click", "x": 0, "y": 0, "frame_id": "fresh"})
 
     async def test_chat_events_see_image_opens_stored_file_on_followup(self):
         with tempfile.TemporaryDirectory() as tmpdir:

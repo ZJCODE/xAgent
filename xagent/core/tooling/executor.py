@@ -17,6 +17,7 @@ from ...tools.artifact_tool import (
     artifact_attachments,
     is_artifact_attachment_result,
 )
+from .computer import ComputerFrame
 from ...tools.see_image_tool import is_see_image_result, see_image_observation
 
 
@@ -55,11 +56,13 @@ class ToolExecutor:
         self._turn_room_name = None
         self._turn_inbox_kind = ""
         self._see_image_already_visible = 0
+        self.computer_frame: ComputerFrame | None = None
         self._see_image_paths: list[str] = []
         self._see_image_lock = asyncio.Lock()
 
     def begin_see_image_turn(self, already_visible: int = 0) -> None:
         self._see_image_already_visible = max(0, int(already_visible))
+        self.computer_frame = None
         self._see_image_paths = []
 
     def pending_see_image_paths(self) -> list[str]:
@@ -153,6 +156,7 @@ class ToolExecutor:
                 assistant_message["content_blocks"] = first.content_blocks
             input_messages.append(assistant_message)
 
+        self.computer_frame = None
         self._see_image_paths = []
         semaphore = asyncio.Semaphore(max_concurrent_tools)
 
@@ -243,6 +247,23 @@ class ToolExecutor:
                 tool_obs.set_error(str(e))
 
             display = None
+            if (name == "device" and args.get("capability") == "computer.step"
+                    and isinstance(result, dict) and result.get("status") == "success"):
+                attachments = result.get("attachments") or []
+                if len(attachments) == 1 and attachments[0].get("mime_type") == "image/png":
+                    notice = self._queue_see_image_path(attachments[0]["path"])
+                    data = result.get("data")
+                    if notice:
+                        result["vision_error"] = notice
+                    elif (isinstance(data, dict) and isinstance(data.get("frame_id"), str)
+                          and data["frame_id"] and args.get("device_id") == result.get("device_id")
+                          and args.get("action") == "call"):
+                        self.computer_frame = ComputerFrame(
+                            args["device_id"], data["frame_id"], supports_batch=data.get("max_batch") == 6,
+                            initial_screen=(args.get("params") or {}).get("type") == "screenshot",
+                        )
+                else:
+                    result["vision_error"] = "Missing screenshot. Stop and do not repeat input."
             if is_see_image_result(result):
                 notice = self._queue_see_image_path(str(result.get("path") or ""))
                 preview = output = notice or see_image_observation(result)

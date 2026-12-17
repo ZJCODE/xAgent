@@ -2,6 +2,6 @@ include docs/dynamic-context.md
 include scripts/benchmark_context.py
 include scripts/evaluate_recall.py
 include scripts/check_installed_ui.py
-include scripts/build-nodes.sh
-recursive-include node *.go go.mod go.sum LICENSE.*
+include scripts/build-nodes.sh scripts/build-mac-computer.sh
+recursive-include node *.go *.swift go.mod go.sum LICENSE.*
 include docs/linux-node.md docs/mac-node.md

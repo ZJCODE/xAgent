@@ -632,6 +632,13 @@ class ModelClient:
                 guidance += " Match this JSON Schema exactly: " + json.dumps(schema, ensure_ascii=False)
             messages = [{"role": "system", "content": guidance}, *messages]
         params["messages"] = self._build_chat_messages(messages, instructions)
+        if self.provider_name == PROVIDER_DEEPSEEK and self.model == "deepseek-flash" and self.reasoning is None:
+            # A preceding non-thinking action has no reasoning. Flash still requires
+            # the field on tool history when the next request resumes default thinking.
+            for message in params["messages"]:
+                if (isinstance(message, dict) and message.get("role") == "assistant"
+                        and message.get("tool_calls") and message.get("reasoning_content") is None):
+                    message["reasoning_content"] = ""
         if self.max_tokens is not None:
             if self.provider_name in {PROVIDER_DEEPSEEK, PROVIDER_QWEN}:
                 params["max_tokens"] = self.max_tokens
