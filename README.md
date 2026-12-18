@@ -9,20 +9,11 @@ An Agent remains the same individual across conversations with one or many peopl
 
 Interact with your agents through the terminal, Web UI, voice, Weixin, or Feishu, and manage them from a unified interactive launcher.
 
-## What changed in 0.5.29
+## Mac and Linux Nodes
 
-This release bundles Mac and Linux Node 1.0.2 for arm64 and amd64. It removes
-the built-in desktop controller and adds file return to Shell. Upgrade the
-Agent and Nodes together. The previous Mac updater requires a desktop build,
-so remove the old Mac pairing in Devices and use a fresh installation command
-for the same Agent URL. The workspace is retained.
-
-### Mac and Linux Nodes
-
-Both Nodes report system metrics in device metadata. Observer has no callable
-capabilities, operator exposes `filesystem`, and full exposes only `shell`.
-Full access allows every Agent user to run commands and retrieve files as the
-Node account. Enable it only for trusted users.
+Pairing a Mac or Linux Node gives every Agent user full Shell access under
+the Node account. Pair only with a trusted Agent. Both Nodes expose just
+`shell` and report system metrics in device metadata.
 
 Use `shell` with `action="exec"` and an `attachments` list to return files.
 Include a command to generate the files or omit it to fetch existing files.
@@ -34,6 +25,18 @@ Use matching Agent and Node builds for this protocol. See the
 [Mac guide](https://github.com/ZJCODE/xAgent/blob/main/docs/mac-node.md),
 [Linux guide](https://github.com/ZJCODE/xAgent/blob/main/docs/linux-node.md)
 and [file transfer examples](https://github.com/ZJCODE/xAgent/blob/main/docs/device-execution.md#return-files-from-a-mac-or-linux-node).
+
+## What changed in 0.5.30
+
+This release bundles Mac and Linux Node 1.0.3 for arm64 and amd64.
+Both platforms now use full Shell access only. Pairing shows the shared
+access warning before installation. The device list groups the update and
+diagnostic commands together and shows a checkmark when a command is copied.
+
+## What changed in 0.5.29
+
+This release bundled Mac and Linux Node 1.0.2 for arm64 and amd64. It removed
+the built-in desktop controller and added file return to Shell.
 
 ## What changed in 0.5.23
 
@@ -53,15 +56,15 @@ Daily diaries now wait for natural pauses instead of splitting active conversati
 
 ## What changed in 0.5.18
 
-Generate pairing commands and codes from the host CLI with `xagent device pair linux`, `mac`, or a plain custom device. Copy the printed install command to the target computer. Each code lasts five minutes and replaces the previous unused one; use `--url` for a remote address, `--agent` to pick an Agent, and `--mode` for the access level.
+Generate pairing commands and codes from the host CLI with `xagent device pair linux`, `mac`, or a plain custom device. Copy the printed install command to the target computer. Each code lasts five minutes and replaces the previous unused one; use `--url` for a remote address and `--agent` to pick an Agent.
 
 ## What changed in 0.5.17
 
-Linux and Mac nodes can now pair again after removal without losing workspace files. Change permissions locally with `xagent-node mode`, or copy the uninstall command from Devices. The pairing page shows the three permission levels side by side and opens custom devices directly on the pairing code.
+Linux and Mac nodes can now pair again after removal without losing workspace files. The pairing page opens custom devices directly on the pairing code.
 
 ## What changed in 0.5.16
 
-**Settings → Devices** now offers Linux, Mac and Custom device. Copy one command to pair a server or Mac, see live resource usage and optionally enable workspace files or background shell jobs. All users of the Agent share the selected access. Nodes start in read-only mode unless you choose otherwise. Custom hardware has a guided pairing flow.
+**Settings → Devices** now offers Linux, Mac and Custom device. Copy one command to pair a server or Mac and see live resource usage. Custom hardware has a guided pairing flow.
 
 ## What changed in 0.5.15
 

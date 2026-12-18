@@ -1,4 +1,4 @@
-import { BookOpen, Copy, Cpu, Laptop, Mic, Play, Plus, Plug, Server, RefreshCw, Trash2 } from "lucide-react";
+import { BookOpen, Copy, Cpu, Laptop, Mic, Pencil, Play, Plus, Plug, Server, RefreshCw, Terminal, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useAgentRuntime } from "../context/AgentRuntimeContext";
 import { useAgentSession } from "../context/AgentSessionContext";
@@ -20,7 +20,7 @@ import { DeviceAddressHint } from "./DeviceAddressHint";
 import { DeviceConnectionHelp } from "./DeviceConnectionHelp";
 import { copyText } from "../lib/clipboard";
 import { buildsFor, type NodePlatform } from "../lib/computerNode";
-import { ComputerNodeInfo, ComputerNodeSetup, NodeUninstall } from "./ComputerNode";
+import { ComputerNodeInfo, ComputerNodeSetup, NodeCommands, NodeUninstall } from "./ComputerNode";
 import { DeviceDetailsForm } from "./DeviceDetailsForm";
 import { DeviceGatewayCard } from "./DeviceGatewayCard";
 
@@ -366,63 +366,78 @@ export function DevicePanel({
               {!status.devices.length ? (
                 <p className="wizard-hint">{t("暂未配对任何智能设备。", "No paired devices yet.")}</p>
               ) : null}
-              {status.devices.map((device) => (
-                <div className="device-list-item" key={`${selectedAgent}:${device.device_id}`}>
-                  <div className="device-list-row">
-                    <div>
-                      <strong>{device.name || device.device_id}</strong>
-                      <p>
-                        {device.device_id}
-                        {device.location ? ` · ${device.location}` : ""}
-                      </p>
-                      <ComputerNodeInfo metadata={device.metadata} />
-                      {device.description ? <p className="device-description">{device.description}</p> : null}
-                      {device.capabilities?.length ? (
-                        <p>{device.capabilities.map((cap) => cap.name).join(", ")}</p>
-                      ) : null}
+              {status.devices.map((device) => {
+                const shellOnly = device.capabilities?.length === 1 && device.capabilities[0].name === "shell";
+                return (
+                  <div className="device-list-item" key={`${selectedAgent}:${device.device_id}`}>
+                    <div className="device-list-row">
+                      <div>
+                        <div className="device-row-heading">
+                          <strong>{device.name || device.device_id}</strong>
+                          <StatusBadge tone={device.online ? "good" : "muted"}>
+                            {device.online ? t("在线", "Online") : t("离线", "Offline")}
+                          </StatusBadge>
+                          {shellOnly && (
+                            <StatusBadge><Terminal size={12} aria-hidden />Shell</StatusBadge>
+                          )}
+                          {device.voice_online && (
+                            <StatusBadge tone="info">
+                              <Mic size={12} /> {t("语音在线", "Voice")}
+                            </StatusBadge>
+                          )}
+                        </div>
+                        <p className="device-identity">
+                          <span>{device.device_id}</span>
+                          {device.location ? ` · ${device.location}` : ""}
+                        </p>
+                        <ComputerNodeInfo metadata={device.metadata} />
+                        {device.description ? <p className="device-description">{device.description}</p> : null}
+                        {device.capabilities?.length && !shellOnly ? (
+                          <p>{device.capabilities.map((cap) => cap.name).join(", ")}</p>
+                        ) : null}
+                      </div>
+                      <div className="device-row-actions">
+                        {(device.metadata?.kind === "mac-node" || device.metadata?.kind === "linux-node") && (
+                          <NodeCommands kind={device.metadata.kind} />
+                        )}
+                        <IconButton
+                          type="button"
+                          title={t("编辑备注", "Edit details")}
+                          aria-label={t("编辑备注", "Edit details")}
+                          disabled={busy || editingId !== null}
+                          onClick={() => {
+                            setError("");
+                            setEditingId(device.device_id);
+                          }}
+                        >
+                          <Pencil size={15} aria-hidden />
+                        </IconButton>
+                        <IconButton
+                          type="button"
+                          className="device-remove"
+                          title={t("移除设备", "Remove device")}
+                          aria-label={t("移除设备", "Remove device")}
+                          disabled={busy || editingId !== null || !status.runtime_available}
+                          onClick={() => setRemovingDevice(device)}
+                        >
+                          <Trash2 size={16} aria-hidden />
+                        </IconButton>
+                      </div>
                     </div>
-                    <div className="device-badges">
-                      {device.voice_online ? (
-                        <StatusBadge tone="info">
-                          <Mic size={12} /> {t("语音在线", "Voice")}
-                        </StatusBadge>
-                      ) : null}
-                      <StatusBadge tone={device.online ? "good" : "muted"}>
-                        {device.online ? t("在线", "Online") : t("离线", "Offline")}
-                      </StatusBadge>
-                    </div>
-                    <Button
-                      variant="secondary"
-                      disabled={busy || editingId !== null}
-                      onClick={() => {
-                        setError("");
-                        setEditingId(device.device_id);
-                      }}
-                    >
-                      {t("编辑备注", "Edit")}
-                    </Button>
-                    <Button
-                      variant="danger"
-                      disabled={busy || editingId !== null || !status.runtime_available}
-                      onClick={() => setRemovingDevice(device)}
-                    >
-                      <Trash2 size={14} />
-                      {t("移除", "Remove")}
-                    </Button>
+                    {editingId === device.device_id ? (
+                      <DeviceDetailsForm
+                        device={device}
+                        onCancel={() => setEditingId(null)}
+                        onSaved={async () => {
+                          await load();
+                          setEditingId(null);
+                          toast.success(t("设备信息已保存", "Device details saved"));
+                        }}
+                      />
+                    ) : null}
                   </div>
-                  {editingId === device.device_id ? (
-                    <DeviceDetailsForm
-                      device={device}
-                      onCancel={() => setEditingId(null)}
-                      onSaved={async () => {
-                        await load();
-                        setEditingId(null);
-                        toast.success(t("设备信息已保存", "Device details saved"));
-                      }}
-                    />
-                  ) : null}
-                </div>
-              ))}
+                );
+              })}
             </div>
           </>
         )}

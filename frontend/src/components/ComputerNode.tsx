@@ -1,5 +1,5 @@
-import { Check, Copy, Eye, FolderOpen, Laptop, Server, Terminal, TriangleAlert, Users } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { Check, Copy, Laptop, Server, TriangleAlert } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { useLocale } from "../context/LocaleContext";
 import { useToast } from "../context/ToastContext";
 import { copyText } from "../lib/clipboard";
@@ -36,23 +36,13 @@ export function ComputerNodeSetup({ status, pairing, id, cancel }: {
       lastDefaultAddress.current = status.api_url;
     }
   }, [status.api_url]);
-  const group = useId();
-  const [mode, setMode] = useState("observer");
-  const permissions = [
-    { value: "observer", icon: Eye, label: t("系统只读", "View metrics"),
-      detail: t("仅查看负载、内存和磁盘用量", "Check system load, memory and disk usage.") },
-    { value: "operator", icon: FolderOpen, label: t("工作目录", "Workspace"),
-      detail: t("仅可在工作目录内列出、读取和新建文件", "List, read and create workspace files only.") },
-    { value: "full", icon: Terminal, label: t("Shell 执行", "Shell access"),
-      detail: t("可运行任意命令并回传附件，超过 2 秒自动转入后台", "Run arbitrary commands and return files. After 2 seconds they continue in the background.") },
-  ];
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
   const remaining = Math.max(0, Math.ceil((Date.parse(pairing.expires_at) - now) / 1000));
-  const command = installCommand(address, pairing.pairing_code, id, mode);
+  const command = installCommand(address, pairing.pairing_code, id);
   return <div className="device-pairing">
     <strong>{mac
       ? <><Laptop size={16} /> Mac · Apple Silicon / Intel · {t("登录后自动启动", "Starts at login")}</>
@@ -62,32 +52,12 @@ export function ComputerNodeSetup({ status, pairing, id, cancel }: {
       <input value={address} onChange={e => setAddress(e.target.value)} placeholder="wss://agent.example.com" />
     </label>
     <DeviceAddressHint />
-    <fieldset className="node-access">
-      <legend>
-        {t("设备权限", "Device permissions")}
-        <span><Users size={14} aria-hidden />{t("所有用户共享", "Shared by all users")}</span>
-      </legend>
-      <div className="node-access-options">
-        {permissions.map(({ value, icon: Icon, label, detail }) => (
-          <label className="node-access-option" key={value} data-mode={value}>
-            <input type="radio" name={group} value={value} checked={mode === value}
-              onChange={() => setMode(value)} className="sr-only" />
-            <Icon size={17} aria-hidden />
-            <strong>{label}</strong>
-            <span className="node-access-check" aria-hidden><Check size={12} strokeWidth={3} /></span>
-            <small>{detail}</small>
-          </label>
-        ))}
-      </div>
-      {mode === "full" && (
-        <div className="node-access-warning" role="alert">
-          <TriangleAlert size={16} aria-hidden />
-          {mac
-            ? t("所有用户都能以当前 Mac 账户执行命令、回传文件，并访问凭证和内网。仅在可信环境中启用。", "All users can run commands as your Mac account, return files and access credentials and your network. Use only in trusted environments.")
-            : t("所有用户都能以服务账户执行命令、回传文件，并访问凭证和内网。仅在可信环境中启用。", "All users can run commands as the service account, return files and access its credentials and network. Use only in trusted environments.")}
-        </div>
-      )}
-    </fieldset>
+    <div className="node-access-warning" role="alert">
+      <TriangleAlert size={16} aria-hidden />
+      {mac
+        ? t("配对后，所有智能体用户都能以当前 Mac 账户执行任意命令、回传文件，并访问凭证和内网。仅在可信环境中配对。", "All Agent users can run commands as your Mac account, return files and access credentials and your network. Pair only in trusted environments.")
+        : t("配对后，所有智能体用户都能以服务账户执行任意命令、回传文件，并访问凭证和内网。仅在可信环境中配对。", "All Agent users can run commands as the service account, return files and access its credentials and network. Pair only in trusted environments.")}
+    </div>
     {command ? <>
       <p className="wizard-hint">{mac
         ? t("在目标 Mac 的终端运行一次，无需 sudo。命令含一次性配对码，请勿分享。", "Run once in Terminal on your Mac without sudo. Keep the one-time pairing command private.")
@@ -107,11 +77,10 @@ export function ComputerNodeSetup({ status, pairing, id, cancel }: {
 }
 
 export function ComputerNodeInfo({ metadata }: { metadata?: Record<string, unknown> }) {
-  const toast = useToast();
   const { t } = useLocale();
   if (metadata?.kind !== "linux-node" && metadata?.kind !== "mac-node") return null;
   const metrics = metadata.metrics as Record<string, unknown> | undefined;
-  const labels = [metadata.kind === "mac-node" ? "Mac" : "Linux", metadata.arch, metadata.mode].filter(v => typeof v === "string");
+  const labels = [metadata.kind === "mac-node" ? "Mac" : "Linux", metadata.arch].filter(v => typeof v === "string");
   if (typeof metadata.version === "string") labels.push("v" + metadata.version);
   const add = (key: string, label: string, unit = "") => {
     const value = metrics?.[key];
@@ -121,16 +90,45 @@ export function ComputerNodeInfo({ metadata }: { metadata?: Record<string, unkno
   add("load", t("1 分钟负载 ", "1m load "));
   add("memory_pct", t("内存 ", "RAM "), "%");
   add("disk_pct", t("磁盘 ", "Disk "), "%");
-  const command = metadata.kind === "mac-node" ? "~/.local/bin/xagent-node" : "sudo xagent-node";
-  const copy = async (command: string) => {
-    if (await copyText(command)) toast.success(t("已复制，请在目标设备终端执行", "Copied. Run in the device terminal."));
-    else toast.error(t("复制失败", "Copy failed"));
-  };
-  return <>
-    <p>{labels.join(" · ")}</p>
-    <div className="toolbar-actions">
-      <Button variant="ghost" onClick={() => copy(command + " update")}><Copy size={14} />{t("复制升级命令", "Copy update command")}</Button>
-      <Button variant="ghost" onClick={() => copy(command + " doctor")}><Copy size={14} />{t("复制诊断命令", "Copy doctor command")}</Button>
+  return <p className="node-metrics">{labels.map((label, i) => <span key={i}>{label}</span>)}</p>;
+}
+
+export function NodeCommands({ kind }: { kind: "mac-node" | "linux-node" }) {
+  const toast = useToast();
+  const { t } = useLocale();
+  const [copied, setCopied] = useState("");
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(""), 1800);
+    return () => clearTimeout(timer);
+  }, [copied]);
+
+  const base = kind === "mac-node" ? "~/.local/bin/xagent-node" : "sudo xagent-node";
+  const action = (name: "update" | "doctor", label: string, hint: string) => (
+    <Button
+      type="button"
+      variant="ghost"
+      aria-label={hint}
+      title={hint}
+      data-copied={copied === name}
+      onClick={async () => {
+        if (await copyText(`${base} ${name}`)) {
+          setCopied(name);
+        } else {
+          setCopied("");
+          toast.error(t("复制失败", "Copy failed"));
+        }
+      }}
+    >
+      {label}
+      {copied === name ? <Check size={13} aria-hidden /> : <Copy size={13} aria-hidden />}
+      <span className="sr-only" role="status">{copied === name ? t("已复制", "Copied") : ""}</span>
+    </Button>
+  );
+  return (
+    <div className="node-commands" role="group" aria-label={t("复制终端命令", "Copy terminal commands")}>
+      {action("update", t("升级命令", "Update"), t("复制升级命令", "Copy update command"))}
+      {action("doctor", t("诊断命令", "Diagnose"), t("复制诊断命令", "Copy diagnostic command"))}
     </div>
-  </>;
+  );
 }

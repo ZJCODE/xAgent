@@ -7,10 +7,10 @@ export function buildsFor(platform: NodePlatform, checksums: Record<string, stri
   return [amd64, arm64].every(hash => /^[a-f0-9]{64}$/.test(hash)) ? { amd64, arm64 } : null;
 }
 
-export function installCommand(address: string, token: string, id: string, mode: string) {
+export function installCommand(address: string, token: string, id: string) {
   const mac = id.startsWith("mac-");
   const platform = mac ? "mac" : "linux";
-  if (!/^pair_[A-Za-z0-9_-]+$/.test(token) || !["observer", "operator", "full"].includes(mode)) return "";
+  if (!/^pair_[A-Za-z0-9_-]+$/.test(token)) return "";
   let url: URL;
   try {
     url = new URL(address);
@@ -25,7 +25,6 @@ export function installCommand(address: string, token: string, id: string, mode:
   const download = origin + "/api/" + platform + "-node";
   const endpoint = origin.includes("[") ? "'" + download + "'" : download;
   const github = "https://raw.githubusercontent.com/ZJCODE/xAgent/main/xagent/node.sh";
-  const access = mode === "observer" ? "" : " " + mode;
   // Never execute a partial transfer. Keep the token out of both download requests.
-  return '(u=' + endpoint + '; s=$(curl -fsm5 ' + github + ') || s=$(curl -fsS "$u") || exit; CODE=' + token + ' sh -c "$s" sh "$u"' + access + ')';
+  return '(u=' + endpoint + '; s=$(curl -fsm5 ' + github + ') || s=$(curl -fsS "$u") || exit; CODE=' + token + ' sh -c "$s" sh "$u" full)';
 }

@@ -1,7 +1,7 @@
 # Connect a Mac
 
 Open **Settings → Devices → Mac**. Use the Agent API URL reachable from the
-Mac, choose a mode, copy the command and run it in Terminal while signed in.
+Mac, review the Shell access warning and run the command in Terminal while signed in.
 No sudo or package manager is required. The command detects Intel or Apple
 Silicon and checks SHA-256 before running the downloaded client. It contains
 a private, single-use code valid for five minutes.
@@ -18,13 +18,10 @@ asleep or the user is signed out.
 
 ## Shared access
 
-All users of this Agent share the selected access. All modes report system metrics in
-`metadata.metrics` every 20 seconds. Observer has no callable capabilities.
-Operator exposes only `filesystem` for
-listing, reading and creating small text files under
+The Node exposes only `shell`. It reports system metrics in `metadata.metrics`
+every 20 seconds. Commands run in
 `~/Library/Application Support/xAgentNode/workspace`.
 
-Full mode exposes only `shell`.
 **Shell commands run as the signed-in Mac user.**
 Everyone using this Agent can access files, credentials and network resources
 available to that account. Only enable it for trusted users. A dedicated
@@ -45,8 +42,8 @@ the [Linux Node protocol](linux-node.md#shared-access), without Linux systemd is
 ```
 
 Use **Devices → Copy update command** to install the build served by your
-paired Agent. The command preserves the device ID, credentials,
-mode and workspace. It skips identical downloads and refuses to restart
+paired Agent. The command preserves the device ID, credentials
+and workspace. It skips identical downloads and refuses to restart
 during active commands. Read the [update checks](linux-node.md#updating-a-paired-node)
 before updating.
 
@@ -55,9 +52,7 @@ identity and the Agent connection. It can start a stopped service.
 
 The LaunchAgent is `~/Library/LaunchAgents/com.xagent.node.plist`. The private
 credential and settings are in `~/Library/Application Support/xAgentNode/node.json`.
-Keep this file private. To change permissions without removing the device, use
-`~/.local/bin/xagent-node mode observer` (or `operator` / `full`). This restarts
-the service and ends running jobs.
+Keep this file private.
 
 Removing a device revokes pairing but leaves the LaunchAgent installed.
 Run a new installation command for the same Agent URL to pair again.
@@ -72,7 +67,7 @@ paired entry in Devices to revoke its credential as well.
 Use [Shell attachments](device-execution.md#return-files-from-a-mac-or-linux-node)
 for both existing files and command output. A screenshot is an ordinary image
 file. For example, to capture a specific window, replace 123 with its current
-window ID and pass these parameters to `shell` in full mode.
+window ID and pass these parameters to `shell`.
 
 ```json
 {"action":"exec","command":"/usr/sbin/screencapture -x -o -l123 window.png","attachments":["window.png"]}

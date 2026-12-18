@@ -1,3 +1,3 @@
 package main
 
-const nodeVersion = "1.0.2"
+const nodeVersion = "1.0.3"

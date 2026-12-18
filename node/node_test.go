@@ -14,43 +14,13 @@ import (
 
 func TestLocalPolicy(t *testing.T) {
 	t.Chdir(t.TempDir())
-	n := newNode(config{Mode: "observer"})
+	n := newNode(config{Mode: "full"})
 	call := func(name, params string) (object, error) {
 		return n.execute(command{Capability: name, Params: json.RawMessage(params)})
 	}
-	if caps := capabilities(n.config.Mode); caps == nil || len(caps) != 0 {
+	if caps := capabilities(); len(caps) != 1 || caps[0]["name"] != "shell" {
 		t.Fatal(caps)
 	}
-	if _, err := call("filesystem", `{"action":"list","path":"."}`); err == nil {
-		t.Fatal("observer listed files")
-	}
-	n.config.Mode = "operator"
-	if _, err := call("shell", `{"action":"exec","command":"true"}`); err == nil {
-		t.Fatal("operator started shell")
-	}
-	if _, err := call("filesystem", `{"action":"write","path":"note","content":"hello"}`); err != nil {
-		t.Fatal(err)
-	}
-	data, err := call("filesystem", `{"action":"read","path":"note"}`)
-	if err != nil || data["content"] != "hello" {
-		t.Fatal(data, err)
-	}
-	if _, err := call("filesystem", `{"action":"write","path":"note","content":"overwritten"}`); err == nil {
-		t.Fatal("overwritten")
-	}
-	if err := os.Symlink("/etc", "outside"); err != nil {
-		t.Fatal(err)
-	}
-	for _, p := range []string{`{"action":"read","path":"../note"}`, `{"action":"read","path":"outside/passwd"}`, `{"action":"read","path":null}`, `{"action":"read","path":"/etc/passwd"}`, `{"action":"read","path":"note","extra":true}`} {
-		if _, err := call("filesystem", p); err == nil {
-			t.Fatal("accepted", p)
-		}
-	}
-
-	if caps := capabilities(n.config.Mode); len(caps) != 1 || caps[0]["name"] != "filesystem" {
-		t.Fatal(caps)
-	}
-	n.config.Mode = "full"
 	if _, err := call("filesystem", `{"action":"read","path":"note"}`); err == nil {
 		t.Fatal("full exposed filesystem")
 	}
@@ -97,8 +67,13 @@ func TestJobs(t *testing.T) {
 }
 
 func TestConfig(t *testing.T) {
+	for _, mode := range []string{"", "invalid"} {
+		if (config{URL: "ws://localhost", Mode: mode}).validate() == nil {
+			t.Fatal("accepted mode", mode)
+		}
+	}
 	for _, u := range []string{"ws://example.com", "wss://user@example.com", "file:///tmp", "ws://localhost.evil.org", "wss://agent/?secret"} {
-		if (config{URL: u, Mode: "observer"}).validate() == nil {
+		if (config{URL: u, Mode: "full"}).validate() == nil {
 			t.Fatal(u)
 		}
 	}

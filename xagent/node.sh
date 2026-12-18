@@ -5,8 +5,8 @@ install_node() {
     code=${CODE:?Missing pairing code}
     unset CODE
     endpoint=${1:?Missing Agent endpoint}
-    mode=${2:-observer}
-    case "$mode" in observer|operator|full) ;; *) exit 1 ;; esac
+    [ "$#" -eq 2 ] && [ "$2" = full ] || { echo "Use the full access command from Devices" >&2; exit 1; }
+    echo "Pairing grants all Agent users shell access and file transfer on this node." >&2
     case "$code" in *[!A-Za-z0-9_-]*) exit 1 ;; pair_*) ;; *) exit 1 ;; esac
     case "$endpoint" in *[!a-zA-Z0-9:/._%\[\]~-]*) exit 1 ;; esac
     case "$endpoint" in
@@ -50,7 +50,7 @@ install_node() {
     base=${endpoint%/api/"$platform"-node}
     set -- "$d/node" install
     if [ "$platform" = linux ] && [ "$(id -u)" != 0 ]; then set -- sudo "$@"; fi
-    printf '{"url":"ws%s","token":"%s","id":"%s-%s","mode":"%s"}\n' \
-        "${base#http}" "$code" "$platform" "$id" "$mode" | "$@"
+    printf '{"url":"ws%s","token":"%s","id":"%s-%s","mode":"full"}\n' \
+        "${base#http}" "$code" "$platform" "$id" | "$@"
 }
 install_node "$@"

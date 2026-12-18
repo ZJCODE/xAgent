@@ -1,7 +1,7 @@
 # Connect a Linux server
 
 In **Agent → Devices → Linux**, enter the address reachable
-from the server, choose the access level, copy the command and run it in a
+from the server, review the Shell access warning and run the command in a
 POSIX shell on the server. The server needs Linux x86_64 or ARM64, systemd
 247 or later, curl, sha256sum, an executable temporary directory and root or
 sudo. No Python, Go or inbound port is needed on the server.
@@ -36,25 +36,19 @@ One installation per server is supported.
 
 **Every user of this Agent can invoke every enabled capability.** The same
 applies to Agent actions triggered by other context, including device events.
-Choose the lowest level that supports your use case.
+Only pair trusted Agents. The Node exposes one capability, `shell`,
+running as the service user.
 
-| Local mode | Available operations |
-| --- | --- |
-| observer (default) | Empty capability list. |
-| operator | Only `filesystem`. Use `action` of `list`, `read` or `write` with `path` under `/var/lib/xagent-node`. Write requires `content` and creates a new file. UTF-8 text up to 8 KiB per file. |
-| full | Only `shell`. Runs /bin/sh as the service user. |
-
-All modes report CPU count, one-minute load, RAM and root disk usage in
+Nodes report CPU count, one-minute load, RAM and root disk usage in
 `metadata.metrics` at registration and every 20 seconds. Read them with
 `device(action="list")`. Node and Agent versions are independent. Use the same registration protocol on both ends.
 
-Full mode gives all Agent users arbitrary command execution with access to the
+Pairing gives all Agent users arbitrary command execution with access to the
 service credential, readable host files, shared jobs and network. Use it only
 on a trusted host with trusted users. The unit protects home directories,
 makes the system filesystem read-only and limits the service to 512 MiB and
-128 tasks. Shell commands are not confined to the file API's workspace.
-To switch permissions without removing the device, run
-`sudo xagent-node mode observer` (or `operator` / `full`). The service restarts.
+128 tasks. Shell commands can access files outside the workspace.
+Revoke pairing in Devices to disconnect the Node.
 
 For `shell`, send `{"action":"exec","command":"uname -a"}`. Quick commands
 return the result immediately. After two seconds a running command continues

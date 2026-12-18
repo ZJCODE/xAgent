@@ -271,8 +271,6 @@ def build_parser() -> argparse.ArgumentParser:
                               description="Generate a one-time pairing code, replacing any unused code.")
     pair.add_argument("platform", nargs="?", choices=("linux", "mac", "custom"), default="custom",
                       help="Linux or Mac install command, or custom pairing code (default)")
-    pair.add_argument("--mode", choices=("observer", "operator", "full"),
-                      help="Node access shared by all Agent users (default: observer)")
     pair.add_argument("--url", help="Device-facing Agent address, e.g. wss://agent.example.com:8443")
     _add_agent_argument(pair)
     pair.set_defaults(handler=devices.handle_pair)

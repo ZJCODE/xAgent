@@ -12,7 +12,6 @@ import (
 )
 
 const platform = "mac"
-const localCommand = "~/.local/bin/xagent-node"
 const label = "com.xagent.node"
 const launchctl = "/bin/launchctl"
 
@@ -68,14 +67,6 @@ func (p macPaths) startOrRestart() error {
 		return system(launchctl, "kickstart", "-k", target)
 	}
 	return system(launchctl, "bootstrap", p.domain, p.unit)
-}
-
-func changeMode(mode string) error {
-	p, err := paths()
-	if err != nil {
-		return err
-	}
-	return updateMode(p.settings, mode, p.startOrRestart)
 }
 
 func install() error {

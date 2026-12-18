@@ -78,7 +78,7 @@ func TestUpdateReconnectsCandidate(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	c := config{ID: "mac-" + randomID(), Token: "dvc_test", Mode: "observer"}
+	c := config{ID: "mac-" + randomID(), Token: "dvc_test", Mode: "full"}
 	mux := http.NewServeMux()
 	base := "/a/test/api/mac-node/" + runtime.GOARCH
 	mux.HandleFunc(base+".sha256", func(w http.ResponseWriter, r *http.Request) {

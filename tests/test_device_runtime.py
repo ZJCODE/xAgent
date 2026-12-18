@@ -489,11 +489,12 @@ class DeviceRuntimeTests(unittest.IsolatedAsyncioTestCase):
 
         builds = {key: "a" * 64 for key in ("amd64", "arm64", "mac-amd64", "mac-arm64")}
         with patch("xagent.interfaces.server.device_admin.node_checksums", return_value=builds):
-            mac, _ = await asyncio.to_thread(run, "mac")
+            mac, warning = await asyncio.to_thread(run, "mac")
+            self.assertIn("shell access", warning)
             self.assertFalse(host.device_service._valid_pairing(code))
             self.assertTrue(mac.startswith("(u=" + url.replace("ws:", "http:") + "/api/mac-node;"))
-            self.assertTrue(mac.endswith('sh "$u")'))
-            linux, warning = await asyncio.to_thread(run, "linux", "--mode", "full",
+            self.assertTrue(mac.endswith('sh "$u" full)'))
+            linux, warning = await asyncio.to_thread(run, "linux",
                                                      "--url", "wss://agent.example.com:8443/base/")
             self.assertIn("shell access", warning)
             self.assertTrue(linux.startswith("(u=https://agent.example.com:8443/base/api/linux-node;"))

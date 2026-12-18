@@ -26,8 +26,6 @@ def _address(value: str) -> str:
 
 
 async def _pair(args: argparse.Namespace) -> tuple[str, str, int]:
-    if args.platform == "custom" and args.mode:
-        raise ValueError("--mode applies only to Linux and Mac nodes.")
     client = RuntimeClient(runtime_dir(args))
     status = (await client.request("GET", "/api/devices")).json()
     if not status.get("api_available"):
@@ -48,10 +46,9 @@ async def _pair(args: argparse.Namespace) -> tuple[str, str, int]:
         return address, code, pairing["expires_in"]
 
     endpoint = shlex.quote(f"http{address[2:]}/api/{args.platform}-node")
-    access = "" if args.mode in (None, "observer") else " " + shlex.quote(args.mode)
     command = (
         f'(u={endpoint}; s=$(curl -fsm5 {INSTALLER}) || s=$(curl -fsS "$u") || exit; '
-        f'CODE={code} sh -c "$s" sh "$u"{access})'
+        f'CODE={code} sh -c "$s" sh "$u" full)'
     )
     return address, command, pairing["expires_in"]
 
@@ -66,7 +63,7 @@ def handle_pair(args: argparse.Namespace) -> int:
         print(f"Cannot pair device: {exc}", file=sys.stderr)
         return 1
     print(f"{address} — single use, valid for {ttl}s.", file=sys.stderr)
-    if args.mode == "full":
+    if args.platform != "custom":
         print("All Agent users will have shell access on this node.", file=sys.stderr)
     print(output)
     return 0

@@ -1037,7 +1037,7 @@ wheels = [
 
 [[package]]
 name = "myxagent"
-version = "0.5.29"
+version = "0.5.30"
 source = { editable = "." }
 dependencies = [
     { name = "anthropic" },

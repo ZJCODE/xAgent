@@ -32,8 +32,8 @@ func (c config) validate() error {
 		(u.Scheme != "wss" && !(u.Scheme == "ws" && (u.Hostname() == "127.0.0.1" || u.Hostname() == "::1" || u.Hostname() == "localhost"))) {
 		return errors.New("use wss:// or a loopback WebSocket through an SSH tunnel")
 	}
-	if c.Mode != "observer" && c.Mode != "operator" && c.Mode != "full" {
-		return errors.New("invalid mode")
+	if c.Mode != "full" {
+		return errors.New("pairing requires full shell access")
 	}
 	return nil
 }
@@ -59,7 +59,7 @@ func (c config) connect() (*websocket.Conn, error) {
 	if len(name) > 240 {
 		name = name[:240]
 	}
-	caps := capabilities(c.Mode)
+	caps := capabilities()
 	metadata := object{"kind": platform + "-node", "version": nodeVersion, "mode": c.Mode, "arch": runtime.GOARCH, "metrics": metrics()}
 	err = send(ws, object{"type": "register", "device_id": c.ID, "name": name, "capabilities": caps,
 		"metadata": metadata})
@@ -260,14 +260,8 @@ func run() error {
 }
 
 func main() {
-	if len(os.Args) == 3 && os.Args[1] == "mode" {
-		if err := changeMode(os.Args[2]); err != nil {
-			log.Fatal(err)
-		}
-		return
-	}
 	if len(os.Args) != 2 {
-		fmt.Fprintln(os.Stderr, "usage: xagent-node install|run|version|update|doctor|status|logs|restart|uninstall|mode <observer|operator|full>")
+		fmt.Fprintln(os.Stderr, "usage: xagent-node install|run|version|update|doctor|status|logs|restart|uninstall")
 		os.Exit(2)
 	}
 	var err error

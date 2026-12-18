@@ -90,7 +90,7 @@ func (old config) checkRemoved(next config) error {
 	ws, res, err := old.dial()
 	if err == nil {
 		ws.Close()
-		return fmt.Errorf("node is still paired in %s mode; use %s mode %s to change permissions, or remove it in Devices first", old.Mode, localCommand, next.Mode)
+		return errors.New("node is still paired; remove it in Devices first")
 	}
 	if res != nil {
 		res.Body.Close()
@@ -202,33 +202,4 @@ func installConfig(settings, binary, unit string, service []byte, c config) (con
 		return c, fmt.Errorf("remove the new device in xAgent before retrying: %w", err)
 	}
 	return c, nil
-}
-
-func updateMode(path, mode string, restart func() error) error {
-	lock, err := lockInstall(path)
-	if err != nil {
-		return err
-	}
-	defer lock.Close()
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
-	var c config
-	if json.Unmarshal(data, &c) != nil || !validID(c.ID) || !strings.HasPrefix(c.Token, "dvc_") {
-		return errors.New("invalid node configuration")
-	}
-	c.Mode = mode
-	if err = c.validate(); err != nil {
-		return err
-	}
-	encoded, _ := json.MarshalIndent(c, "", "  ")
-	if err = atomicWrite(path, encoded, 0600); err != nil {
-		return err
-	}
-	if err = restart(); err != nil {
-		return errors.Join(err, atomicWrite(path, data, 0600))
-	}
-	fmt.Println("Restarted", c.ID, "mode", mode)
-	return nil
 }

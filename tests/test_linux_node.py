@@ -71,25 +71,27 @@ cat "$SOURCE" > "$5"
                 def run(*args, base="http://127.0.0.1:8015"):
                     return subprocess.run(
                         ["sh", "-s", base + url, *args], input=response.text, text=True, capture_output=True, timeout=10,
-                        env={"HOME": str(self.root), "CODE": token, "SUM": checksum, "MODE": "full", "SOURCE": str(binary), "TMPDIR": str(self.root),
+                        env={"HOME": str(self.root), "CODE": token, "SUM": checksum, "SOURCE": str(binary), "TMPDIR": str(self.root),
                              "EXPECTED": f"{base}{url}/{arch}", "PATH": f"{self.root}:{os.environ['PATH']}"},
                     )
 
-                result = run()
+                self.assertNotEqual(run().returncode, 0)
+                self.assertNotEqual(run("invalid").returncode, 0)
+                result = run("full")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(json.loads(result.stdout.splitlines()[-1]), {
-                    "url": "ws://127.0.0.1:8015", "token": token, "id": f"{platform}-{suffix}", "mode": "observer",
+                    "url": "ws://127.0.0.1:8015", "token": token, "id": f"{platform}-{suffix}", "mode": "full",
                 })
-                result = run("operator", base="https://host/base")
+                result = run("full", base="https://host/base")
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(json.loads(result.stdout.splitlines()[-1])["mode"], "operator")
+                self.assertEqual(json.loads(result.stdout.splitlines()[-1])["mode"], "full")
                 binary.write_bytes(payload + b"echo unexpected")
-                self.assertNotEqual(run().returncode, 0)
+                self.assertNotEqual(run("full").returncode, 0)
                 if platform == "mac":
                     installed = self.root / ".local/bin/xagent-node"
                     installed.parent.mkdir(parents=True)
                     installed.write_bytes(payload)
-                    self.assertEqual(run().returncode, 0)  # Reused even when the download would fail.
+                    self.assertEqual(run("full").returncode, 0)  # Reused even when the download would fail.
                 binary.write_bytes(payload)
 
     def test_download_and_metrics(self):

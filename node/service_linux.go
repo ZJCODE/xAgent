@@ -9,7 +9,6 @@ import (
 )
 
 const platform = "linux"
-const localCommand = "sudo xagent-node"
 const (
 	binary    = "/usr/local/bin/xagent-node"
 	unit      = "/etc/systemd/system/xagent-node.service"
@@ -54,13 +53,6 @@ func credentialPath() (string, error) {
 		return "", errors.New("missing systemd credential directory")
 	}
 	return filepath.Join(dir, "node.json"), nil
-}
-
-func changeMode(mode string) error {
-	if os.Geteuid() != 0 {
-		return errors.New("sudo required")
-	}
-	return updateMode(settings, mode, func() error { return manage("restart") })
 }
 
 func install() error {

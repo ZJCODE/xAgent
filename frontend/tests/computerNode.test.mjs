@@ -14,18 +14,18 @@ const { installCommand } = await import(
   `data:text/javascript;base64,${Buffer.from(outputText).toString("base64")}`
 );
 
-test("one short command, pairing code outside the URL, explicit elevated modes", () => {
-  const cmd = (address, mode = "observer") => installCommand(address, "pair_test", "mac-abc", mode);
+test("one short command, pairing code outside the URL, full shell access", () => {
+  const cmd = address => installCommand(address, "pair_test", "mac-abc");
   for (const address of ["ws://public.example.org", "wss://user@host", "wss://host/$(id)", "wss://host/foo;bad"]) {
     assert.equal(cmd(address), "");
   }
-  assert.equal(cmd("wss://host", "bad;cmd"), "");
-  assert.equal(installCommand("wss://host", "pair_x;bad", "mac-abc", "observer"), "");
+  assert.ok(cmd("wss://host").endsWith('sh "$u" full)'));
+  assert.equal(installCommand("wss://host", "pair_x;bad", "mac-abc"), "");
 });
 
 test("remote IP addresses use WSS and preserve non-default ports", () => {
   for (const host of ["192.168.1.10", "203.0.113.12:8443"]) {
-    const cmd = scheme => installCommand(scheme + "://" + host, "pair_test", "linux-abc", "observer");
+    const cmd = scheme => installCommand(scheme + "://" + host, "pair_test", "linux-abc");
     assert.ok(cmd("wss").includes("https://" + host + "/api/linux-node"));
     assert.equal(cmd("ws"), "");
   }
@@ -43,22 +43,21 @@ test("one command prefers GitHub and discards partial downloads before falling b
   ].join("\n"), { mode: 0o700 });
   for (const platform of ["linux", "mac"]) {
     for (const fail of ["0", "1"]) {
-      const mode = fail === "1" ? "operator" : "observer";
-      const cmd = installCommand("wss://host/path", "pair_test", platform + "-abc", mode);
+      const cmd = installCommand("wss://host/path", "pair_test", platform + "-abc");
       assert.equal(cmd.split("\n").length, 1);
       const result = spawnSync("sh", ["-c", cmd], { encoding: "utf8", env: {
         PATH: dir + ":" + process.env.PATH, FAIL: fail,
       } });
       assert.equal(result.status, 0, result.stderr);
       const endpoint = "https://host/path/api/" + platform + "-node";
-      assert.equal(result.stdout.trim(), "pair_test|" + endpoint + "|" + (fail === "1" ? mode : ""));
+      assert.equal(result.stdout.trim(), "pair_test|" + endpoint + "|full");
       assert.equal(result.stderr.trim(), "https://raw.githubusercontent.com/ZJCODE/xAgent/main/xagent/node.sh" +
         (fail === "1" ? "\n" + endpoint : ""));
     }
   }
 });
 
-test("shared permission cards keep the command and platform warning in sync", async t => {
+test("pairing always warns about shared shell access without a mode selector", async t => {
   const { componentHarness } = await import("./componentHarness.mjs");
   const previous = globalThis.window;
   globalThis.window = { setInterval() {}, clearInterval() {} };
@@ -78,18 +77,12 @@ test("shared permission cards keep the command and platform warning in sync", as
       if (Array.isArray(tree)) return tree.flatMap(flatten);
       return tree?.props ? [tree.props, ...flatten(tree.props.children)] : [];
     }
-    const radios = () => flatten(setup.render()).filter(p => p.type === "radio");
-    assert.deepEqual(radios().filter(p => p.checked).map(p => p.value), ["observer"]);
-    for (const value of ["operator", "full", "observer"]) {
-      radios().find(p => p.value === value).onChange();
-      assert.deepEqual(radios().filter(p => p.checked).map(p => p.value), [value]);
-      const props = flatten(setup.tree);
-      const warning = props.find(p => p.role === "alert");
-      const command = props.find(p => p.className === "node-command").value;
-      assert.equal(command, installCommand("ws://localhost:8010", "pair_test", platform + "-test", value));
-      if (value === "full") assert.match(warning.children.join(""), platform === "mac" ? /Mac/ : /服务账户/);
-      else assert.equal(warning, undefined);
-    }
+    const props = flatten(setup.tree);
+    assert.ok(!props.some(p => p.type === "radio"));
+    const warning = props.find(p => p.role === "alert");
+    assert.match(warning.children.join(""), platform === "mac" ? /Mac/ : /服务账户/);
+    const command = props.find(p => p.className === "node-command").value;
+    assert.equal(command, installCommand("ws://localhost:8010", "pair_test", platform + "-test"));
     const address = flatten(setup.tree).find(p => p.placeholder === "wss://agent.example.com");
     address.onChange({ target: { value: "wss://agent.example.com" } });
     const updated = flatten(setup.render());
@@ -120,22 +113,31 @@ test("uninstall control copies only the matching local cleanup command", async (
   setup.dispose();
 });
 
-test("maintenance commands stay local and never contain device supplied text", async () => {
+test("maintenance controls copy local commands and confirm only the selected action", async t => {
   const { componentHarness } = await import("./componentHarness.mjs");
   const copied = [];
-  const setup = componentHarness("components/ComputerNode.tsx", "ComputerNodeInfo", {
+  const errors = [];
+  let canCopy = true;
+  const setup = componentHarness("components/ComputerNode.tsx", "NodeCommands", {
     "../context/LocaleContext": { useLocale: () => ({ t: zh => zh }) },
-    "../context/ToastContext": { useToast: () => ({ success() {} }) },
-    "../lib/clipboard": { copyText: async cmd => { copied.push(cmd); return true; } },
+    "../context/ToastContext": { useToast: () => ({ success() {}, error(text) { errors.push(text); } }) },
+    "../lib/clipboard": { copyText: async cmd => { copied.push(cmd); return canCopy; } },
     "../lib/computerNode": { installCommand }, "./ui": { Button: "button", IconButton: "button" },
     "./DeviceAddressHint": { DeviceAddressHint: "addressHint" },
   });
+  t.after(() => setup.dispose());
   for (const kind of ["mac-node", "linux-node"]) {
-    const tree = setup.render({ metadata: { kind, mode: "full", arch: "ignored; bad", version: "1.0.0" } });
-    assert.match(JSON.stringify(tree), /full/);
-    for (const button of tree.props.children.at(-1).props.children) await button.props.onClick();
+    const buttons = setup.render({ kind }).props.children;
+    assert.deepEqual(buttons.map(b => b.props["aria-label"]), ["复制升级命令", "复制诊断命令"]);
+    for (const [i, button] of buttons.entries()) {
+      await button.props.onClick();
+      assert.deepEqual(setup.render().props.children.map(b => b.props["data-copied"]), [i === 0, i === 1]);
+    }
   }
   assert.deepEqual(copied, ["~/.local/bin/xagent-node update", "~/.local/bin/xagent-node doctor",
     "sudo xagent-node update", "sudo xagent-node doctor"]);
-  setup.dispose();
+  canCopy = false;
+  await setup.render().props.children[0].props.onClick();
+  assert.deepEqual(errors, ["复制失败"]);
+  assert.ok(setup.render().props.children.every(b => !b.props["data-copied"]));
 });

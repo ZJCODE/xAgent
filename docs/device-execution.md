@@ -24,8 +24,9 @@ Use the default address on the same machine. For another machine, pass
 `--url` with a reachable WSS domain or IP and the external port (omit 443).
 Use `--agent NAME` to select an Agent. Each code lasts five minutes and replaces
 the previous unused code, including one generated in the Web UI. Keep the output private.
-Linux and Mac default to read-only access. Add `--mode operator` for workspace
-access or `--mode full` for shell access shared by all Agent users.
+Pairing a Linux or Mac Node grants every Agent user Shell access, including
+command execution and file transfer. Review the warning before running the
+installation command. Custom devices declare their own capabilities.
 
 In **Settings → Devices**, choose [Linux](linux-node.md), [Mac](mac-node.md) or
 **Custom device**. The bundled clients reserve the metadata kinds
@@ -477,7 +478,7 @@ if the pong does not arrive within 10 seconds. The Devices page polls every
 
 ### Return files from a Mac or Linux Node
 
-In full mode call the device's `shell` capability with `action="exec"`.
+Call the device's `shell` capability with `action="exec"`.
 Use exact file paths relative to the Node workspace or absolute paths readable
 by the service account. Shell expansion applies only to `command`. Files stay
 on the Node. For example, generate a report and return it in one request.
