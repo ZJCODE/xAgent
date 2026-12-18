@@ -298,14 +298,31 @@ func scope(_ w: Window) throws -> String {
     return Data(SHA256.hash(data: try JSONEncoder().encode(context))).base64EncodedString()
 }
 
+// A read-only capture cannot authorize input, even after permissions change.
+func observationScope(_ action: String, trusted: Bool, context: () throws -> String) throws -> String {
+    if !trusted {
+        guard action == "observe" else { throw DesktopError("accessibility_required: run xagent-node doctor") }
+        return "read-only"
+    }
+    if action == "observe" { return (try? context()) ?? "read-only" }
+    return try context()
+}
+
 func live(_ target: String, _ previous: String, _ action: Action, _ fd: Int32) throws -> (String, Data) {
     guard #available(macOS 14.0, *) else { throw DesktopError("desktop_requires_macos_14") }
-    guard AXIsProcessTrusted() else { throw DesktopError("accessibility_required: enable Accessibility for xagent-node and restart the node") }
-    guard CGPreflightScreenCaptureAccess() else { throw DesktopError("screen_recording_required: enable Screen Recording for xagent-node and restart the node") }
+    guard CGPreflightScreenCaptureAccess() else { throw DesktopError("screen_recording_required: run xagent-node doctor") }
     guard let bundle = NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
           target == "frontmost" || target == bundle else { throw DesktopError("target_not_frontmost") }
     let w = try frontWindow(bundle)
-    let initial = try scope(w)
+    let initial = try observationScope(action.action, trusted: AXIsProcessTrusted()) { try scope(w) }
+    if initial == "read-only" {
+        try checkActive(fd)
+        let bitmap = try capture(w, fd: fd)
+        guard try frontWindow(bundle).token == w.token else {
+            throw DesktopError("window_changed_during_capture")
+        }
+        return (initial, try png(bitmap))
+    }
     if action.action != "observe" {
         guard previous == initial else { throw DesktopError("window_or_document_changed: request a new screenshot") }
         let steps = action.actions ?? [action]
@@ -325,6 +342,20 @@ func live(_ target: String, _ previous: String, _ action: Action, _ fd: Int32) t
     else { throw DesktopError("window_or_document_changed_during_capture") }
     if w.pixelScale > 1 { markDenseTargets(bitmap) }
     return (initial, try png(bitmap))
+}
+
+@_cdecl("xa_request_permissions")
+public func requestDesktopPermissions() {
+    guard #available(macOS 14.0, *) else { return }
+    autoreleasepool {
+        if !AXIsProcessTrusted() {
+            let prompt = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+            _ = AXIsProcessTrustedWithOptions([prompt: true] as CFDictionary)
+        }
+        if !CGPreflightScreenCaptureAccess() {
+            _ = CGRequestScreenCaptureAccess()
+        }
+    }
 }
 
 @_cdecl("xa_permissions")

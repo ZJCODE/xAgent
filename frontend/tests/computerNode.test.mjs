@@ -119,3 +119,24 @@ test("uninstall control copies only the matching local cleanup command", async (
   }
   setup.dispose();
 });
+
+test("maintenance commands stay local and never contain device supplied text", async () => {
+  const { componentHarness } = await import("./componentHarness.mjs");
+  const copied = [];
+  const setup = componentHarness("components/ComputerNode.tsx", "ComputerNodeInfo", {
+    "../context/LocaleContext": { useLocale: () => ({ t: zh => zh }) },
+    "../context/ToastContext": { useToast: () => ({ success() {} }) },
+    "../lib/clipboard": { copyText: async cmd => { copied.push(cmd); return true; } },
+    "../lib/computerNode": { installCommand }, "./ui": { Button: "button", IconButton: "button" },
+    "./DeviceAddressHint": { DeviceAddressHint: "addressHint" },
+  });
+  for (const kind of ["mac-node", "linux-node"]) {
+    const tree = setup.render({ metadata: { kind, mode: "full", arch: "ignored; bad", version: "1.0.0",
+      desktop: { screen_recording: true, accessibility: false } } });
+    if (kind === "mac-node") assert.match(JSON.stringify(tree), /当前只能截图/);
+    for (const button of tree.props.children.at(-1).props.children) await button.props.onClick();
+  }
+  assert.deepEqual(copied, ["~/.local/bin/xagent-node update", "~/.local/bin/xagent-node doctor",
+    "sudo xagent-node update", "sudo xagent-node doctor"]);
+  setup.dispose();
+});

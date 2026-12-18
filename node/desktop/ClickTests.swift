@@ -4,6 +4,16 @@ import AppKit
 @main
 struct ClickTests {
     static func main() throws {
+        let readOnly = try observationScope("observe", trusted: false) { fatalError("AX reached") }
+        precondition(readOnly == "read-only")
+        let unavailable = try observationScope("observe", trusted: true) { throw DesktopError("AX unavailable") }
+        precondition(unavailable == "read-only")
+        for kind in ["click", "type", "keypress", "batch"] {
+            do {
+                _ = try observationScope(kind, trusted: false) { fatalError("AX reached") }
+                fatalError("untrusted input")
+            } catch let error as DesktopError { precondition(error.message.contains("accessibility_required")) }
+        }
         let rect = CGRect(x: -800, y: 80, width: 640, height: 480)
         let window = Window(pid: 42, id: 100, rect: rect)
         let point = CGPoint(x: -500, y: 120)

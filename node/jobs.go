@@ -6,15 +6,18 @@ import (
 	"log"
 	"os/exec"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
 
 type node struct {
-	config config
-	events chan object
-	jobs   map[string]*job
-	order  []string
+	online   atomic.Bool
+	unitPath string
+	config   config
+	events   chan object
+	jobs     map[string]*job
+	order    []string
 }
 
 func newNode(c config) *node {
@@ -75,6 +78,10 @@ func (n *node) start(command string, request string, foreground time.Duration) (
 	if running >= 4 {
 		return nil, errors.New("four jobs already running")
 	}
+	gate, err := serviceLock(n.unitPath, false)
+	if err != nil {
+		return nil, err
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
 	j := &job{state: "running", exit: -1, cancel: cancel}
 	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", command)
@@ -85,6 +92,9 @@ func (n *node) start(command string, request string, foreground time.Duration) (
 	cmd.Stdout = j
 	cmd.Stderr = j
 	if err := cmd.Start(); err != nil {
+		if gate != nil {
+			gate.Close()
+		}
 		cancel()
 		return nil, err
 	}
@@ -92,6 +102,9 @@ func (n *node) start(command string, request string, foreground time.Duration) (
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		if gate != nil {
+			defer gate.Close()
+		}
 		defer cancel()
 		err := cmd.Wait()
 		state := "completed"

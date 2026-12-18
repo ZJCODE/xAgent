@@ -107,10 +107,12 @@ export function ComputerNodeSetup({ status, pairing, id, cancel }: {
 }
 
 export function ComputerNodeInfo({ metadata }: { metadata?: Record<string, unknown> }) {
+  const toast = useToast();
   const { t } = useLocale();
   if (metadata?.kind !== "linux-node" && metadata?.kind !== "mac-node") return null;
   const metrics = metadata.metrics as Record<string, unknown> | undefined;
   const labels = [metadata.kind === "mac-node" ? "Mac" : "Linux", metadata.arch, metadata.mode].filter(v => typeof v === "string");
+  if (typeof metadata.version === "string") labels.push("v" + metadata.version);
   const add = (key: string, label: string, unit = "") => {
     const value = metrics?.[key];
     if (typeof value === "number") labels.push(label + value + unit);
@@ -132,5 +134,18 @@ export function ComputerNodeInfo({ metadata }: { metadata?: Record<string, unkno
       if (desktop.accessibility === true && desktop.screen_recording === true) labels.push(t("桌面权限已开启", "Desktop permissions granted"));
     }
   }
-  return <p>{labels.join(" · ")}</p>;
+  const command = metadata.kind === "mac-node" ? "~/.local/bin/xagent-node" : "sudo xagent-node";
+  const copy = async (command: string) => {
+    if (await copyText(command)) toast.success(t("已复制，请在目标设备终端执行", "Copied. Run in the device terminal."));
+    else toast.error(t("复制失败", "Copy failed"));
+  };
+  return <>
+    <p>{labels.join(" · ")}</p>
+    {desktop?.screen_recording === true && desktop.accessibility === false &&
+      <p>{t("当前只能截图，授权辅助功能后可操作", "View only. Enable Accessibility for input.")}</p>}
+    <div className="toolbar-actions">
+      <Button variant="ghost" onClick={() => copy(command + " update")}><Copy size={14} />{t("复制升级命令", "Copy update command")}</Button>
+      <Button variant="ghost" onClick={() => copy(command + " doctor")}><Copy size={14} />{t("复制诊断命令", "Copy doctor command")}</Button>
+    </div>
+  </>;
 }

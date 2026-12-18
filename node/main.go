@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"reflect"
 	"runtime"
 	"strings"
 	"time"
@@ -63,7 +64,7 @@ func (c config) connect() (*websocket.Conn, error) {
 		name = name[:240]
 	}
 	caps := c.registrationCapabilities()
-	metadata := object{"kind": platform + "-node", "mode": c.Mode, "arch": runtime.GOARCH, "metrics": metrics()}
+	metadata := object{"kind": platform + "-node", "version": nodeVersion, "mode": c.Mode, "arch": runtime.GOARCH, "metrics": metrics()}
 	if platform == "mac" && c.Mode == "full" && c.desktop == nil && !c.DesktopAllowed {
 		metadata["desktop"] = object{"enabled": false, "hint": "Run xagent-node mode full locally to authorize desktop control"}
 	}
@@ -119,6 +120,21 @@ type command struct {
 
 func (n *node) session(ws *websocket.Conn) error {
 	defer ws.Close()
+	// Only a successful registration can make an update healthy.
+	ws.SetReadDeadline(time.Now().Add(10 * time.Second))
+	var ready struct {
+		Type string
+		ID   string `json:"device_id"`
+	}
+	if err := ws.ReadJSON(&ready); err != nil {
+		return fmt.Errorf("Agent registration acknowledgement: %w", err)
+	}
+	if ready.Type != "node_ready" || ready.ID != n.config.ID {
+		return errors.New("invalid Node registration acknowledgement")
+	}
+	n.online.Store(true)
+	defer n.online.Store(false)
+	log.Printf("connected id=%s mode=%s", n.config.ID, n.config.Mode)
 	// Each connection owns its cancellation context and single-use frames.
 	desktop := n.config.desktop
 	if n.config.hasManagedDesktop() {
@@ -157,10 +173,18 @@ func (n *node) session(ws *websocket.Conn) error {
 			}
 		}
 	}()
+	var permissionTick <-chan time.Time
+	if n.config.hasManagedDesktop() {
+		monitor := time.NewTicker(3 * time.Second)
+		defer monitor.Stop()
+		permissionTick = monitor.C
+	}
+	var lastPermissions object
 	tick := time.NewTicker(20 * time.Second)
 	defer tick.Stop()
 	for {
 		var msg object
+		var gate *os.File
 		select {
 		case cmd, ok := <-input:
 			if !ok {
@@ -173,12 +197,13 @@ func (n *node) session(ws *websocket.Conn) error {
 			var data object
 			var attachment string
 			var err error
-			if cmd.Capability == "computer" && desktop != nil {
+			gate, err = serviceLock(n.unitPath, false)
+			if err == nil && cmd.Capability == "computer" && desktop != nil {
 				data, attachment, err = desktop.step(n.config, cmd.Params)
 				if err != nil {
 					log.Printf("desktop failed id=%q reason=%v", cmd.ID, err)
 				}
-			} else {
+			} else if err == nil {
 				data, err = n.execute(cmd)
 			}
 			msg = object{"type": "result", "command_id": cmd.ID, "ok": err == nil, "data": data}
@@ -189,11 +214,23 @@ func (n *node) session(ws *websocket.Conn) error {
 				msg["error"] = err.Error()
 			}
 			log.Printf("result id=%q ok=%t", cmd.ID, err == nil)
+		case <-permissionTick:
+			current := desktopPermissions()
+			if reflect.DeepEqual(lastPermissions, current) {
+				continue
+			}
+			lastPermissions = current
+			log.Printf("desktop permissions %v", current)
+			msg = object{"type": "node_metrics", "metrics": metrics(), "desktop": current}
 		case <-tick.C:
 			msg = object{"type": "node_metrics", "metrics": metrics()}
 		case msg = <-n.events:
 		}
-		if err := send(ws, msg); err != nil {
+		err := send(ws, msg)
+		if gate != nil {
+			gate.Close()
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -238,12 +275,25 @@ func run() error {
 	if !strings.HasPrefix(c.Token, "dvc_") || !strings.HasPrefix(c.ID, platform+"-") {
 		return errors.New("missing paired identity")
 	}
+	if c.hasManagedDesktop() && requestPermissions != nil && consumePermissionRequest(path, c.ID) {
+		go requestPermissions()
+	}
+	log.Printf("starting %s node version=%s", platform, nodeVersion)
 	n := newNode(c)
+	installation, err := localInstallation()
+	if err != nil {
+		return err
+	}
+	n.unitPath = installation.unit
+	listener, err := n.listenHealth(installation.socket)
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
 	delay := time.Second
 	for {
 		ws, err := c.connect()
 		if err == nil {
-			log.Printf("connected id=%s mode=%s", c.ID, c.Mode)
 			start := time.Now()
 			err = n.session(ws)
 			if time.Since(start) > time.Minute {
@@ -270,11 +320,15 @@ func main() {
 		return
 	}
 	if len(os.Args) != 2 {
-		fmt.Fprintln(os.Stderr, "usage: xagent-node install|run|status|logs|restart|uninstall|mode <observer|operator|full>")
+		fmt.Fprintln(os.Stderr, "usage: xagent-node install|run|version|update|doctor|status|logs|restart|uninstall|mode <observer|operator|full>")
 		os.Exit(2)
 	}
 	var err error
 	switch os.Args[1] {
+	case "update", "doctor":
+		err = maintain(os.Args[1])
+	case "version":
+		fmt.Printf("xagent-node %s %s/%s\n", nodeVersion, platform, runtime.GOARCH)
 	case "run":
 		err = run()
 	case "install":

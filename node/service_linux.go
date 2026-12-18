@@ -117,3 +117,7 @@ func manage(action string) error {
 	fmt.Println("Remove the paired device in xAgent. Workspace retained in /var/lib/private/xagent-node.")
 	return system("systemctl", "daemon-reload")
 }
+
+func localInstallation() (installation, error) {
+	return installation{settings: settings, binary: binary, unit: unit, socket: "/var/lib/xagent-node/.node.sock", definition: []byte(service), restart: func() error { return manage("restart") }}, nil
+}

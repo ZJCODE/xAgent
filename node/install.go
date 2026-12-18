@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
 	"debug/buildinfo"
 	"encoding/hex"
 	"encoding/json"
@@ -130,6 +131,31 @@ func installFiles(settings, binary, unit string, service []byte) (config, error)
 	return installConfig(settings, binary, unit, service, c)
 }
 
+// Keep the installed inode and its attributes when re-pairing the same build.
+func installBinary(path string, data []byte, exists bool) error {
+	expected := sha256.Sum256(data)
+	if exists {
+		previous, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if sha256.Sum256(previous) == expected {
+			return os.Chmod(path, 0755)
+		}
+	}
+	if err := atomicWrite(path, data, 0755); err != nil {
+		return err
+	}
+	installed, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if sha256.Sum256(installed) != expected {
+		return errors.New("installed node SHA-256 mismatch")
+	}
+	return nil
+}
+
 func installConfig(settings, binary, unit string, service []byte, c config) (config, error) {
 	if err := c.validate(); err != nil {
 		return c, err
@@ -171,7 +197,7 @@ func installConfig(settings, binary, unit string, service []byte, c config) (con
 	}
 	encoded, _ := json.MarshalIndent(c, "", "  ")
 	// Commit the credential last. Never remove pre-existing files on failure.
-	if err = atomicWrite(binary, data, 0755); err != nil {
+	if err = installBinary(binary, data, exists); err != nil {
 		return c, err
 	}
 	if !exists {

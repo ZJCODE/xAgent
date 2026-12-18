@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -70,12 +71,39 @@ func (p macPaths) startOrRestart() error {
 	return system(launchctl, "bootstrap", p.domain, p.unit)
 }
 
+func (p macPaths) startWithPermissions(c config) error {
+	path := p.settings + ".permissions"
+	if c.hasManagedDesktop() {
+		if err := atomicWrite(path, []byte(c.ID), 0600); err != nil {
+			return err
+		}
+		fmt.Println("Allow Accessibility and Screen Recording for xagent-node in System Settings. If macOS requires a restart, run ~/.local/bin/xagent-node restart.")
+	} else if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if err := p.startOrRestart(); err != nil {
+		os.Remove(path)
+		return err
+	}
+	return nil
+}
+
 func changeMode(mode string) error {
 	p, err := paths()
 	if err != nil {
 		return err
 	}
-	return updateMode(p.settings, mode, p.startOrRestart)
+	return updateMode(p.settings, mode, func() error {
+		data, err := os.ReadFile(p.settings)
+		if err != nil {
+			return err
+		}
+		var c config
+		if err = json.Unmarshal(data, &c); err != nil {
+			return err
+		}
+		return p.startWithPermissions(c)
+	})
 }
 
 func install() error {
@@ -95,7 +123,7 @@ func install() error {
 	if err != nil {
 		return err
 	}
-	if err = p.startOrRestart(); err != nil {
+	if err = p.startWithPermissions(c); err != nil {
 		return fmt.Errorf("paired but LaunchAgent failed to start; check %s and sign out and back in: %w", p.log, err)
 	}
 	fmt.Println("Installed", c.ID, "mode", c.Mode, "— check ~/.local/bin/xagent-node status")
@@ -125,11 +153,19 @@ func manage(action string) error {
 			return err
 		}
 	}
-	for _, path := range []string{p.unit, p.settings, p.binary, filepath.Join(filepath.Dir(p.settings), "xagent-desktop")} {
+	for _, path := range []string{p.unit, p.settings, p.settings + ".permissions", filepath.Join(filepath.Dir(p.settings), "node.sock"), p.binary, filepath.Join(filepath.Dir(p.settings), "xagent-desktop")} {
 		if err = os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return err
 		}
 	}
 	fmt.Println("Remove the device in xAgent. Workspace and logs retained in", filepath.Dir(p.settings))
 	return nil
+}
+
+func localInstallation() (installation, error) {
+	p, err := paths()
+	if err != nil {
+		return installation{}, err
+	}
+	return installation{settings: p.settings, binary: p.binary, unit: p.unit, socket: filepath.Join(filepath.Dir(p.settings), "node.sock"), definition: plist(p), restart: p.startOrRestart}, nil
 }

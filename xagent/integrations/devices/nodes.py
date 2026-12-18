@@ -1,4 +1,6 @@
 """Linux and Mac Node distribution and bounded, non-conversational telemetry."""
+import json
+import re
 from functools import lru_cache
 from hashlib import file_digest
 from pathlib import Path
@@ -16,13 +18,24 @@ def _checksum(path: Path, modified: int, size: int) -> str:
         return file_digest(binary, "sha256").hexdigest()
 
 
+def node_version(path: Path) -> str | None:
+    try:
+        value = json.loads(path.with_suffix(".json").read_text()).get("version")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return value if isinstance(value, str) and re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+", value) else None
+
+
 def node_checksums() -> dict[str, str]:
     checksums = {}
     for arch, path in BINARIES.items():
         try:
             info = path.stat()
-            checksums[arch] = _checksum(path, info.st_mtime_ns, info.st_size)
-        except OSError:
+            manifest = json.loads(path.with_suffix(".json").read_text())
+            checksum = _checksum(path, info.st_mtime_ns, info.st_size)
+            if isinstance(manifest, dict) and manifest.get("sha256") == checksum:
+                checksums[arch] = checksum
+        except (OSError, ValueError):
             continue
     return checksums
 
@@ -36,7 +49,15 @@ class NodeMetrics(BaseModel):
     disk_pct: int | None = Field(default=None, ge=0, le=100)
 
 
+class DesktopPermissions(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    supported: bool
+    accessibility: bool
+    screen_recording: bool
+
+
 class NodeHeartbeat(BaseModel):
     model_config = ConfigDict(extra="forbid")
     type: Literal["node_metrics"]
     metrics: NodeMetrics
+    desktop: DesktopPermissions | None = None

@@ -1144,14 +1144,16 @@ class Agent:
                         paths = pending_see_image_paths()
                         # Bind only the image actually added for this one device action.
                         frame = None
+                        desktop_device = ""
                         if (len(tool_calls) == 1 and tool_calls[0].name == "device" and len(paths) == 1
                                 and self.supports_vision
                                 and not self.tool_manager.get_tool("computer")):
                             frame = getattr(self.tool_executor, "computer_frame", None)
+                            desktop_device = getattr(self.tool_executor, "desktop_device", "")
                         visible = MessageHandler.apply_see_image_paths(
                             iteration_messages, paths,
                             workspace_dir=getattr(self, "workspace_dir", None),
-                            desktop_device=frame.device_id if frame else "",
+                            desktop_device=desktop_device,
                         )
                         if visible:
                             computer_frame = frame

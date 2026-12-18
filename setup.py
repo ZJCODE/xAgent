@@ -1,5 +1,6 @@
 """Validate the prebuilt Web UI when preparing a distribution."""
 import json
+import runpy
 from pathlib import Path
 
 from setuptools import setup
@@ -14,10 +15,7 @@ def check_web_assets():
     if "index.html" not in files or any(not (root / name).is_file() for name in files):
         raise RuntimeError("Web UI incomplete. Run npm ci and npm run build in frontend/.")
 
-    binaries = Path(__file__).parent / "xagent/integrations/devices/bin"
-    for arch in ("amd64", "arm64", "mac-amd64", "mac-arm64"):
-        if not (binaries / f"xagent-node-{arch}").is_file():
-            raise RuntimeError("Node binaries incomplete. Run scripts/build-nodes.sh before packaging.")
+    runpy.run_path(str(Path(__file__).parent / "scripts/node_build.py"))["verify"]()
 
 
 class BuildPy(build_py):

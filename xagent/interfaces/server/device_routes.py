@@ -12,7 +12,7 @@ from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconn
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from starlette.requests import ClientDisconnect
 
-from ...integrations.devices.nodes import BINARIES, INSTALLER, NodeHeartbeat, node_checksums
+from ...integrations.devices.nodes import BINARIES, INSTALLER, NodeHeartbeat, node_checksums, node_version
 from ...integrations.devices.config import DeviceId
 from ...integrations.devices.media import MediaError
 from ...integrations.devices.service import (
@@ -98,8 +98,15 @@ def register_device_routes(
         binary = BINARIES.get(prefix + name) if name in ("amd64", "arm64") else None
         if binary is None or not binary.is_file():
             raise HTTPException(404, "Node build unavailable")
+        checksum = node_checksums().get(prefix + name)
+        if not checksum:
+            raise HTTPException(503, "Node build failed integrity check")
         if arch != name:
-            return PlainTextResponse(node_checksums()[prefix + name], headers={"Cache-Control": "no-store"})
+            headers = {"Cache-Control": "no-store"}
+            version = node_version(binary)
+            if version:
+                headers["X-XAgent-Node-Version"] = version
+            return PlainTextResponse(checksum, headers=headers)
         return FileResponse(binary, media_type="application/octet-stream", filename=binary.name,
                             headers={"Cache-Control": "no-cache"})
 
@@ -171,6 +178,10 @@ def register_device_routes(
                     if registration.metadata.get("kind") not in ("linux-node", "mac-node"):
                         raise ValueError("Unexpected metrics")
                     heartbeat = NodeHeartbeat.model_validate(message)
+                    if heartbeat.desktop is not None:
+                        if registration.metadata.get("kind") != "mac-node" or registration.metadata.get("mode") != "full":
+                            raise ValueError("Unexpected desktop permissions")
+                        registration.metadata["desktop"] = heartbeat.desktop.model_dump()
                     registration.metadata["metrics"] = heartbeat.metrics.model_dump(exclude_none=True)
                     continue
                 if isinstance(message, dict) and message.get("type") == "event":

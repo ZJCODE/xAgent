@@ -2519,6 +2519,38 @@ class AgentChatFlowTests(unittest.IsolatedAsyncioTestCase):
             ))
             self.assertEqual(MessageHandler.count_current_task_images(task), 2)
 
+    async def test_read_only_capture_has_image_but_no_computer_tool(self):
+        from xagent.tools.device_tool import create_device_tool
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            workspace = Path(tmpdir).resolve()
+            self._write_png(workspace / "frame.png")
+            service = SimpleNamespace(credentials=SimpleNamespace(digests={"mac-test": "paired"}))
+            service.call = AsyncMock(return_value={
+                "status": "success", "device_id": "mac-test", "data": {"read_only": True},
+                "attachments": [{"path": "frame.png", "mime_type": "image/png"}],
+            })
+            seen = []
+
+            class Client(SnapshotModelClient):
+                async def model_turn_events(self, messages, tool_specs, **kwargs):
+                    seen.append((MessageHandler.count_current_task_images(messages),
+                                 [item["function"]["name"] for item in tool_specs]))
+                    async for event in super().model_turn_events(messages, tool_specs, **kwargs):
+                        yield event
+
+            client = Client([
+                (ReplyType.TOOL_CALL, [FakeToolCall("device", json.dumps({
+                    "action": "call", "device_id": "mac-test", "capability": "computer",
+                }))]),
+                (ReplyType.SIMPLE_REPLY, "Observed"),
+            ])
+            agent = self._vision_agent(workspace, InMemoryMessageStorage(), client, [create_device_tool(service)])
+            await agent.chat(user_message="Observe", user_id="alice")
+            self.assertEqual(seen[-1][0], 1)
+            self.assertNotIn("computer", seen[-1][1])
+            service.call.assert_awaited_once()
+
     async def test_flash_binds_short_action_to_latest_device_frame_only(self):
         from xagent.tools.device_tool import create_device_tool
 

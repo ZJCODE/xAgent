@@ -45,7 +45,7 @@ Choose the lowest level that supports your use case.
 
 All modes report CPU count, one-minute load, RAM and root disk usage in
 `metadata.metrics` at registration and every 20 seconds. Read them with
-`device(action="list")`. Upgrade the Agent and Node together.
+`device(action="list")`. Node and Agent versions are independent. Use the same registration protocol on both ends.
 
 Full mode gives all Agent users arbitrary command execution with access to the
 service credential, readable host files, shared jobs and network. Use it only
@@ -71,6 +71,9 @@ all remaining work, including detached children.
 ## Local administration
 
 ```sh
+xagent-node version
+sudo xagent-node update
+sudo xagent-node doctor
 xagent-node status
 sudo xagent-node logs
 sudo xagent-node restart
@@ -85,6 +88,47 @@ installation fails after pairing, inspect the unit and remove the stale
 pairing before reinstalling. After removal, a fresh installation command
 for the same Agent URL replaces the revoked credentials and restarts the service.
 For a different Agent URL, uninstall locally first.
+
+## Updating a paired Node
+
+Run `sudo xagent-node update` on Linux or `~/.local/bin/xagent-node update`
+on macOS. Each Node trusts its configured Agent origin to distribute executable
+code. The Agent returns the version in the `X-XAgent-Node-Version` header of the
+architecture's SHA-256 response. Preserve this header on any reverse proxy.
+The updater rejects redirects, checks the download digest and build target,
+and checks the Mac signature. Identical files leave the running process alone.
+
+When tracked commands or jobs are active, retry the update after they finish.
+A real upgrade restarts the service and clears in-memory job history. Configuration,
+pairing and workspace files stay in place. If activation fails or the new process
+does not reconnect within 25 seconds the updater restores the original executable
+and restarts the service. Check with `sudo xagent-node doctor` on Linux.
+
+Both sides use the same registration contract. The Agent sends `node_ready`
+with the device ID after accepting the registered credentials. A Node waits for
+this acknowledgement before serving commands. Agent and Node builds predating
+this protocol need to be replaced together at rollout.
+
+## Independent Node releases
+
+The Linux and Mac clients each start at 1.0.0. Each reports its own version in
+`metadata.version` and in the Devices panel. Keep the Agent version separate.
+When releasing changed Node code, bump `node/version_linux.go` or
+`node/version_darwin.go` for each affected platform. Shared changes affect both.
+Run the build script with Python 3 and the toolchain for any missing builds.
+
+Each architecture has a JSON manifest beside the executable. The build checks
+the platform's source files, version, build recipe, Mac signing identity and
+binary SHA-256 before reusing it. Tests and Agent-only edits do not affect
+the cache. CI caches both platforms separately. Use `--force` after a required
+toolchain or SDK update. On a clean checkout supply a trusted previous wheel
+to reuse its matching builds, for example
+`scripts/build-nodes.sh all --reuse-wheel /path/to/previous.whl`.
+
+Packaging rejects stale or corrupt binaries. The Agent checks the digest before
+serving a build. The installer verifies the staged file against the Agent's
+SHA-256 and reuses an identical installed binary. Pairing still requires a
+valid single-use code. Keep existing paired devices installed for Agent-only updates.
 
 ## Building from source
 

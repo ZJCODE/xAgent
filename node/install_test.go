@@ -145,3 +145,41 @@ func TestDesktopConsentPersistsAndRevokes(t *testing.T) {
 		}
 	}
 }
+
+func TestInstallBinaryReuse(t *testing.T) {
+	t.Chdir(t.TempDir())
+	image := []byte("original")
+	if err := installBinary("node", image, false); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.Stat("node")
+	if err := installBinary("node", image, true); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := os.Stat("node")
+	if !os.SameFile(before, after) {
+		t.Fatal("identical binary was replaced")
+	}
+	if err := installBinary("node", []byte("new"), true); err != nil {
+		t.Fatal(err)
+	}
+	changed, _ := os.Stat("node")
+	if os.SameFile(before, changed) {
+		t.Fatal("different binary was reused")
+	}
+}
+
+func TestPermissionRequestIsLocalAndSingleUse(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, id := range []string{"old", "current"} {
+		if err := os.WriteFile("node.json.permissions", []byte(id), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if consumePermissionRequest("node.json", "current") != (id == "current") {
+			t.Fatal(id)
+		}
+		if consumePermissionRequest("node.json", "current") {
+			t.Fatal("repeated request")
+		}
+	}
+}

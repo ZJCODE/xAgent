@@ -9,6 +9,12 @@ An Agent remains the same individual across conversations with one or many peopl
 
 Interact with your agents through the terminal, Web UI, voice, Weixin, or Feishu, and manage them from a unified interactive launcher.
 
+## What changed in 0.5.27
+
+**Upgrade the Agent and Nodes together for this release.** The new registration handshake requires both sides to acknowledge the connection. Mac and Linux Nodes now have independent versions starting at 1.0.0. Once installed, use `xagent-node update` to upgrade in place and `xagent-node doctor` to diagnose connection and permission problems. The Devices panel provides the commands for each platform.
+
+On an authorized Mac, Screen Recording alone allows read-only screenshots. Mouse and keyboard input also require Accessibility and a fresh interactive frame. See the [Mac guide](https://github.com/ZJCODE/xAgent/blob/main/docs/mac-node.md) and [Linux guide](https://github.com/ZJCODE/xAgent/blob/main/docs/linux-node.md).
+
 ## What changed in 0.5.26
 
 Upgrade the Agent and Node together. This release replaces the previous Node capability names. All modes report system metrics in device metadata. Observer exposes no actions, operator exposes only `filesystem`, and full exposes `shell` plus `computer` on authorized Macs.

@@ -57,12 +57,14 @@ class ToolExecutor:
         self._turn_inbox_kind = ""
         self._see_image_already_visible = 0
         self.computer_frame: ComputerFrame | None = None
+        self.desktop_device = ""
         self._see_image_paths: list[str] = []
         self._see_image_lock = asyncio.Lock()
 
     def begin_see_image_turn(self, already_visible: int = 0) -> None:
         self._see_image_already_visible = max(0, int(already_visible))
         self.computer_frame = None
+        self.desktop_device = ""
         self._see_image_paths = []
 
     def pending_see_image_paths(self) -> list[str]:
@@ -157,6 +159,7 @@ class ToolExecutor:
             input_messages.append(assistant_message)
 
         self.computer_frame = None
+        self.desktop_device = ""
         self._see_image_paths = []
         semaphore = asyncio.Semaphore(max_concurrent_tools)
 
@@ -255,6 +258,14 @@ class ToolExecutor:
                     data = result.get("data")
                     if notice:
                         result["vision_error"] = notice
+                    elif (isinstance(data, dict) and data.get("read_only") is True
+                          and args.get("device_id") == result.get("device_id") and args.get("action") == "call"):
+                        self.desktop_device = args["device_id"]
+                        self.computer_frame = None
+                        result["vision"] = (
+                            "The latest screenshot is read-only. Inspect it directly. No desktop input is available. "
+                            "If control was requested, stop and ask the Mac user to run ~/.local/bin/xagent-node doctor."
+                        )
                     elif (isinstance(data, dict) and isinstance(data.get("frame_id"), str)
                           and data["frame_id"] and args.get("device_id") == result.get("device_id")
                           and args.get("action") == "call"):
@@ -263,6 +274,7 @@ class ToolExecutor:
                             "It replaces the old frame. Inspect it now. If complete, answer immediately. "
                             "Do not call see_image or request another screenshot to confirm the same action."
                         )
+                        self.desktop_device = args["device_id"]
                         self.computer_frame = ComputerFrame(
                             args["device_id"], data["frame_id"], supports_batch=data.get("max_batch") == 6,
                             initial_screen=(args.get("params") or {}).get("action", "observe") == "observe",

@@ -23,8 +23,8 @@ install_node() {
         *) echo "Use HTTPS or a loopback address" >&2; exit 1 ;;
     esac
     case "$(uname -s):$endpoint" in
-        Darwin:*/api/mac-node) platform=mac; digest() { shasum -a 256 "$@"; } ;;
-        Linux:*/api/linux-node) platform=linux; digest() { sha256sum "$@"; } ;;
+        Darwin:*/api/mac-node) platform=mac; installed="$HOME/.local/bin/xagent-node"; digest() { shasum -a 256 "$@"; } ;;
+        Linux:*/api/linux-node) platform=linux; installed=/usr/local/bin/xagent-node; digest() { sha256sum "$@"; } ;;
         *) echo "Select the matching operating system in Devices" >&2; exit 1 ;;
     esac
     case "$(uname -m)" in
@@ -37,7 +37,13 @@ install_node() {
     sum=$(curl -fsS --max-time 15 "$endpoint/$arch.sha256")
     case "$sum" in *[!0-9a-f]*) exit 1 ;; esac
     [ "${#sum}" = 64 ] || exit 1
-    curl -fsS --max-time 120 -o "$d/node" "$endpoint/$arch"
+    # Stage a private copy so the checked bytes are the ones we execute.
+    if [ -f "$installed" ] && [ ! -L "$installed" ] && [ -r "$installed" ] &&
+       [ "$(digest < "$installed" | cut -c1-64)" = "$sum" ]; then
+        cat "$installed" > "$d/node"
+    else
+        curl -fsS --max-time 120 -o "$d/node" "$endpoint/$arch"
+    fi
     printf '%s  %s\n' "$sum" "$d/node" | digest -c -
     chmod 700 "$d/node"
     id=$(printf %s "$code" | digest | cut -c1-32)

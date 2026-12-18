@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"github.com/gorilla/websocket"
+	"image"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -137,5 +140,82 @@ func TestPingWhileCommandBlocked(t *testing.T) {
 		case <-time.After(2 * time.Second):
 			t.Fatal("missing heartbeat")
 		}
+	}
+}
+
+func TestPermissionChangesOverLiveConnection(t *testing.T) {
+	if platform != "mac" || nativeStep == nil {
+		t.Skip("requires Mac desktop build")
+	}
+	old := desktopPermissions
+	defer func() { desktopPermissions = old }()
+	allowed := false
+	desktopPermissions = func() object {
+		allowed = !allowed
+		return object{"supported": true, "accessibility": allowed, "screen_recording": allowed}
+	}
+	results := make(chan []bool, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		up := websocket.Upgrader{}
+		ws, err := up.Upgrade(w, r, nil)
+		if err != nil {
+			results <- nil
+			return
+		}
+		defer ws.Close()
+		ws.SetReadDeadline(time.Now().Add(12 * time.Second))
+		ws.WriteJSON(object{"type": "node_ready", "device_id": "mac-test"})
+		var states []bool
+		for len(states) < 2 {
+			var msg struct {
+				Type    string
+				Desktop *struct{ Accessibility bool }
+			}
+			if ws.ReadJSON(&msg) != nil || msg.Type != "node_metrics" || msg.Desktop == nil {
+				break
+			}
+			states = append(states, msg.Desktop.Accessibility)
+		}
+		results <- states
+	}))
+	defer server.Close()
+	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := newNode(config{ID: "mac-test", Mode: "full", DesktopAllowed: true})
+	n.session(ws)
+	if states := <-results; len(states) != 2 || !states[0] || states[1] {
+		t.Fatal(states)
+	}
+}
+
+func TestReadOnlyCaptureCannotAuthorizeInput(t *testing.T) {
+	old := nativeStep
+	defer func() { nativeStep = old }()
+	var img bytes.Buffer
+	if err := png.Encode(&img, image.NewRGBA(image.Rect(0, 0, 10, 10))); err != nil {
+		t.Fatal(err)
+	}
+	captures := 0
+	nativeStep = func(context.Context, string, string, []byte) ([]byte, error) {
+		captures++
+		return append([]byte("read-only\n"), img.Bytes()...), nil
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(201) }))
+	defer server.Close()
+	c := config{URL: "ws" + strings.TrimPrefix(server.URL, "http"), ID: "mac-test"}
+	d := desktopSession{ctx: context.Background(), target: frontmost, scope: "old", frame: "prior", expires: time.Now().Add(time.Minute)}
+	result, attachment, err := d.step(c, json.RawMessage(`{}`))
+	if err != nil || attachment == "" || result["read_only"] != true || result["frame_id"] != nil || d.frame != "" {
+		t.Fatal(err, result)
+	}
+	for _, raw := range []string{`{"action":"click","frame_id":"prior","x":1,"y":1}`, `{"action":"type","text":"x"}`, `{"action":"keypress","key":"enter"}`, `{"action":"batch","actions":[]}`} {
+		if _, _, err = d.step(c, json.RawMessage(raw)); err == nil {
+			t.Fatal(raw)
+		}
+	}
+	if captures != 1 {
+		t.Fatal("input dispatched after read-only capture")
 	}
 }

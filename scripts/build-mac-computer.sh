@@ -24,7 +24,7 @@ if [ "${3:-}" = test ]; then
     if [ "$out" != unused ]; then go test -tags=desktop -c -o "$out" .; fi
     exit
 fi
-go build -mod=readonly -trimpath -tags=desktop -ldflags="-s -w" -o "$out" .
+go build -buildvcs=false -mod=readonly -trimpath -tags=desktop -ldflags="-s -w" -o "$out" .
 # An ad-hoc identifier alone cannot preserve TCC grants across binary changes.
 if [ -n "${XAGENT_MAC_SIGN_IDENTITY:-}" ]; then
     codesign --force -s "$XAGENT_MAC_SIGN_IDENTITY" --identifier com.xagent.node --options runtime --timestamp "$out"

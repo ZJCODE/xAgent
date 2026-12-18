@@ -13,6 +13,12 @@ jobs:
           cache-dependency-path: node/go.sum
       - run: swiftc -parse-as-library node/desktop/main.swift node/desktop/ClickTests.swift -o "$RUNNER_TEMP/click-tests" && "$RUNNER_TEMP/click-tests"
       - run: scripts/build-mac-computer.sh "$(go env GOARCH)" unused test
+      - id: node-key
+        run: echo "key=$(scripts/build-nodes.sh darwin --cache-key)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: xagent/integrations/devices/bin/xagent-node-mac-*
+          key: node-darwin-${{ steps.node-key.outputs.key }}
       - run: scripts/build-nodes.sh darwin
       - uses: actions/upload-artifact@v4
         with:
@@ -40,12 +46,18 @@ jobs:
           cache-dependency-path: node/go.sum
       - run: go test -race ./... && go test -c -o "$RUNNER_TEMP/node.test"
         working-directory: node
+      - id: node-key
+        run: echo "key=$(scripts/build-nodes.sh linux --cache-key)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: xagent/integrations/devices/bin/xagent-node-a*
+          key: node-linux-${{ steps.node-key.outputs.key }}
       - run: scripts/build-nodes.sh linux
       - uses: actions/download-artifact@v4
         with:
           name: mac-nodes
           path: xagent/integrations/devices/bin
-      - run: chmod +x xagent/integrations/devices/bin/xagent-node-mac-*
+      - run: chmod +x xagent/integrations/devices/bin/xagent-node-mac-{amd64,arm64}
       - run: echo "XAGENT_NODE_TEST_BINARY=$RUNNER_TEMP/node.test" >> "$GITHUB_ENV"
       - run: uv lock --check
       - name: Run Python tests

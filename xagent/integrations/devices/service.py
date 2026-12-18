@@ -537,6 +537,13 @@ class DeviceService:
         self.profiles.reported(registration.device_id, self.credentials.digests[registration.device_id],
                                name=registration.name, location=registration.location)
         connection = Connection(websocket, registration)
+        # A node must receive its acknowledgement before the first command.
+        if registration.metadata.get("kind") in ("linux-node", "mac-node"):
+            await asyncio.wait_for(websocket.send_json({
+                "type": "node_ready", "device_id": registration.device_id,
+            }), timeout=5)
+            if not self.accepting or registration.device_id not in self.credentials.digests:
+                raise ValueError("Registration cancelled")
         previous = self.devices.get(registration.device_id)
         self.devices[registration.device_id] = connection
         if previous is not None:

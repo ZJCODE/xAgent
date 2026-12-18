@@ -35,11 +35,26 @@ the [Linux Node protocol](linux-node.md#shared-access), without Linux systemd is
 ## Local management
 
 ```sh
+~/.local/bin/xagent-node version
+~/.local/bin/xagent-node update
+~/.local/bin/xagent-node doctor
 ~/.local/bin/xagent-node status
 ~/.local/bin/xagent-node logs
 ~/.local/bin/xagent-node restart
 ~/.local/bin/xagent-node uninstall
 ```
+
+Use **Devices → Copy update command** to install the build served by your
+paired Agent. The command preserves the device ID, credentials, local desktop
+grant, mode and workspace. It skips identical downloads and refuses to restart
+during active commands. Read the [update checks](linux-node.md#updating-a-paired-node)
+before updating.
+
+Run **Copy doctor command** locally to check the running LaunchAgent, its Agent
+connection and its actual permissions. For approved desktops the command requests
+missing grants, reveals the binary and opens the corresponding settings pane if
+needed. It checks for up to 90 seconds, then offers a restart and verification.
+It cannot approve permissions for you. It never enables desktop access on its own.
 
 The LaunchAgent is `~/Library/LaunchAgents/com.xagent.node.plist`. The private
 credential and settings are in `~/Library/Application Support/xAgentNode/node.json`.
@@ -68,7 +83,13 @@ Only use this with trusted Agent users and a dedicated account.
 The node links the Swift implementation into one executable. It uses
 ScreenCaptureKit for window capture. In System Settings → Privacy & Security,
 allow Accessibility and Screen Recording for `~/.local/bin/xagent-node`.
-The Devices panel shows the permission snapshot from the latest connection.
+After local desktop approval on installation or `mode full`, the installed
+LaunchAgent requests missing permissions once. Approve them in macOS. Normal
+restarts and reconnects only check status. While connected, full desktop nodes
+check every three seconds and report changes to the Agent. The Devices panel
+refreshes every five seconds. If macOS requires a relaunch after a grant, run
+`~/.local/bin/xagent-node restart`. If macOS no longer shows a prompt, enable
+the permissions in System Settings.
 If a previously approved executable fails after upgrading, remove its stale
 entry, add the installed binary again and restart the node. Running a test
 from an authorized Terminal can have different permissions from a LaunchAgent.
@@ -78,29 +99,14 @@ Run `~/.local/bin/xagent-node mode operator` to revoke both desktop and shell
 access. Mode changes restart the node and interrupt jobs. Revocation does
 not delete previously uploaded screenshots.
 
-### Upgrade an existing paired Mac from source
+### Read-only screenshots
 
-Build on macOS with Go 1.26 and Swift. From the repository root, run the following
-as the signed-in user when no jobs are running. This replaces the binary while
-retaining the existing ID and credential. The final command selects full mode.
-To enable desktop control type `ALLOW` once to opt into unattended desktop
-control. Use `restart` instead of `mode full` to keep an existing restricted mode.
-The old xagent-desktop file, if present, is no longer used.
-
-```sh
-scripts/build-nodes.sh darwin
-case "$(uname -m)" in
-  arm64) arch=arm64 ;;
-  x86_64) arch=amd64 ;;
-  *) exit 1 ;;
-esac
-bin="$HOME/.local/bin/xagent-node"
-install -m 755 "xagent/integrations/devices/bin/xagent-node-mac-$arch" "$bin.new" &&
-  mv "$bin.new" "$bin" &&
-  "$bin" mode full
-```
-
-Ask the Agent to list devices supporting `computer` to verify the upgrade.
+With local desktop approval and Screen Recording enabled, a request with empty
+params can capture the frontmost window even if Accessibility is disabled.
+The Node checks the window before and after capture. If it cannot establish a
+safe input context it returns `read_only: true` without a frame ID. No click,
+typing, keypress or batch can use this image. Observe again after granting
+Accessibility. Full mode still includes arbitrary shell access.
 
 ### Code signing
 
@@ -151,7 +157,7 @@ a new screenshot. This is not a sandbox. Input can have effects even when captur
 ### Action contract
 
 Use `device(action="call", device_id=..., capability="computer", params=...)`.
-Omit params or pass `{}` to observe. Each input or batch returns a fresh image. Successful results contain a PNG attachment
+Omit params or pass `{}` to observe. Each input or batch returns a fresh image. Successful interactive results contain a PNG attachment
 queued automatically for vision and `data.frame_id`, `width`, `height` and
 `target`. The Agent binds the latest frame to the next computer action. Direct Gateway clients must supply the ID once per action or batch.
 

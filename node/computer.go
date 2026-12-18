@@ -21,6 +21,18 @@ const frontmost = "frontmost"
 // The native bridge is linked only in desktop-enabled macOS builds.
 var nativeStep func(context.Context, string, string, []byte) ([]byte, error)
 var desktopPermissions func() object
+var requestPermissions func()
+
+// A local, one-shot request for the installed LaunchAgent. Reconnects,
+// normal restarts and remote commands never initiate permission dialogs.
+func consumePermissionRequest(settings, id string) bool {
+	path := settings + ".permissions"
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	return os.Remove(path) == nil && string(data) == id
+}
 
 func (c config) hasManagedDesktop() bool {
 	return platform == "mac" && c.Mode == "full" && c.desktop == nil && nativeStep != nil && c.DesktopAllowed
@@ -123,6 +135,9 @@ func (d *desktopSession) validate(a desktopAction) error {
 	if d.target == "demo" && a.Type != "click" {
 		return errors.New("demo supports only observe and click")
 	}
+	if d.scope == "read-only" {
+		return errors.New("read-only screenshot; verify Accessibility and observe again before input")
+	}
 	if d.frame == "" || a.Frame != d.frame {
 		return errors.New("missing or stale frame")
 	}
@@ -218,8 +233,11 @@ func (d *desktopSession) step(c config, raw json.RawMessage) (object, string, er
 	if resp.StatusCode != 201 && resp.StatusCode != 200 {
 		return nil, "", fmt.Errorf("frame upload HTTP %d; do not repeat input", resp.StatusCode)
 	}
-	d.frame = randomID()[:16]
 	d.scope = string(win)
+	if d.scope == "read-only" {
+		return object{"read_only": true, "width": size.Width, "height": size.Height, "target": d.target}, id, nil
+	}
+	d.frame = randomID()[:16]
 	d.expires = time.Now().Add(5 * time.Minute)
 
 	d.width, d.height = size.Width, size.Height
