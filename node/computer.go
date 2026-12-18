@@ -3,10 +3,13 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"image/png"
+	"image"
+	_ "image/jpeg"
+	_ "image/png"
 	"net/http"
 	"net/url"
 	"os"
@@ -41,10 +44,10 @@ func (c config) hasManagedDesktop() bool {
 func (c config) registrationCapabilities() []object {
 	caps := capabilities(c.Mode)
 	if c.desktop != nil {
-		return append(caps, desktopCapability(c.desktop.target))
+		return append(caps, desktopCapability(c.desktop.target, false))
 	}
 	if c.hasManagedDesktop() {
-		return append(caps, desktopCapability(frontmost))
+		return append(caps, desktopCapability(frontmost, c.DisplayAllowed))
 	}
 	return caps
 }
@@ -57,7 +60,7 @@ type desktopSession struct {
 	expires              time.Time
 }
 
-func desktopCapability(target string) object {
+func desktopCapability(target string, display bool) object {
 	types := []string{"observe", "click", "type", "keypress", "batch"}
 	props := object{"x": object{"type": "integer"}, "y": object{"type": "integer"},
 		"text": object{"type": "string", "maxLength": 256}, "key": object{"type": "string", "enum": []string{"enter", "tab", "backspace", "escape"}}}
@@ -72,7 +75,12 @@ func desktopCapability(target string) object {
 	}
 	props["frame_id"] = object{"type": "string"}
 	props["action"] = object{"type": "string", "enum": types}
-	return object{"name": "computer", "description": "Mac window (" + target + "). Start with empty params to observe. Each action automatically sends the next image to vision. Use computer for input in pixels from top left. Batch only on stable layouts when advertised. Stop on error; never replay uncertain input.",
+	description := "Mac window (" + target + "). Start with empty params to observe. Each action automatically sends the next image to vision. Use computer for input in pixels from top left. Batch only on stable layouts when advertised. Stop on error; never replay uncertain input."
+	if display {
+		props["scope"] = object{"type": "string", "enum": []string{"window", "display"}}
+		description += " Only for an explicit full-screen request, use action=observe scope=display (main display, read-only)."
+	}
+	return object{"name": "computer", "description": description,
 		"parameters": object{"type": "object", "additionalProperties": false, "properties": props}}
 }
 
@@ -114,6 +122,7 @@ func serveDesktop(base, target string) error {
 
 type desktopAction struct {
 	Type    string          `json:"action"`
+	Scope   string          `json:"scope,omitempty"`
 	Actions []desktopAction `json:"actions,omitempty"`
 	Frame   string          `json:"frame_id,omitempty"`
 	X       *int            `json:"x,omitempty"`
@@ -123,6 +132,9 @@ type desktopAction struct {
 }
 
 func (d *desktopSession) validate(a desktopAction) error {
+	if a.Scope != "" && (a.Type != "observe" || (a.Scope != "window" && a.Scope != "display")) {
+		return errors.New("scope is only valid for window or display observation")
+	}
 	if a.Type != "batch" && a.Actions != nil {
 		return errors.New("unexpected actions")
 	}
@@ -136,7 +148,7 @@ func (d *desktopSession) validate(a desktopAction) error {
 		return errors.New("demo supports only observe and click")
 	}
 	if d.scope == "read-only" {
-		return errors.New("read-only screenshot; verify Accessibility and observe again before input")
+		return errors.New("read-only screenshot; observe the frontmost window with Accessibility enabled before input")
 	}
 	if d.frame == "" || a.Frame != d.frame {
 		return errors.New("missing or stale frame")
@@ -190,6 +202,9 @@ func (d *desktopSession) step(c config, raw json.RawMessage) (object, string, er
 	if err := d.validate(a); err != nil {
 		return nil, "", err
 	}
+	if a.Scope == "display" && (!c.hasManagedDesktop() || !c.DisplayAllowed || d.target != frontmost) {
+		return nil, "", errors.New("display_not_allowed: ask the Mac user to run xagent-node mode full locally and choose ALLOW DISPLAY")
+	}
 	d.frame = "" // consume before dispatch, including failures after an input event
 	ctx, cancel := context.WithTimeout(d.ctx, 70*time.Second)
 	defer cancel()
@@ -209,21 +224,25 @@ func (d *desktopSession) step(c config, raw json.RawMessage) (object, string, er
 		return nil, "", err
 	}
 	win, img, ok := bytes.Cut(out, []byte("\n"))
-	size, err := png.DecodeConfig(bytes.NewReader(img))
-	if !ok || len(win) == 0 || err != nil {
+	size, format, err := image.DecodeConfig(bytes.NewReader(img))
+	ext := map[string]string{"png": "png", "jpeg": "jpg"}[format]
+	if !ok || len(win) == 0 || err != nil || ext == "" ||
+		size.Width < 1 || size.Height < 1 || max(size.Width, size.Height) > 1920 ||
+		(a.Scope == "display" && string(win) != "read-only") {
 		return nil, "", errors.New("invalid screenshot; do not repeat input")
 	}
 	id := randomID()
 	u, _ := url.Parse(c.URL)
 	u.Scheme = map[string]string{"ws": "http", "wss": "https"}[u.Scheme]
 	u = u.JoinPath("api", "device-media", c.ID, id)
-	u.RawQuery = "filename=screen.png"
+	u.RawQuery = "filename=screen." + ext
 	req, err := http.NewRequestWithContext(ctx, "PUT", u.String(), bytes.NewReader(img))
 	if err != nil {
 		return nil, "", err
 	}
 	req.Header.Set("Authorization", "Bearer "+c.Token)
-	req.Header.Set("Content-Type", "image/png")
+	req.Header.Set("Content-Type", "image/"+format)
+	req.Header.Set("X-Content-SHA256", fmt.Sprintf("%x", sha256.Sum256(img)))
 	client := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -235,7 +254,11 @@ func (d *desktopSession) step(c config, raw json.RawMessage) (object, string, er
 	}
 	d.scope = string(win)
 	if d.scope == "read-only" {
-		return object{"read_only": true, "width": size.Width, "height": size.Height, "target": d.target}, id, nil
+		target := d.target
+		if a.Scope == "display" {
+			target = "display"
+		}
+		return object{"read_only": true, "width": size.Width, "height": size.Height, "target": target}, id, nil
 	}
 	d.frame = randomID()[:16]
 	d.expires = time.Now().Add(5 * time.Minute)

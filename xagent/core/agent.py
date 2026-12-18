@@ -972,7 +972,7 @@ class Agent:
                     computer_frame = None
                 iteration_specs = tool_specs
                 if computer_frame:
-                    # This PNG is already in the request. Reopening it would waste
+                    # This screenshot is already in the request. Reopening it would waste
                     # the only turn bound to this frame and lose the short action.
                     iteration_specs = [spec for spec in tool_specs
                                        if spec.get("function", spec).get("name") != "see_image"]

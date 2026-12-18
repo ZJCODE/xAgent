@@ -83,7 +83,7 @@ export function ComputerNodeSetup({ status, pairing, id, cancel }: {
         <div className="node-access-warning" role="alert">
           <TriangleAlert size={16} aria-hidden />
           {mac
-            ? t("所有用户都能以当前 Mac 账户执行命令，访问该账户可读取的文件、凭证和内网。在 Mac 终端输入 ALLOW 后，所有用户都能持续截取和操作前台窗口，无需再次确认。截图会发送至工作区和模型。仅在可信环境中启用。", "All users can run commands as your Mac account and access its files, credentials and network. Typing ALLOW in Terminal grants all users ongoing frontmost window capture and control without further prompts. Screenshots go to the workspace and model. Use only in trusted environments.")
+            ? t("所有用户都能以当前 Mac 账户执行命令，访问该账户可读取的文件、凭证和内网。在 Mac 终端输入 ALLOW 后，所有用户都能持续截取和操作前台窗口，无需再次确认。输入 ALLOW DISPLAY 还会允许截取整个主屏幕。截图会发送至工作区和模型。仅在可信环境中启用。", "All users can run commands as your Mac account and access its files, credentials and network. Typing ALLOW in Terminal grants all users ongoing frontmost window capture and control without further prompts. ALLOW DISPLAY also permits read-only capture of the entire main display. Screenshots go to the workspace and model. Use only in trusted environments.")
             : t("所有用户都能以服务账户执行命令，访问其凭证和内网。仅在可信环境中启用。", "All users can run commands as the service account and access its credentials and network. Use only in trusted environments.")}
         </div>
       )}

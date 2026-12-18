@@ -23,6 +23,7 @@ import (
 type object = map[string]any
 type config struct {
 	desktop        *desktopSession
+	DisplayAllowed bool   `json:"display_allowed,omitempty"`
 	DesktopAllowed bool   `json:"desktop_allowed,omitempty"`
 	URL            string `json:"url"`
 	ID             string `json:"id"`

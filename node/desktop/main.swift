@@ -4,6 +4,7 @@ import CryptoKit
 
 struct Action: Decodable {
     let action: String
+    let scope: String?
     let actions: [Action]?
     let x, y: Int?
     let text, key: String?
@@ -18,6 +19,38 @@ func png(_ bitmap: NSBitmapImageRep) throws -> Data {
     guard let data = bitmap.representation(using: .png, properties: [:])
     else { throw DesktopError("capture_failed: PNG encoding") }
     return data
+}
+
+// Keep the same raster calculation for encoding and mapping input pixels.
+struct Raster {
+    let width, height: Int
+
+    init(_ width: Int, _ height: Int) {
+        let ratio = min(1.0, 1920.0 / Double(max(width, height)))
+        self.width = max(1, Int((Double(width) * ratio).rounded()))
+        self.height = max(1, Int((Double(height) * ratio).rounded()))
+    }
+
+    func resize(_ image: CGImage) throws -> NSBitmapImageRep {
+        if width == image.width && height == image.height { return NSBitmapImageRep(cgImage: image) }
+        guard let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                  bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { throw DesktopError("capture_failed: resize") }
+        ctx.interpolationQuality = .high
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        guard let scaled = ctx.makeImage() else { throw DesktopError("capture_failed: resize") }
+        return NSBitmapImageRep(cgImage: scaled)
+    }
+}
+
+func encodeScreenshot(_ bitmap: NSBitmapImageRep) throws -> Data {
+    // Preserve small, flat UI and text losslessly. Use JPEG only for a substantial saving.
+    let lossless = try png(bitmap)
+    if lossless.count > 128 * 1024,
+       let jpeg = bitmap.representation(using: .jpeg, properties: [.compressionFactor: 0.84]),
+       jpeg.count * 4 < lossless.count * 3 { return jpeg }
+    return lossless
 }
 
 // AppKit fixture: never capture the desktop or post system input.
@@ -110,12 +143,38 @@ struct Window {
     let pid: pid_t
     let id: CGWindowID
     let rect: CGRect
-    // Preserve Retina detail for compact windows. Model coordinates always
-    // refer to the exact PNG sent for this window geometry.
-    var pixelScale: CGFloat { max(rect.width, rect.height) <= 512 ? 2 : 1 }
-    var pixelWidth: Int { Int(rect.width * pixelScale) }
-    var pixelHeight: Int { Int(rect.height * pixelScale) }
+    // Request extra detail for small windows. The returned image decides the
+    // scale used for input, including all clicks in a stable-layout batch.
+    var requestedScale: Int { max(rect.width, rect.height) <= 512 ? 2 : 1 }
+    var pixelWidth: Int { Int(rect.width * CGFloat(requestedScale)) }
+    var pixelHeight: Int { Int(rect.height * CGFloat(requestedScale)) }
     var token: String { "\(pid):\(id):\(rect)" }
+
+    func captureScale(width: Int, height: Int) throws -> Int {
+        if width == pixelWidth && height == pixelHeight { return requestedScale }
+        // ScreenCaptureKit can deliver the native 1x window for a 2x request.
+        // Never infer a scale from aspect ratio alone: the image may be cropped.
+        if requestedScale == 2 && CGFloat(width) == rect.width && CGFloat(height) == rect.height {
+            return 1
+        }
+        throw DesktopError("capture_size_mismatch: expected \(pixelWidth)x\(pixelHeight), got \(width)x\(height); do not repeat input")
+    }
+
+    func screenPoint(x: Int, y: Int, scale: Int) throws -> CGPoint {
+        let raster = Raster(Int(rect.width * CGFloat(scale)), Int(rect.height * CGFloat(scale)))
+        let p = CGPoint(x: rect.minX + CGFloat(x) * rect.width / CGFloat(raster.width),
+                        y: rect.minY + CGFloat(y) * rect.height / CGFloat(raster.height))
+        guard rect.contains(p) else { throw DesktopError("Outside window") }
+        return p
+    }
+}
+
+// The Go session stores this binding privately alongside its single-use frame ID.
+// No scale or window identifier is accepted from the model.
+func inputScale(previous: String, scope: String, window: Window) throws -> Int {
+    if previous == "\(scope):1" { return 1 }
+    if previous == "\(scope):2" && window.requestedScale == 2 { return 2 }
+    throw DesktopError("window_or_document_changed: request a new screenshot")
 }
 
 func frontWindow(_ bundle: String) throws -> Window {
@@ -170,12 +229,10 @@ func checkWindowHit(_ p: CGPoint, _ w: Window) throws {
     else { throw DesktopError("click_target_obscured_or_changed") }
 }
 
-func input(_ a: Action, _ w: Window, bundle: String, fd: Int32) throws {
+func input(_ a: Action, _ w: Window, scale: Int, bundle: String, fd: Int32) throws {
     guard AXIsProcessTrusted() else { throw DesktopError("accessibility_required: enable Accessibility for xagent-node") }
     if a.action == "click", let x = a.x, let y = a.y {
-        let p = CGPoint(x: w.rect.minX + CGFloat(x) / w.pixelScale,
-                        y: w.rect.minY + CGFloat(y) / w.pixelScale)
-        guard w.rect.contains(p) else { throw DesktopError("Outside window") }
+        let p = try w.screenPoint(x: x, y: y, scale: scale)
         var hit: AXUIElement?
         var pid: pid_t = 0
         let status = AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(p.x), Float(p.y), &hit)
@@ -260,19 +317,28 @@ func checkActive(_ fd: Int32) throws {
     if poll(&p, 1, 0) != 0 { throw DesktopError("desktop_cancelled") }
 }
 
+// Retry only a transient read, using the same target. Never retry dispatch or upload.
+func captureOnceMore<T>(observe: Bool, _ read: () throws -> T) throws -> T {
+    do { return try read() }
+    catch let error as DesktopError where observe && (
+        error.message.hasPrefix("capture_failed") || error.message.hasPrefix("capture_size_mismatch")
+        || error.message == "capture_timeout"
+    ) {
+        FileHandle.standardError.write(Data("Retrying observation once after \(error.message)\n".utf8))
+        Thread.sleep(forTimeInterval: 0.12)
+        return try read()
+    }
+}
+
 @available(macOS 14.0, *)
-func capture(_ w: Window, fd: Int32) throws -> NSBitmapImageRep {
+func screenshot(fd: Int32, target: @escaping (SCShareableContent, SCStreamConfiguration) -> SCContentFilter?) throws -> CGImage {
+    try checkActive(fd)
     let done = DispatchSemaphore(value: 0)
     var image: CGImage?
     SCShareableContent.getExcludingDesktopWindows(true, onScreenWindowsOnly: true) { content, _ in
-        guard let window = content?.windows.first(where: { $0.windowID == w.id && $0.owningApplication?.processID == w.pid })
-        else { done.signal(); return }
         let config = SCStreamConfiguration()
-        config.width = w.pixelWidth
-        config.height = w.pixelHeight
         config.showsCursor = false
-        config.ignoreShadowsSingleWindow = true
-        let filter = SCContentFilter(desktopIndependentWindow: window)
+        guard let content, let filter = target(content, config) else { done.signal(); return }
         SCScreenshotManager.captureImage(contentFilter: filter, configuration: config) { result, _ in
             image = result
             done.signal()
@@ -281,14 +347,47 @@ func capture(_ w: Window, fd: Int32) throws -> NSBitmapImageRep {
     for _ in 0..<100 {
         try checkActive(fd)
         if done.wait(timeout: .now() + 0.1) == .success {
-            guard let image else { throw DesktopError("capture_failed: window unavailable") }
-            guard image.width == w.pixelWidth, image.height == w.pixelHeight else {
-                throw DesktopError("capture_size_mismatch: expected \(w.pixelWidth)x\(w.pixelHeight), got \(image.width)x\(image.height); do not repeat input")
-            }
-            return NSBitmapImageRep(cgImage: image)
+            guard let image else { throw DesktopError("capture_failed: target unavailable") }
+            return image
         }
     }
     throw DesktopError("capture_timeout")
+}
+
+@available(macOS 14.0, *)
+func capture(_ w: Window, observe: Bool, fd: Int32) throws -> (NSBitmapImageRep, Int) {
+    let (image, scale) = try captureOnceMore(observe: observe) {
+        let image = try screenshot(fd: fd) { content, config in
+            guard let window = content.windows.first(where: { $0.windowID == w.id && $0.owningApplication?.processID == w.pid })
+            else { return nil }
+            config.width = w.pixelWidth
+            config.height = w.pixelHeight
+            config.ignoreShadowsSingleWindow = true
+            return SCContentFilter(desktopIndependentWindow: window)
+        }
+        return (image, try w.captureScale(width: image.width, height: image.height))
+    }
+    return (try Raster(image.width, image.height).resize(image), scale)
+}
+
+@available(macOS 14.0, *)
+func captureDisplay(fd: Int32) throws -> Data {
+    let id = CGMainDisplayID()
+    let bounds = CGDisplayBounds(id)
+    let size = Raster(Int(bounds.width), Int(bounds.height))
+    let image = try captureOnceMore(observe: true) {
+        let image = try screenshot(fd: fd) { content, config in
+            guard let display = content.displays.first(where: { $0.displayID == id }) else { return nil }
+            config.width = size.width
+            config.height = size.height
+            return SCContentFilter(display: display, excludingWindows: [])
+        }
+        guard image.width == size.width, image.height == size.height,
+              id == CGMainDisplayID(), CGDisplayBounds(id) == bounds
+        else { throw DesktopError("capture_size_mismatch: display changed") }
+        return image
+    }
+    return try encodeScreenshot(NSBitmapImageRep(cgImage: image))
 }
 
 // Only an opaque digest is returned to Go. Titles and URLs remain local.
@@ -311,37 +410,41 @@ func observationScope(_ action: String, trusted: Bool, context: () throws -> Str
 func live(_ target: String, _ previous: String, _ action: Action, _ fd: Int32) throws -> (String, Data) {
     guard #available(macOS 14.0, *) else { throw DesktopError("desktop_requires_macos_14") }
     guard CGPreflightScreenCaptureAccess() else { throw DesktopError("screen_recording_required: run xagent-node doctor") }
+    if action.scope == "display" {
+        guard target == "frontmost", action.action == "observe" else { throw DesktopError("invalid_display_request") }
+        return ("read-only", try captureDisplay(fd: fd))
+    }
     guard let bundle = NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
           target == "frontmost" || target == bundle else { throw DesktopError("target_not_frontmost") }
     let w = try frontWindow(bundle)
     let initial = try observationScope(action.action, trusted: AXIsProcessTrusted()) { try scope(w) }
     if initial == "read-only" {
         try checkActive(fd)
-        let bitmap = try capture(w, fd: fd)
+        let (bitmap, _) = try capture(w, observe: action.action == "observe", fd: fd)
         guard try frontWindow(bundle).token == w.token else {
             throw DesktopError("window_changed_during_capture")
         }
-        return (initial, try png(bitmap))
+        return (initial, try encodeScreenshot(bitmap))
     }
     if action.action != "observe" {
-        guard previous == initial else { throw DesktopError("window_or_document_changed: request a new screenshot") }
+        let scale = try inputScale(previous: previous, scope: initial, window: w)
         let steps = action.actions ?? [action]
         for (index, step) in steps.enumerated() {
             guard try frontWindow(bundle).token == w.token, try scope(w) == initial
             else { throw DesktopError("batch_interrupted: window or document changed") }
             try checkActive(fd)
-            try input(step, w, bundle: bundle, fd: fd)
+            try input(step, w, scale: scale, bundle: bundle, fd: fd)
             let last = index == steps.count - 1
             Thread.sleep(forTimeInterval: last ? (step.action == "type" ? 0.15 : 0.45) : 0.18)
         }
     }
     guard try frontWindow(bundle).token == w.token, try scope(w) == initial
     else { throw DesktopError("window_or_document_changed_after_action") }
-    let bitmap = try capture(w, fd: fd)
+    let (bitmap, scale) = try capture(w, observe: action.action == "observe", fd: fd)
     guard try frontWindow(bundle).token == w.token, try scope(w) == initial
     else { throw DesktopError("window_or_document_changed_during_capture") }
-    if w.pixelScale > 1 { markDenseTargets(bitmap) }
-    return (initial, try png(bitmap))
+    if scale > 1 { markDenseTargets(bitmap) }
+    return ("\(initial):\(scale)", try encodeScreenshot(bitmap))
 }
 
 @_cdecl("xa_request_permissions")

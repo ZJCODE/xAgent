@@ -19,6 +19,7 @@ from ...tools.artifact_tool import (
 )
 from .computer import ComputerFrame
 from ...tools.see_image_tool import is_see_image_result, see_image_observation
+from ...tools.device_tool import COMPUTER_FAILURE
 
 
 logger = logging.getLogger(__name__)
@@ -253,16 +254,22 @@ class ToolExecutor:
             if (name == "device" and args.get("capability") == "computer"
                     and isinstance(result, dict) and result.get("status") == "success"):
                 attachments = result.get("attachments") or []
-                if len(attachments) == 1 and attachments[0].get("mime_type") == "image/png":
-                    notice = self._queue_see_image_path(attachments[0]["path"])
+                if len(attachments) == 1 and attachments[0].get("mime_type") in {"image/png", "image/jpeg"}:
+                    path = attachments[0].get("path", "")
+                    notice = self._queue_see_image_path(path)
+                    # Only the workspace path is needed for explicit attach_artifact delivery.
+                    result = dict(result, attachments=[{"path": path, "mime_type": attachments[0]["mime_type"]}])
                     data = result.get("data")
                     if notice:
-                        result["vision_error"] = notice
+                        result["vision_error"] = f"{notice} {COMPUTER_FAILURE}"
                     elif (isinstance(data, dict) and data.get("read_only") is True
                           and args.get("device_id") == result.get("device_id") and args.get("action") == "call"):
                         self.desktop_device = args["device_id"]
                         self.computer_frame = None
                         result["vision"] = (
+                            "Main display screenshot. Inspect it directly. Read-only by design. "
+                            "Observe the frontmost window separately before any input."
+                            if data.get("target") == "display" else
                             "The latest screenshot is read-only. Inspect it directly. No desktop input is available. "
                             "If control was requested, stop and ask the Mac user to run ~/.local/bin/xagent-node doctor."
                         )
@@ -280,7 +287,7 @@ class ToolExecutor:
                             initial_screen=(args.get("params") or {}).get("action", "observe") == "observe",
                         )
                 else:
-                    result["vision_error"] = "Missing screenshot. Stop and do not repeat input."
+                    result["vision_error"] = f"Missing screenshot. {COMPUTER_FAILURE}"
             if is_see_image_result(result):
                 notice = self._queue_see_image_path(str(result.get("path") or ""))
                 preview = output = notice or see_image_observation(result)

@@ -22,7 +22,7 @@ func TestChangeMode(t *testing.T) {
 		t.Fatal(err)
 	}
 	restart := func() error { return errors.New("restart failed") }
-	if updateModeWithConsent("node.json", "full", restart, func(string) (bool, error) { return true, nil }) == nil {
+	if updateModeWithConsent("node.json", "full", restart, func(string) (desktopGrant, error) { return desktopGrant{window: true}, nil }) == nil {
 		t.Fatal("restart failure ignored")
 	}
 	if updateMode("node.json", "invalid", func() error { return nil }) == nil {
@@ -132,15 +132,25 @@ func TestDesktopConsentPersistsAndRevokes(t *testing.T) {
 	if err := os.WriteFile("node.json", data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	count := 0
-	for _, mode := range []string{"full", "full", "operator"} {
-		err := updateModeWithConsent("node.json", mode, func() error { return nil }, func(string) (bool, error) { count++; return true, nil })
+	for _, test := range []struct {
+		mode         string
+		allowDisplay bool
+	}{
+		{"full", true}, {"full", false}, {"full", true}, {"operator", false},
+	} {
+		prompts := 0
+		err := updateModeWithConsent("node.json", test.mode, func() error { return nil }, func(string) (desktopGrant, error) {
+			prompts++
+			return desktopGrant{window: true, display: test.allowDisplay}, nil
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
 		b, err := os.ReadFile("node.json")
 		var got config
-		if err != nil || json.Unmarshal(b, &got) != nil || got.ID != c.ID || got.Token != c.Token || got.hasManagedDesktop() != (mode == "full") || count != 1 {
+		full := test.mode == "full"
+		if err != nil || json.Unmarshal(b, &got) != nil || got.ID != c.ID || got.Token != c.Token ||
+			got.hasManagedDesktop() != full || got.DisplayAllowed != test.allowDisplay || (prompts == 1) != full {
 			t.Fatal("wrong grant, identity, or prompt count")
 		}
 	}

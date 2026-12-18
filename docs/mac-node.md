@@ -73,10 +73,17 @@ paired entry in Devices to revoke its credential as well.
 ## Computer Use
 
 Live control requires macOS 14 or newer. Select **Shell & desktop** (`full`)
-and type `ALLOW` in the Mac terminal when pairing. Press Return to keep shell
-access without desktop control. Observer and operator have no desktop access.
-All users of the Agent share the grant. They can capture and control the
-frontmost window without additional approval until you revoke access.
+and choose one grant in the Mac terminal when pairing.
+
+- Press Return for shell only.
+- Type `ALLOW` for shell plus capture and control of the frontmost window.
+- Type `ALLOW DISPLAY` to also permit read-only screenshots of the entire
+  main display, including other apps and notifications.
+
+To change your choice, run `~/.local/bin/xagent-node mode full` locally.
+Choosing `ALLOW` again removes display capture. Upgrading never expands an
+existing grant. Observer and operator have no desktop access.
+All users of the Agent share the grant without additional prompts.
 Screenshots are saved in the Agent workspace and sent to the configured model.
 Only use this with trusted Agent users and a dedicated account.
 
@@ -107,6 +114,25 @@ The Node checks the window before and after capture. If it cannot establish a
 safe input context it returns `read_only: true` without a frame ID. No click,
 typing, keypress or batch can use this image. Observe again after granting
 Accessibility. Full mode still includes arbitrary shell access.
+
+For an explicit full-screen request, use `{"action":"observe","scope":"display"}`
+only when advertised. The main display always returns `read_only: true`
+and `target: "display"`. This invalidates the previous window frame. Request
+a new window observation before input. A window error never switches to display.
+
+### Screenshot transport and delivery
+
+The Mac caps the long edge at 1920 pixels. It keeps PNG for small images.
+Above 128 KiB it uses JPEG at quality 0.84 if that saves more than 25%.
+The Node uploads the binary once with a SHA-256 checksum to the authenticated
+Gateway media endpoint. Only an attachment reference travels over WebSocket.
+The model sees the latest image for that device. Earlier files can remain in
+the workspace. When the user requests delivery, call `attach_artifact` with
+the returned attachment path to send that same file.
+
+Transient capture failures during observation get one retry on the same target.
+Input and post-input capture are never replayed. Stop and report remaining errors.
+Do not use shell capture, Base64 chunks or temporary upload servers as a fallback.
 
 ### Code signing
 
@@ -157,7 +183,7 @@ a new screenshot. This is not a sandbox. Input can have effects even when captur
 ### Action contract
 
 Use `device(action="call", device_id=..., capability="computer", params=...)`.
-Omit params or pass `{}` to observe. Each input or batch returns a fresh image. Successful interactive results contain a PNG attachment
+Omit params or pass `{}` to observe. Each input or batch returns a fresh image. Successful interactive results contain a PNG or JPEG attachment
 queued automatically for vision and `data.frame_id`, `width`, `height` and
 `target`. The Agent binds the latest frame to the next computer action. Direct Gateway clients must supply the ID once per action or batch.
 
@@ -169,8 +195,8 @@ Coordinates are pixels from the image's top left. Live windows also accept
 `type` with single-line `text` and `keypress` with `key` (enter, tab, escape,
 backspace). Stop on errors and never replay uncertain input. The Node knows
 nothing about providers. A future Responses computer adapter can translate
-supported actions to these steps and return the last PNG with the provider's
-call ID. Native computer calls and automatic retries are not implemented.
+supported actions to these steps and return the last screenshot with the provider's
+call ID. Native provider computer calls are not implemented.
 
 ### Stable-layout batches
 
@@ -186,7 +212,7 @@ The Node checks the entire list before input. Enter can only be last. Nested
 batches and intermediate screenshots are invalid. Between actions the Mac
 checks the foreground window, its geometry, available Accessibility window
 title and document attributes, and dialogs. A page can change without any of
-those signals. Split at navigation and layout changes. Check the final PNG;
+those signals. Split at navigation and layout changes. Check the final image.
 `dispatched` counts input actions, not confirmed effects. After interruption
 some actions may already have run. Never retry the list automatically.
 
@@ -199,10 +225,12 @@ A disconnect cancels pending input. Failed commands are never replayed.
 Target selection is visual across applications. Window and process checks
 use Accessibility for authorization and input safety only. No button names,
 control trees or app-specific keys are supplied to the model. For windows up
-to 512 points on the long side, the node renders at two pixels per point
-and converts clicks back to points. On screenshots of those windows,
+to 512 points on the long side, the node requests two pixels per point.
+If capture returns the exact 1× window instead, it keeps the native image.
+Clicks use the scale of the frame that the model saw. Cropped or unexpectedly
+scaled images are rejected. On 2× screenshots,
 it labels clusters of similar solid-color tiles with their center coordinates
-in cyan. These hints use only PNG pixels and can miss targets or cover detail.
+in cyan. These hints use only screenshot pixels and can miss targets or cover detail.
 Post-action frames retain these hints for the next step.
 
 With no explicit provider reasoning setting, DeepSeek Flash can skip thinking

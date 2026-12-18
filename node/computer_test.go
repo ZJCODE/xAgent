@@ -3,10 +3,15 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"github.com/gorilla/websocket"
 	"image"
+	"image/jpeg"
 	"image/png"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -217,5 +222,96 @@ func TestReadOnlyCaptureCannotAuthorizeInput(t *testing.T) {
 	}
 	if captures != 1 {
 		t.Fatal("input dispatched after read-only capture")
+	}
+}
+
+func TestDisplayConsentAndJPEGUpload(t *testing.T) {
+	if platform != "mac" {
+		t.Skip("Mac only")
+	}
+	old := nativeStep
+	defer func() { nativeStep = old }()
+	var img bytes.Buffer
+	if err := jpeg.Encode(&img, image.NewRGBA(image.Rect(0, 0, 48, 32)), nil); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	nativeStep = func(_ context.Context, target, previous string, raw []byte) ([]byte, error) {
+		calls++
+		if target != frontmost || !bytes.Contains(raw, []byte(`"scope":"display"`)) {
+			t.Fatal(target, string(raw))
+		}
+		return append([]byte("read-only\n"), img.Bytes()...), nil
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		contents, err := io.ReadAll(r.Body)
+		if err != nil || !bytes.Equal(contents, img.Bytes()) || r.Method != "PUT" || !strings.HasPrefix(r.URL.Path, "/a/alpha/api/device-media/mac-test/") ||
+			r.URL.Query().Get("filename") != "screen.jpg" || r.Header.Get("Content-Type") != "image/jpeg" || r.Header.Get("Authorization") != "Bearer dvc_test" ||
+			r.Header.Get("X-Content-SHA256") != fmt.Sprintf("%x", sha256.Sum256(contents)) {
+			t.Error("incorrect binary upload")
+		}
+		w.WriteHeader(201)
+	}))
+	defer server.Close()
+	c := config{URL: "ws" + strings.TrimPrefix(server.URL, "http") + "/a/alpha", ID: "mac-test", Mode: "full", Token: "dvc_test", DesktopAllowed: true}
+	d := desktopSession{ctx: context.Background(), target: frontmost, scope: "previous", frame: "active", width: 24, height: 24, expires: time.Now().Add(time.Minute)}
+	checkScope := func(want bool) {
+		t.Helper()
+		caps := c.registrationCapabilities()
+		props := caps[len(caps)-1]["parameters"].(object)["properties"].(object)
+		if (props["scope"] != nil) != want {
+			t.Fatal("incorrect advertised scope")
+		}
+	}
+	checkScope(false)
+	observe := json.RawMessage(`{"action":"observe","scope":"display"}`)
+	if _, _, err := d.step(c, observe); err == nil || !strings.Contains(err.Error(), "display_not_allowed") {
+		t.Fatal(err)
+	}
+	c.DisplayAllowed = true
+	checkScope(true)
+	for _, raw := range []string{
+		`{"scope":"all"}`,
+		`{"scope":"display","frame_id":"active"}`,
+		`{"scope":"display","action":"click","frame_id":"active","x":1,"y":1}`,
+		`{"action":"batch","frame_id":"active","actions":[{"action":"click","x":0,"y":0,"scope":"display"},{"action":"type","text":"x"}]}`,
+	} {
+		if _, _, err := d.step(c, json.RawMessage(raw)); err == nil {
+			t.Fatal(raw)
+		}
+	}
+	c.desktop = &d
+	if _, _, err := d.step(c, observe); err == nil {
+		t.Fatal("foreground device gained display access")
+	}
+	c.desktop = nil
+	if calls != 0 {
+		t.Fatal("unauthorized capture")
+	}
+	result, id, err := d.step(c, observe)
+	if err != nil || id == "" || result["target"] != "display" || result["read_only"] != true || result["frame_id"] != nil ||
+		result["width"] != 48 || result["height"] != 32 || d.frame != "" {
+		t.Fatal(result, err)
+	}
+	if _, _, err := d.step(c, json.RawMessage(`{"action":"type","text":"x","frame_id":"active"}`)); err == nil || calls != 1 {
+		t.Fatal("stale input after display observation")
+	}
+}
+
+func TestFailedPostInputCaptureNeverReplays(t *testing.T) {
+	old := nativeStep
+	defer func() { nativeStep = old }()
+	calls := 0
+	nativeStep = func(context.Context, string, string, []byte) ([]byte, error) {
+		calls++
+		return nil, errors.New("capture_failed")
+	}
+	d := desktopSession{ctx: context.Background(), target: frontmost, frame: "active", expires: time.Now().Add(time.Minute)}
+	raw := json.RawMessage(`{"action":"type","frame_id":"active","text":"x"}`)
+	if _, _, err := d.step(config{}, raw); err == nil || !strings.Contains(err.Error(), "never replay") {
+		t.Fatal(err)
+	}
+	if _, _, err := d.step(config{}, raw); err == nil || calls != 1 {
+		t.Fatal("replayed input")
 	}
 }

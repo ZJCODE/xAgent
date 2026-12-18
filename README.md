@@ -9,6 +9,12 @@ An Agent remains the same individual across conversations with one or many peopl
 
 Interact with your agents through the terminal, Web UI, voice, Weixin, or Feishu, and manage them from a unified interactive launcher.
 
+## What changed in 0.5.28
+
+This release bundles Mac and Linux Node 1.0.1 for arm64 and amd64. Upgrade the Agent first, then run `xagent-node update`. Mac Node now handles compact windows captured at either 1× or 2× and maps clicks to the image the model saw. A transient observation failure gets one retry without replaying input.
+
+Mac screenshots travel through the Device Gateway as PNG or JPEG with a SHA-256 checksum. The model sees the latest frame for each device and can return the same file as an attachment on request. To allow read-only capture of the entire main display in addition to frontmost window control, run `~/.local/bin/xagent-node mode full` locally and choose `ALLOW DISPLAY`. Upgrading preserves the existing grant. See the [Mac Node guide](https://github.com/ZJCODE/xAgent/blob/main/docs/mac-node.md).
+
 ## What changed in 0.5.27
 
 **Upgrade the Agent and Nodes together for this release.** The new registration handshake requires both sides to acknowledge the connection. Mac and Linux Nodes now have independent versions starting at 1.0.0. Once installed, use `xagent-node update` to upgrade in place and `xagent-node doctor` to diagnose connection and permission problems. The Devices panel provides the commands for each platform.
