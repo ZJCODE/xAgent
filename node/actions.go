@@ -33,7 +33,7 @@ func policy(mode string) (string, string, []operation) {
 			[]operation{{"list", "path"}, {"read", "path"}, {"write", "path content"}}
 	case "full":
 		return "shell",
-			"Execute /bin/sh in the workspace. After 2s the same process continues in background (1h limit). Use status or cancel with job_id, never rerun. Combined output limited to 8192 bytes.",
+			"Execute /bin/sh in the workspace. After 2s the same process continues in background (1h limit). Use status or cancel with job_id, never rerun. Combined output limited to 8192 bytes. Use exec with command and/or attachments. Files upload after exit 0. Omit command for existing files.",
 			[]operation{{"exec", "command"}, {"status", "job_id"}, {"cancel", "job_id"}}
 	default:
 		return "", "", nil
@@ -52,7 +52,15 @@ func capabilities(mode string) []object {
 		for _, k := range fields {
 			props[k] = object{"type": "string"}
 		}
-		variants = append(variants, object{"properties": props, "required": append([]string{"action"}, fields...), "additionalProperties": false})
+		variant := object{"properties": props, "required": append([]string{"action"}, fields...), "additionalProperties": false}
+		if op.name == "exec" {
+			variant["required"] = []string{"action"}
+			variant["anyOf"] = []object{{"required": []string{"command"}}, {"required": []string{"attachments"}}}
+			props["command"] = object{"type": "string", "minLength": 1}
+			props["attachments"] = object{"type": "array", "minItems": 1, "items": object{"type": "string", "minLength": 1}, "uniqueItems": true,
+				"description": "Regular files relative to the workspace or absolute paths. No globs or .. components."}
+		}
+		variants = append(variants, variant)
 	}
 	return []object{{"name": name, "description": description, "parameters": object{"type": "object", "oneOf": variants}}}
 }
@@ -62,30 +70,44 @@ func (n *node) execute(cmd command) (object, error) {
 	if name == "" || name != cmd.Capability {
 		return nil, errors.New("capability disabled by local policy")
 	}
-	var p map[string]*string
-	if json.Unmarshal(cmd.Params, &p) != nil || p["action"] == nil {
-		return nil, errors.New("expected action and string arguments")
+	var p object
+	if json.Unmarshal(cmd.Params, &p) != nil {
+		return nil, errors.New("expected object")
 	}
 	for _, op := range ops {
-		if *p["action"] != op.name {
+		if p["action"] != op.name {
 			continue
 		}
 		fields := strings.Fields(op.fields)
+		var paths []string
+		if raw, ok := p["attachments"]; ok && op.name == "exec" {
+			var err error
+			paths, err = n.media.paths(raw)
+			if err != nil {
+				return nil, err
+			}
+			delete(p, "attachments")
+			if len(p) == 1 {
+				return n.start("", cmd.ID, 2*time.Second, paths...)
+			}
+		}
 		if len(p) != len(fields)+1 {
 			return nil, errors.New("invalid arguments")
 		}
 		for _, k := range fields {
-			if p[k] == nil || (k != "content" && strings.TrimSpace(*p[k]) == "") {
+			v, ok := p[k].(string)
+			if !ok || (k != "content" && strings.TrimSpace(v) == "") {
 				return nil, errors.New("missing " + k)
 			}
 		}
 		switch op.name {
 		case "exec":
-			return n.start(*p["command"], cmd.ID, 2*time.Second)
+			return n.start(p["command"].(string), cmd.ID, 2*time.Second, paths...)
 		case "status", "cancel":
-			return n.lookup(*p["job_id"], op.name == "cancel")
+			return n.lookup(p["job_id"].(string), op.name == "cancel")
 		default:
-			return workspace(op.name, *p["path"], p["content"])
+			content, _ := p["content"].(string)
+			return workspace(op.name, p["path"].(string), &content)
 		}
 	}
 	return nil, errors.New("unsupported action")

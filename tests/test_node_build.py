@@ -17,7 +17,7 @@ class NodeBuildTests(unittest.TestCase):
     def test_platform_inputs_are_independent(self):
         original = build.digest
         for name, affected in (
-            ("version_darwin.go", ["darwin"]), ("main.swift", ["darwin"]),
+            ("version_darwin.go", ["darwin"]),
             ("service_linux.go", ["linux"]), ("version_linux.go", ["linux"]),
             ("main.go", ["linux", "darwin"]), ("main_test.go", []), ("pyproject.toml", []),
         ):

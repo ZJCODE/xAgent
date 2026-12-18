@@ -3,7 +3,7 @@
 Hardware and software devices connect directly to the Agent's existing API,
 execute capabilities they declare, and report environmental events. Each device
 uses its own WebSocket; chat continues on `/ws/chat` with its existing protocol. One Agent process and one
-API port host both routes. There is no separate Gateway or HTTP execution client.
+API port host both routes. The optional Device Gateway forwards these routes under `/a/{agent}/`.
 
 New devices pair at runtime. Pairing makes a device eligible to connect and
 execute capabilities. Every user who interacts with this Agent can discover
@@ -475,6 +475,41 @@ if the pong does not arrive within 10 seconds. The Devices page polls every
 5 seconds, so an abrupt network loss normally appears offline within roughly
 25 seconds. Devices must respond to WebSocket transport pings, even when idle.
 
+### Return files from a Mac or Linux Node
+
+In full mode call the device's `shell` capability with `action="exec"`.
+Use exact file paths relative to the Node workspace or absolute paths readable
+by the service account. Shell expansion applies only to `command`. Files stay
+on the Node. For example, generate a report and return it in one request.
+
+```json
+{"action":"exec","command":"uname -a > system.txt","attachments":["system.txt"]}
+```
+
+To collect existing files, omit `command`. The Node opens the files directly.
+
+```json
+{"action":"exec","attachments":["system.txt","results/report.pdf"]}
+```
+
+The Node checks the request before execution, then opens files only after
+the command exits successfully. Use unique output names and ensure a failing
+producer exits nonzero. Each file must be a nonempty regular file. Final
+symlinks, parent traversal and relative paths escaping the workspace are rejected.
+The Agent supplies count, size and time limits in `node_ready.media` and
+checks quota and ownership on every upload. The Node sends files serially to
+the [media endpoint](#upload-a-photo-recording-or-file) with SHA-256.
+A transient upload failure gets one retry with the same ID inside the upload
+deadline. The command runs once.
+
+If execution or upload takes over two seconds, use
+`{"action":"status","job_id":"…"}`. The completed result keeps successful
+attachment references across polls and reconnects. Check `data.state` and
+`data.exit_code` for execution, `data.attachment_errors` for individual
+upload failures (zero-based input indices), and `attachment_error` for a
+resolution error. Retry only failed files with an attachments-only request.
+Cancelling during upload preserves the completed command's exit status.
+
 ### Upload a photo, recording, or file
 
 Media travels as raw binary over HTTP(S); the existing device WebSocket carries
@@ -549,8 +584,10 @@ Files reside in `assets/inbound/devices/` within the Agent workspace. Original
 files are preserved. The Agent can use `see_image(path=...)` to inspect a stored
 photo on its current turn, and `attach_artifact(path=...)` when it chooses to
 deliver a file through Web, Weixin, or another supported channel.
-Receiving an attachment does not automatically inject a photo into vision or
-send it to users. Audio/video are stored attachments; transcription and video
+For `shell` results the Agent opens PNG, JPEG and WebP images automatically
+for vision models within the normal image budget. Other files stay in the
+workspace. Delivery to a user requires an explicit `attach_artifact` call.
+Audio/video are stored attachments. Transcription and video
 understanding are separate capabilities. Events still only update shared
 environmental context, without starting a conversation or sending a reply.
 

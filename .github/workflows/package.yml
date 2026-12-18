@@ -11,8 +11,8 @@ jobs:
         with:
           go-version: '1.26.x'
           cache-dependency-path: node/go.sum
-      - run: swiftc -parse-as-library node/desktop/main.swift node/desktop/ClickTests.swift -o "$RUNNER_TEMP/click-tests" && "$RUNNER_TEMP/click-tests"
-      - run: scripts/build-mac-computer.sh "$(go env GOARCH)" unused test
+      - run: go test -race ./...
+        working-directory: node
       - id: node-key
         run: echo "key=$(scripts/build-nodes.sh darwin --cache-key)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v4

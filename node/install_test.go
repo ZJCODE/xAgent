@@ -22,7 +22,7 @@ func TestChangeMode(t *testing.T) {
 		t.Fatal(err)
 	}
 	restart := func() error { return errors.New("restart failed") }
-	if updateModeWithConsent("node.json", "full", restart, func(string) (desktopGrant, error) { return desktopGrant{window: true}, nil }) == nil {
+	if updateMode("node.json", "full", restart) == nil {
 		t.Fatal("restart failure ignored")
 	}
 	if updateMode("node.json", "invalid", func() error { return nil }) == nil {
@@ -122,40 +122,6 @@ func TestReinstall(t *testing.T) {
 	}
 }
 
-func TestDesktopConsentPersistsAndRevokes(t *testing.T) {
-	if nativeStep == nil {
-		t.Skip("requires native build")
-	}
-	t.Chdir(t.TempDir())
-	c := config{URL: "ws://localhost:8015", ID: platform + "-" + randomID(), Mode: "full", Token: "dvc_old"}
-	data, _ := json.Marshal(c)
-	if err := os.WriteFile("node.json", data, 0600); err != nil {
-		t.Fatal(err)
-	}
-	for _, test := range []struct {
-		mode         string
-		allowDisplay bool
-	}{
-		{"full", true}, {"full", false}, {"full", true}, {"operator", false},
-	} {
-		prompts := 0
-		err := updateModeWithConsent("node.json", test.mode, func() error { return nil }, func(string) (desktopGrant, error) {
-			prompts++
-			return desktopGrant{window: true, display: test.allowDisplay}, nil
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		b, err := os.ReadFile("node.json")
-		var got config
-		full := test.mode == "full"
-		if err != nil || json.Unmarshal(b, &got) != nil || got.ID != c.ID || got.Token != c.Token ||
-			got.hasManagedDesktop() != full || got.DisplayAllowed != test.allowDisplay || (prompts == 1) != full {
-			t.Fatal("wrong grant, identity, or prompt count")
-		}
-	}
-}
-
 func TestInstallBinaryReuse(t *testing.T) {
 	t.Chdir(t.TempDir())
 	image := []byte("original")
@@ -176,20 +142,5 @@ func TestInstallBinaryReuse(t *testing.T) {
 	changed, _ := os.Stat("node")
 	if os.SameFile(before, changed) {
 		t.Fatal("different binary was reused")
-	}
-}
-
-func TestPermissionRequestIsLocalAndSingleUse(t *testing.T) {
-	t.Chdir(t.TempDir())
-	for _, id := range []string{"old", "current"} {
-		if err := os.WriteFile("node.json.permissions", []byte(id), 0600); err != nil {
-			t.Fatal(err)
-		}
-		if consumePermissionRequest("node.json", "current") != (id == "current") {
-			t.Fatal(id)
-		}
-		if consumePermissionRequest("node.json", "current") {
-			t.Fatal("repeated request")
-		}
 	}
 }

@@ -541,6 +541,9 @@ class DeviceService:
         if registration.metadata.get("kind") in ("linux-node", "mac-node"):
             await asyncio.wait_for(websocket.send_json({
                 "type": "node_ready", "device_id": registration.device_id,
+                "media": self.config.media.model_dump(include={
+                    "max_attachments", "max_image_bytes", "max_file_bytes", "max_message_bytes", "upload_timeout_seconds",
+                }) if self.media is not None else None,
             }), timeout=5)
             if not self.accepting or registration.device_id not in self.credentials.digests:
                 raise ValueError("Registration cancelled")

@@ -29,8 +29,6 @@ def source(platform):
     other = "linux" if platform == "darwin" else "darwin"
     files = [p for p in NODE.glob("*.go") if not p.name.endswith(("_test.go", f"_{other}.go"))]
     files += [NODE / "go.mod", NODE / "go.sum", ROOT / "scripts/node_build.py"]
-    if platform == "darwin":
-        files += [NODE / "desktop/main.swift", ROOT / "scripts/build-mac-computer.sh"]
     inputs = [(p.relative_to(ROOT).as_posix(), digest(p)) for p in sorted(files)]
     return {"platform": platform, "version": match[1],
             "source": hashlib.sha256(json.dumps(inputs).encode()).hexdigest()}
@@ -102,12 +100,15 @@ def build(platform, force=False, wheel=None):
                 output.with_suffix(".json").replace(binary.with_suffix(".json"))
                 continue
             print("Building", label, flush=True)
+            subprocess.run(["go", "build", "-buildvcs=false", "-mod=readonly", "-trimpath",
+                            "-ldflags=-s -w", "-o", output, "."], cwd=NODE, check=True,
+                           env=dict(os.environ, CGO_ENABLED="0", GOOS=platform, GOARCH=arch))
             if platform == "darwin":
-                subprocess.run([ROOT / "scripts/build-mac-computer.sh", arch, output], check=True)
-            else:
-                subprocess.run(["go", "build", "-buildvcs=false", "-mod=readonly", "-trimpath",
-                                "-ldflags=-s -w", "-o", output, "."], cwd=NODE, check=True,
-                               env=dict(os.environ, CGO_ENABLED="0", GOOS="linux", GOARCH=arch))
+                signer = os.getenv("XAGENT_MAC_SIGN_IDENTITY") or "-"
+                extra = ["--options", "runtime", "--timestamp"] if signer != "-" else []
+                subprocess.run(["codesign", "--force", "-s", signer, "--identifier", "com.xagent.node",
+                                *extra, output], check=True)
+                subprocess.run(["codesign", "--verify", "--strict", output], check=True)
             manifest = output.with_suffix(".json")
             manifest.write_text(json.dumps(dict(expected, sha256=digest(output)), sort_keys=True) + "\n")
             output.replace(binary)

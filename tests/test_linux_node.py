@@ -27,7 +27,9 @@ class ComputerNodeTests(unittest.IsolatedAsyncioTestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        self.service = DeviceService(DeviceConfig(), self.root / "credentials.json")
+        self.workspace = self.root / "workspace"
+        self.workspace.mkdir()
+        self.service = DeviceService(DeviceConfig(), self.root / "credentials.json", workspace=self.workspace)
         self.service.start()
         self.app = FastAPI()
         self.events = AsyncMock()
@@ -110,7 +112,9 @@ cat "$SOURCE" > "$5"
             self.service.credentials.add("linux-test", "secret")
             with client.websocket_connect("/ws/devices/linux-test", headers={"Authorization": "Bearer secret"}) as ws:
                 ws.send_json({"type": "register", "device_id": "linux-test", "metadata": {"kind": "linux-node"}})
-                self.assertEqual(ws.receive_json(), {"type": "node_ready", "device_id": "linux-test"})
+                ready = ws.receive_json()
+                self.assertEqual((ready["type"], ready["device_id"]), ("node_ready", "linux-test"))
+                self.assertEqual(ready["media"]["max_file_bytes"], self.service.config.media.max_file_bytes)
                 ws.send_json({"type": "node_metrics", "metrics": {"cpus": 4, "load": 1.0}})
                 ws.send_json({"type": "event", "event_type": "test", "event_id": "1", "context": "barrier"})
                 for _ in range(100):
@@ -120,25 +124,6 @@ cat "$SOURCE" > "$5"
                 self.events.assert_awaited_once()
                 row = self.service.list_devices()["devices"][0]
                 self.assertEqual(row["metadata"]["metrics"], {"cpus": 4, "load": 1.0})
-
-    def test_mac_permission_refresh_without_reconnection(self):
-        self.service.credentials.add("mac-test", "secret")
-        with TestClient(self.app) as client:
-            with client.websocket_connect("/ws/devices/mac-test", headers={"Authorization": "Bearer secret"}) as ws:
-                ws.send_json({"type": "register", "device_id": "mac-test",
-                              "metadata": {"kind": "mac-node", "mode": "full", "version": "1.0.0"}})
-                self.assertEqual(ws.receive_json(), {"type": "node_ready", "device_id": "mac-test"})
-                for allowed in (False, True, False):
-                    desktop = {"accessibility": allowed, "screen_recording": allowed, "supported": True}
-                    ws.send_json({"type": "node_metrics", "metrics": {"cpus": 4}, "desktop": desktop})
-                    for _ in range(100):
-                        rows = self.service.list_devices()["devices"]
-                        if rows and rows[0]["metadata"].get("desktop") == desktop:
-                            break
-                        time.sleep(0.01)
-                    self.assertEqual(rows[0]["metadata"]["desktop"], desktop)
-                    self.assertEqual(rows[0]["metadata"]["version"], "1.0.0")
-                self.events.assert_not_awaited()
 
     @unittest.skipUnless(os.environ.get("XAGENT_NODE_TEST_BINARY"), "build the Go test binary first")
     async def test_live_node(self):
@@ -167,27 +152,37 @@ cat "$SOURCE" > "$5"
                         device_id="linux-test", capability=capability, params=params,
                     ))
                     self.assertEqual(response["status"], "success", response)
-                    return response["data"]
+                    return response
 
                 while "linux-test" not in self.service.devices:
                     self.assertIsNone(process.returncode)
                     await asyncio.sleep(0.01)
                 def check_registration():
-                    rows = self.service.list_devices(capability="computer")["devices"]
-                    self.assertEqual([row["device_id"] for row in rows],
-                                     ["linux-test"] if os.environ.get("XAGENT_TEST_MAC_DESKTOP") else [])
+                    row = self.service.list_devices()["devices"][0]
+                    self.assertEqual([cap["name"] for cap in row["capabilities"]], ["shell"])
 
                 check_registration()
                 self.assertFalse(self.service.authenticate("other", "Bearer " + code))
                 row = self.service.list_devices()["devices"][0]
                 self.assertRegex(row["metadata"]["version"], r"^\d+\.\d+\.\d+$")
                 self.assertGreater(row["metadata"]["metrics"]["cpus"], 0)
-                self.assertEqual([cap["name"] for cap in row["capabilities"]],
-                                 ["shell", "computer"] if os.environ.get("XAGENT_TEST_MAC_DESKTOP") else ["shell"])
                 quick = await call("shell", action="exec", command="printf world")
-                self.assertEqual(quick["output"], "world")
-                self.assertNotIn("job_id", quick)
-                job = await call("shell", action="exec", command="printf ok >> marker; sleep 3; cat marker")
+                self.assertEqual(quick["data"]["output"], "world")
+                self.assertNotIn("job_id", quick["data"])
+                sample = bytes(range(256)) * 100
+                (self.root / "测试 & #.bin").write_bytes(sample)
+                files = await call("shell", action="exec", attachments=["测试 & #.bin", "missing"])
+                self.assertEqual(files["data"]["attachment_errors"][0]["index"], 1)
+                self.assertEqual(files["data"]["exit_code"], 0)
+                self.assertNotIn("base64", str(files))
+                item, = files["attachments"]
+                self.assertEqual(item["sha256"], hashlib.sha256(sample).hexdigest())
+                self.assertEqual((self.workspace / item["path"]).read_bytes(), sample)
+                failed = await call("shell", action="exec", command="exit 42", attachments=["测试 & #.bin"])
+                self.assertEqual(failed["data"]["exit_code"], 42)
+                self.assertNotIn("attachments", failed)
+                job = (await call("shell", action="exec", command="printf ok >> marker; sleep 3; cat marker",
+                                  attachments=["marker"]))["data"]
                 self.assertEqual(job["state"], "running")
                 while not self.events.await_count:
                     await asyncio.sleep(0.01)
@@ -196,7 +191,12 @@ cat "$SOURCE" > "$5"
                 while self.service.devices.get("linux-test", old) is old:
                     await asyncio.sleep(0.01)
                 check_registration()
-                self.assertEqual((await call("shell", action="status", job_id=job["job_id"]))["output"], "ok")
+                done = await call("shell", action="status", job_id=job["job_id"])
+                self.assertEqual(done["data"]["output"], "ok")
+                item, = done["attachments"]
+                self.assertEqual((self.workspace / item["path"]).read_bytes(), b"ok")
+                repeated = await call("shell", action="status", job_id=job["job_id"])
+                self.assertEqual(done["attachments"], repeated["attachments"])
                 await self.service.revoke("linux-test")
                 self.assertEqual(await process.wait(), 0)
             finally:

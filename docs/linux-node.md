@@ -10,7 +10,8 @@ The command tries GitHub for the installer first. If the download fails or
 takes over five seconds, it uses the copy bundled with the Agent. Neither
 download URL includes the pairing code. Use a trusted WSS endpoint. Forward
 `GET /api/linux-node`, `GET /api/linux-node/{arch}.sha256`,
-`GET /api/linux-node/{arch}` and WebSocket upgrades for `/ws/devices/{device_id}`
+`GET /api/linux-node/{arch}`, attachment PUTs under `/api/device-media/`
+and WebSocket upgrades for `/ws/devices/{device_id}`
 to the Agent API. Only expose the routes you need. The command obtains the
 binary from that same origin over HTTPS and checks its SHA-256 against the
 digest supplied by that Agent. Use a trusted UI connection.
@@ -68,6 +69,14 @@ omit output. An Agent timeout or device removal does not cancel work.
 Cancellation targets the original process group. Stop the service to end
 all remaining work, including detached children.
 
+### Returning files
+
+Use [Shell attachments](device-execution.md#return-files-from-a-mac-or-linux-node)
+to return existing or generated files. The working directory is
+`/var/lib/xagent-node`. The service sees its own private `/tmp` and cannot
+read protected home directories. Capturing a screen requires a capture tool
+and access to a graphical session. The default system service has no such session.
+
 ## Local administration
 
 ```sh
@@ -105,9 +114,8 @@ does not reconnect within 25 seconds the updater restores the original executabl
 and restarts the service. Check with `sudo xagent-node doctor` on Linux.
 
 Both sides use the same registration contract. The Agent sends `node_ready`
-with the device ID after accepting the registered credentials. A Node waits for
-this acknowledgement before serving commands. Agent and Node builds predating
-this protocol need to be replaced together at rollout.
+with the device ID and media limits after accepting the registration.
+Use matching builds when rolling out protocol changes.
 
 ## Independent Node releases
 
@@ -134,7 +142,7 @@ valid single-use code. Keep existing paired devices installed for Agent-only upd
 
 Use Go 1.26+ and run `scripts/build-nodes.sh linux` for Linux clients.
 To build all clients before packaging xAgent, run `scripts/build-nodes.sh`
-on macOS with Swift installed. The Mac builds link the native Swift desktop code directly. All four Linux and Mac binaries are generated under
+on macOS with `codesign`. All four Linux and Mac binaries are generated under
 `xagent/integrations/devices/bin/`. CI builds them before the Python
 distribution. For local integration testing on Linux or macOS:
 

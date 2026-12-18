@@ -43,8 +43,8 @@ export function ComputerNodeSetup({ status, pairing, id, cancel }: {
       detail: t("仅查看负载、内存和磁盘用量", "Check system load, memory and disk usage.") },
     { value: "operator", icon: FolderOpen, label: t("工作目录", "Workspace"),
       detail: t("仅可在工作目录内列出、读取和新建文件", "List, read and create workspace files only.") },
-    { value: "full", icon: Terminal, label: mac ? t("Shell 与桌面", "Shell & desktop") : t("Shell 执行", "Shell access"),
-      detail: t("可运行任意命令，超过 2 秒自动转入后台", "Run arbitrary commands. After 2 seconds they continue in the background.") },
+    { value: "full", icon: Terminal, label: t("Shell 执行", "Shell access"),
+      detail: t("可运行任意命令并回传附件，超过 2 秒自动转入后台", "Run arbitrary commands and return files. After 2 seconds they continue in the background.") },
   ];
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -83,8 +83,8 @@ export function ComputerNodeSetup({ status, pairing, id, cancel }: {
         <div className="node-access-warning" role="alert">
           <TriangleAlert size={16} aria-hidden />
           {mac
-            ? t("所有用户都能以当前 Mac 账户执行命令，访问该账户可读取的文件、凭证和内网。在 Mac 终端输入 ALLOW 后，所有用户都能持续截取和操作前台窗口，无需再次确认。输入 ALLOW DISPLAY 还会允许截取整个主屏幕。截图会发送至工作区和模型。仅在可信环境中启用。", "All users can run commands as your Mac account and access its files, credentials and network. Typing ALLOW in Terminal grants all users ongoing frontmost window capture and control without further prompts. ALLOW DISPLAY also permits read-only capture of the entire main display. Screenshots go to the workspace and model. Use only in trusted environments.")
-            : t("所有用户都能以服务账户执行命令，访问其凭证和内网。仅在可信环境中启用。", "All users can run commands as the service account and access its credentials and network. Use only in trusted environments.")}
+            ? t("所有用户都能以当前 Mac 账户执行命令、回传文件，并访问凭证和内网。仅在可信环境中启用。", "All users can run commands as your Mac account, return files and access credentials and your network. Use only in trusted environments.")
+            : t("所有用户都能以服务账户执行命令、回传文件，并访问凭证和内网。仅在可信环境中启用。", "All users can run commands as the service account, return files and access its credentials and network. Use only in trusted environments.")}
         </div>
       )}
     </fieldset>
@@ -121,19 +121,6 @@ export function ComputerNodeInfo({ metadata }: { metadata?: Record<string, unkno
   add("load", t("1 分钟负载 ", "1m load "));
   add("memory_pct", t("内存 ", "RAM "), "%");
   add("disk_pct", t("磁盘 ", "Disk "), "%");
-  const desktop = metadata.kind === "mac-node" && metadata.mode === "full"
-    ? metadata.desktop as Record<string, unknown> | undefined : undefined;
-  if (desktop) {
-    if (desktop.enabled === false) {
-      labels.push(t("桌面未授权，在 Mac 运行 ~/.local/bin/xagent-node mode full", "Desktop disabled. Run ~/.local/bin/xagent-node mode full on the Mac"));
-    } else if (desktop.supported === false) {
-      labels.push(t("桌面控制需要 macOS 14 或更高版本", "Desktop requires macOS 14 or newer"));
-    } else {
-      if (desktop.accessibility === false) labels.push(t("需开启辅助功能", "Accessibility required"));
-      if (desktop.screen_recording === false) labels.push(t("需开启屏幕录制", "Screen Recording required"));
-      if (desktop.accessibility === true && desktop.screen_recording === true) labels.push(t("桌面权限已开启", "Desktop permissions granted"));
-    }
-  }
   const command = metadata.kind === "mac-node" ? "~/.local/bin/xagent-node" : "sudo xagent-node";
   const copy = async (command: string) => {
     if (await copyText(command)) toast.success(t("已复制，请在目标设备终端执行", "Copied. Run in the device terminal."));
@@ -141,8 +128,6 @@ export function ComputerNodeInfo({ metadata }: { metadata?: Record<string, unkno
   };
   return <>
     <p>{labels.join(" · ")}</p>
-    {desktop?.screen_recording === true && desktop.accessibility === false &&
-      <p>{t("当前只能截图，授权辅助功能后可操作", "View only. Enable Accessibility for input.")}</p>}
     <div className="toolbar-actions">
       <Button variant="ghost" onClick={() => copy(command + " update")}><Copy size={14} />{t("复制升级命令", "Copy update command")}</Button>
       <Button variant="ghost" onClick={() => copy(command + " doctor")}><Copy size={14} />{t("复制诊断命令", "Copy doctor command")}</Button>

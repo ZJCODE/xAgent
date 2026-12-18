@@ -63,7 +63,6 @@ from .journal import JournalLLMService
 from .outbound import accepts_kwarg, normalize_outbound_reply
 from .providers import (
     MODEL_API_OPENAI_RESPONSES,
-    PROVIDER_DEEPSEEK,
     PROVIDER_OPENAI,
     ReasoningConfig,
     default_model_max_tokens,
@@ -74,7 +73,6 @@ from .providers import (
     normalize_provider_name,
 )
 from .tooling import ChannelModalityGuard, ToolExecutor, ToolManager
-from .tooling.computer import computer_request
 from .tooling.guards import WorkspaceShellGuard
 from .context.sharing import RoomMemoryGuard
 from .context.audience import active_scope
@@ -913,7 +911,6 @@ class Agent:
                     messages.append(assistant)
                 return messages
 
-            computer_frame = None
             drain_steers = False
             held_error: Optional[dict] = None
 
@@ -968,15 +965,6 @@ class Agent:
                 # batch has appended every call/result pair. Later iterations
                 # keep the same iteration_messages list, so the steer stays.
                 added_steers = await take_steers()
-                if added_steers:
-                    computer_frame = None
-                iteration_specs = tool_specs
-                if computer_frame:
-                    # This screenshot is already in the request. Reopening it would waste
-                    # the only turn bound to this frame and lose the short action.
-                    iteration_specs = [spec for spec in tool_specs
-                                       if spec.get("function", spec).get("name") != "see_image"]
-                    iteration_specs.append(computer_frame.spec)
                 if added_steers or iteration_index > 0:
                     input_messages = msg_handler.sanitize_input_messages(list(iteration_messages))
 
@@ -984,7 +972,7 @@ class Agent:
                     budget = Budget.configured()
                     if budget.window:
                         available = budget.window - budget.margin - self.model_max_tokens
-                        if estimate([input_messages, instructions, iteration_specs]) > available:
+                        if estimate([input_messages, instructions, tool_specs]) > available:
                             report["overflow"] = True
                             self.inbox.close_steering()
                             timing.log(trace_metadata.get("turn_id"))
@@ -1004,19 +992,11 @@ class Agent:
                     trace_metadata.get("turn_id"), iteration_index + 1,
                     MessageHandler.count_current_task_images(input_messages),
                 )
-                # Never mutate the shared client or override an explicit reasoning policy.
-                overrides = {}
-                if (computer_frame and not steer_messages
-                        and getattr(self, "provider_name", None) == PROVIDER_DEEPSEEK
-                        and self.model == "deepseek-flash"
-                        and computer_frame.fast_action(inbox_item.content, getattr(self, "reasoning", None))):
-                    overrides["reasoning"] = ReasoningConfig(enabled=False)
                 events = self.model_client.model_turn_events(
                     messages=input_messages,
-                    tool_specs=iteration_specs,
+                    tool_specs=tool_specs,
                     instructions=instructions,
                     stream=stream,
-                    **overrides,
                 )
                 usage_target = report if iteration_index == 0 else {}
                 async for model_event in measured(events, usage_target, timing):
@@ -1048,16 +1028,6 @@ class Agent:
                             model_error["stop_reason"] = error.details
                         break
 
-                if len(tool_calls) > 1 and any(
-                    (computer_frame and c.name == "computer") or computer_request(c)
-                    for c in tool_calls
-                ):
-                    # Sibling calls would race to consume the same frame.
-                    model_error = turn_error(code=ERROR_MODEL_UNAVAILABLE,
-                                             cause="Use one computer call with ordered actions per frame")
-                elif computer_frame:
-                    tool_calls = [computer_frame.expand(call) for call in tool_calls]
-                computer_frame = None
                 timing.add_usage(usage_target)
                 timing.finish_model()
                 if model_error is not None:
@@ -1140,23 +1110,11 @@ class Agent:
                     pending_see_image_paths = getattr(
                         self.tool_executor, "pending_see_image_paths", None
                     )
-                    if callable(pending_see_image_paths):
-                        paths = pending_see_image_paths()
-                        # Bind only the image actually added for this one device action.
-                        frame = None
-                        desktop_device = ""
-                        if (len(tool_calls) == 1 and tool_calls[0].name == "device" and len(paths) == 1
-                                and self.supports_vision
-                                and not self.tool_manager.get_tool("computer")):
-                            frame = getattr(self.tool_executor, "computer_frame", None)
-                            desktop_device = getattr(self.tool_executor, "desktop_device", "")
-                        visible = MessageHandler.apply_see_image_paths(
-                            iteration_messages, paths,
+                    if self.supports_vision and callable(pending_see_image_paths):
+                        MessageHandler.apply_see_image_paths(
+                            iteration_messages, pending_see_image_paths(),
                             workspace_dir=getattr(self, "workspace_dir", None),
-                            desktop_device=desktop_device,
                         )
-                        if visible:
-                            computer_frame = frame
 
                     for tool_call in tool_calls:
                         yield self._tool_event("tool_result", tool_call)

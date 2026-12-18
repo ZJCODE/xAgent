@@ -178,10 +178,6 @@ def register_device_routes(
                     if registration.metadata.get("kind") not in ("linux-node", "mac-node"):
                         raise ValueError("Unexpected metrics")
                     heartbeat = NodeHeartbeat.model_validate(message)
-                    if heartbeat.desktop is not None:
-                        if registration.metadata.get("kind") != "mac-node" or registration.metadata.get("mode") != "full":
-                            raise ValueError("Unexpected desktop permissions")
-                        registration.metadata["desktop"] = heartbeat.desktop.model_dump()
                     registration.metadata["metrics"] = heartbeat.metrics.model_dump(exclude_none=True)
                     continue
                 if isinstance(message, dict) and message.get("type") == "event":

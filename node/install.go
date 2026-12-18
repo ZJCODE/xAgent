@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"debug/buildinfo"
@@ -119,15 +118,6 @@ func installFiles(settings, binary, unit string, service []byte) (config, error)
 	if err := json.NewDecoder(io.LimitReader(os.Stdin, 8192)).Decode(&c); err != nil {
 		return c, err
 	}
-	// Never accept an unattended desktop grant from installer JSON.
-	c.DesktopAllowed, c.DisplayAllowed = false, false
-	if platform == "mac" && c.Mode == "full" && nativeStep != nil {
-		allowed, err := confirmDesktop(c.URL)
-		if err != nil {
-			return c, err
-		}
-		c.DesktopAllowed, c.DisplayAllowed = allowed.window, allowed.display
-	}
 	return installConfig(settings, binary, unit, service, c)
 }
 
@@ -215,10 +205,6 @@ func installConfig(settings, binary, unit string, service []byte, c config) (con
 }
 
 func updateMode(path, mode string, restart func() error) error {
-	return updateModeWithConsent(path, mode, restart, confirmDesktop)
-}
-
-func updateModeWithConsent(path, mode string, restart func() error, approve func(string) (desktopGrant, error)) error {
 	lock, err := lockInstall(path)
 	if err != nil {
 		return err
@@ -231,16 +217,6 @@ func updateModeWithConsent(path, mode string, restart func() error, approve func
 	var c config
 	if json.Unmarshal(data, &c) != nil || !validID(c.ID) || !strings.HasPrefix(c.Token, "dvc_") {
 		return errors.New("invalid node configuration")
-	}
-	if mode != "full" {
-		c.DesktopAllowed, c.DisplayAllowed = false, false
-	} else if platform == "mac" && nativeStep != nil {
-		// Explicit local mode selection also lets existing installations change scope.
-		grant, err := approve(c.URL)
-		if err != nil {
-			return err
-		}
-		c.DesktopAllowed, c.DisplayAllowed = grant.window, grant.display
 	}
 	c.Mode = mode
 	if err = c.validate(); err != nil {
@@ -255,29 +231,4 @@ func updateModeWithConsent(path, mode string, restart func() error, approve func
 	}
 	fmt.Println("Restarted", c.ID, "mode", mode)
 	return nil
-}
-
-type desktopGrant struct{ window, display bool }
-
-// Read from the local terminal, never from the piped configuration or Gateway.
-func confirmDesktop(endpoint string) (desktopGrant, error) {
-	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
-	if err != nil {
-		return desktopGrant{}, errors.New("desktop approval requires an interactive terminal")
-	}
-	defer tty.Close()
-	fmt.Fprintf(tty, "Full access for %q includes arbitrary shell commands. All Agent users share these permissions without further prompts. Screenshots go to the Agent workspace and model. Run xagent-node mode operator to revoke full access.\n", endpoint)
-	fmt.Fprint(tty, "Type ALLOW for frontmost window capture and control, ALLOW DISPLAY to also allow read-only screenshots of the entire main display, or press Return for shell only: ")
-	line, err := bufio.NewReader(tty).ReadString('\n')
-	if err != nil {
-		return desktopGrant{}, err
-	}
-	switch strings.TrimSpace(line) {
-	case "ALLOW DISPLAY":
-		return desktopGrant{window: true, display: true}, nil
-	case "ALLOW":
-		return desktopGrant{window: true}, nil
-	default:
-		return desktopGrant{}, nil
-	}
 }

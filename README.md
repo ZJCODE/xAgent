@@ -9,43 +9,35 @@ An Agent remains the same individual across conversations with one or many peopl
 
 Interact with your agents through the terminal, Web UI, voice, Weixin, or Feishu, and manage them from a unified interactive launcher.
 
-## What changed in 0.5.28
+## What changed in 0.5.29
 
-This release bundles Mac and Linux Node 1.0.1 for arm64 and amd64. Upgrade the Agent first, then run `xagent-node update`. Mac Node now handles compact windows captured at either 1× or 2× and maps clicks to the image the model saw. A transient observation failure gets one retry without replaying input.
+This release bundles Mac and Linux Node 1.0.2 for arm64 and amd64. It removes
+the built-in desktop controller and adds file return to Shell. Upgrade the
+Agent and Nodes together. The previous Mac updater requires a desktop build,
+so remove the old Mac pairing in Devices and use a fresh installation command
+for the same Agent URL. The workspace is retained.
 
-Mac screenshots travel through the Device Gateway as PNG or JPEG with a SHA-256 checksum. The model sees the latest frame for each device and can return the same file as an attachment on request. To allow read-only capture of the entire main display in addition to frontmost window control, run `~/.local/bin/xagent-node mode full` locally and choose `ALLOW DISPLAY`. Upgrading preserves the existing grant. See the [Mac Node guide](https://github.com/ZJCODE/xAgent/blob/main/docs/mac-node.md).
+### Mac and Linux Nodes
 
-## What changed in 0.5.27
+Both Nodes report system metrics in device metadata. Observer has no callable
+capabilities, operator exposes `filesystem`, and full exposes only `shell`.
+Full access allows every Agent user to run commands and retrieve files as the
+Node account. Enable it only for trusted users.
 
-**Upgrade the Agent and Nodes together for this release.** The new registration handshake requires both sides to acknowledge the connection. Mac and Linux Nodes now have independent versions starting at 1.0.0. Once installed, use `xagent-node update` to upgrade in place and `xagent-node doctor` to diagnose connection and permission problems. The Devices panel provides the commands for each platform.
+Use `shell` with `action="exec"` and an `attachments` list to return files.
+Include a command to generate the files or omit it to fetch existing files.
+The Node sends bytes to the paired Agent through Device Media. Screenshots use
+the same path as reports, logs and other files. After two seconds, poll the
+returned job ID instead of repeating the command.
 
-On an authorized Mac, Screen Recording alone allows read-only screenshots. Mouse and keyboard input also require Accessibility and a fresh interactive frame. See the [Mac guide](https://github.com/ZJCODE/xAgent/blob/main/docs/mac-node.md) and [Linux guide](https://github.com/ZJCODE/xAgent/blob/main/docs/linux-node.md).
-
-## What changed in 0.5.26
-
-Upgrade the Agent and Node together. This release replaces the previous Node capability names. All modes report system metrics in device metadata. Observer exposes no actions, operator exposes only `filesystem`, and full exposes `shell` plus `computer` on authorized Macs.
-
-Shell commands that run longer than two seconds continue in the background with a job ID. Computer actions and batches automatically return a fresh screenshot for the next decision.
-
-## What changed in 0.5.25
-
-Mac Node can now click in apps such as WeChat and Feishu when Accessibility hit testing returns `-25208`. It checks the actual mouse target against the expected window ID, owner, layer and bounds before clicking. It also rejects screenshots with unexpected dimensions to prevent clicks at incorrect coordinates.
-
-## What changed in 0.5.24
-
-Mac Computer Use now runs inside xagent-node. On macOS 14 or later, choose full access and type `ALLOW` once in Terminal to enable ongoing desktop control for all users of the paired Agent. Existing full installations can opt in with `~/.local/bin/xagent-node mode full`. See the [Mac Node guide](https://github.com/ZJCODE/xAgent/blob/main/docs/mac-node.md) for privacy settings and revocation.
-
-The node reports macOS permissions when it connects and sends WebSocket pings independently of desktop actions. DeepSeek Flash receives the latest screenshot for each device automatically.
+Use matching Agent and Node builds for this protocol. See the
+[Mac guide](https://github.com/ZJCODE/xAgent/blob/main/docs/mac-node.md),
+[Linux guide](https://github.com/ZJCODE/xAgent/blob/main/docs/linux-node.md)
+and [file transfer examples](https://github.com/ZJCODE/xAgent/blob/main/docs/device-execution.md#return-files-from-a-mac-or-linux-node).
 
 ## What changed in 0.5.23
 
-This release introduced automatic desktop registration in full mode. See the [Mac Node guide](https://github.com/ZJCODE/xAgent/blob/main/docs/mac-node.md) for current permissions and setup.
-
 When a model generates invalid tool arguments, xAgent gives it up to two chances to correct the pending batch. It checks corrections against completed calls to prevent replay and reports blocked duplicates separately from invalid arguments.
-
-## What changed in 0.5.22
-
-The experimental Mac Computer Use session lets DeepSeek Flash operate a window through screenshots and keyboard or mouse actions. It supports up to six actions per batch, visual coordinate hints for compact windows, and local approval for one step or a five-minute session. The regular Mac Node stays unchanged until you opt in. Build the separate Swift helper and foreground Node from the source distribution as described in docs/mac-node.md.
 
 ## What changed in 0.5.21
 

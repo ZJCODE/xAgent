@@ -2,10 +2,14 @@ package main
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/gorilla/websocket"
 )
 
 func TestLocalPolicy(t *testing.T) {
@@ -14,7 +18,7 @@ func TestLocalPolicy(t *testing.T) {
 	call := func(name, params string) (object, error) {
 		return n.execute(command{Capability: name, Params: json.RawMessage(params)})
 	}
-	if caps := n.config.registrationCapabilities(); caps == nil || len(caps) != 0 {
+	if caps := capabilities(n.config.Mode); caps == nil || len(caps) != 0 {
 		t.Fatal(caps)
 	}
 	if _, err := call("filesystem", `{"action":"list","path":"."}`); err == nil {
@@ -43,7 +47,7 @@ func TestLocalPolicy(t *testing.T) {
 		}
 	}
 
-	if caps := n.config.registrationCapabilities(); len(caps) != 1 || caps[0]["name"] != "filesystem" {
+	if caps := capabilities(n.config.Mode); len(caps) != 1 || caps[0]["name"] != "filesystem" {
 		t.Fatal(caps)
 	}
 	n.config.Mode = "full"
@@ -115,7 +119,7 @@ func TestAgentSession(t *testing.T) {
 	if !strings.HasPrefix(endpoint, "ws://127.0.0.1:") {
 		t.Fatal("expected loopback test server")
 	}
-	c := config{URL: endpoint, ID: "linux-test", Mode: "full", DesktopAllowed: true, Token: os.Getenv("XAGENT_TEST_NODE_CODE")}
+	c := config{URL: endpoint, ID: "linux-test", Mode: "full", Token: os.Getenv("XAGENT_TEST_NODE_CODE")}
 	c, err := c.pair()
 	if err != nil {
 		t.Fatal(err)
@@ -127,5 +131,43 @@ func TestAgentSession(t *testing.T) {
 			t.Fatal(err)
 		}
 		n.session(ws)
+	}
+}
+
+func TestPingWhileCommandBlocked(t *testing.T) {
+	ping := make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		up := websocket.Upgrader{}
+		ws, err := up.Upgrade(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer ws.Close()
+		ws.SetPingHandler(func(string) error {
+			select {
+			case ping <- struct{}{}:
+			default:
+			}
+			return nil
+		})
+		ws.ReadMessage()
+	}))
+	defer server.Close()
+	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	done := make(chan struct{})
+	defer close(done)
+	go keepAlive(ws, done, 10*time.Millisecond)
+	// Simulate a blocked data writer through multiple heartbeat intervals.
+	for range 3 {
+		select {
+		case <-ping:
+		case <-time.After(2 * time.Second):
+			t.Fatal("missing heartbeat")
+		}
 	}
 }

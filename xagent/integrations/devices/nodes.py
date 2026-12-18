@@ -49,15 +49,7 @@ class NodeMetrics(BaseModel):
     disk_pct: int | None = Field(default=None, ge=0, le=100)
 
 
-class DesktopPermissions(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-    supported: bool
-    accessibility: bool
-    screen_recording: bool
-
-
 class NodeHeartbeat(BaseModel):
     model_config = ConfigDict(extra="forbid")
     type: Literal["node_metrics"]
     metrics: NodeMetrics
-    desktop: DesktopPermissions | None = None

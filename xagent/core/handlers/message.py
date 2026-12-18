@@ -395,9 +395,8 @@ class MessageHandler:
         extra_sources: list[str],
         *,
         workspace_dir: Optional[Union[str, Path]] = None,
-        desktop_device: str = "",
     ) -> bool:
-        """Append images, replacing the previous desktop frame for the same device."""
+        """Append images, deduplicating by workspace path."""
         if not extra_sources:
             return False
         for message in messages:
@@ -446,14 +445,7 @@ class MessageHandler:
                     continue
                 new_block = {"type": "image_url", "image_url": {"url": image_url}}
 
-                if desktop_device:
-                    for idx in range(len(metas) - 1, -1, -1):
-                        if metas[idx].get("desktop_device") == desktop_device:
-                            blocks.pop(idx)
-                            metas.pop(idx)
                 meta = {"kind": "see_image", "path": path_key}
-                if desktop_device:
-                    meta["desktop_device"] = desktop_device
 
                 user_match = next(
                     (

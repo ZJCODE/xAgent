@@ -131,9 +131,8 @@ test("maintenance commands stay local and never contain device supplied text", a
     "./DeviceAddressHint": { DeviceAddressHint: "addressHint" },
   });
   for (const kind of ["mac-node", "linux-node"]) {
-    const tree = setup.render({ metadata: { kind, mode: "full", arch: "ignored; bad", version: "1.0.0",
-      desktop: { screen_recording: true, accessibility: false } } });
-    if (kind === "mac-node") assert.match(JSON.stringify(tree), /当前只能截图/);
+    const tree = setup.render({ metadata: { kind, mode: "full", arch: "ignored; bad", version: "1.0.0" } });
+    assert.match(JSON.stringify(tree), /full/);
     for (const button of tree.props.children.at(-1).props.children) await button.props.onClick();
   }
   assert.deepEqual(copied, ["~/.local/bin/xagent-node update", "~/.local/bin/xagent-node doctor",

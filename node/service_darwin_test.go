@@ -55,7 +55,7 @@ func TestMacMetrics(t *testing.T) {
 // Exercise an actual downloaded Mach-O under a private HOME. No launchctl,
 // screen access, service installation or real device credentials.
 func TestUpdateReconnectsCandidate(t *testing.T) {
-	image := os.Getenv("XAGENT_COMPUTER_NODE")
+	image := os.Getenv("XAGENT_MAC_NODE")
 	if image == "" {
 		t.Skip("needs a built Mac node")
 	}

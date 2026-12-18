@@ -2,7 +2,6 @@
 package main
 
 import (
-	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -12,7 +11,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"reflect"
 	"runtime"
 	"strings"
 	"time"
@@ -22,13 +20,10 @@ import (
 
 type object = map[string]any
 type config struct {
-	desktop        *desktopSession
-	DisplayAllowed bool   `json:"display_allowed,omitempty"`
-	DesktopAllowed bool   `json:"desktop_allowed,omitempty"`
-	URL            string `json:"url"`
-	ID             string `json:"id"`
-	Token          string `json:"token"`
-	Mode           string `json:"mode"`
+	URL   string `json:"url"`
+	ID    string `json:"id"`
+	Token string `json:"token"`
+	Mode  string `json:"mode"`
 }
 
 func (c config) validate() error {
@@ -37,7 +32,7 @@ func (c config) validate() error {
 		(u.Scheme != "wss" && !(u.Scheme == "ws" && (u.Hostname() == "127.0.0.1" || u.Hostname() == "::1" || u.Hostname() == "localhost"))) {
 		return errors.New("use wss:// or a loopback WebSocket through an SSH tunnel")
 	}
-	if c.Mode != "observer" && c.Mode != "operator" && c.Mode != "full" && !(c.Mode == "desktop" && c.desktop != nil) {
+	if c.Mode != "observer" && c.Mode != "operator" && c.Mode != "full" {
 		return errors.New("invalid mode")
 	}
 	return nil
@@ -64,15 +59,8 @@ func (c config) connect() (*websocket.Conn, error) {
 	if len(name) > 240 {
 		name = name[:240]
 	}
-	caps := c.registrationCapabilities()
+	caps := capabilities(c.Mode)
 	metadata := object{"kind": platform + "-node", "version": nodeVersion, "mode": c.Mode, "arch": runtime.GOARCH, "metrics": metrics()}
-	if platform == "mac" && c.Mode == "full" && c.desktop == nil && !c.DesktopAllowed {
-		metadata["desktop"] = object{"enabled": false, "hint": "Run xagent-node mode full locally to authorize desktop control"}
-	}
-	if c.hasManagedDesktop() && strings.HasPrefix(c.Token, "dvc_") {
-		metadata["desktop"] = desktopPermissions()
-		log.Printf("desktop permissions %v", metadata["desktop"])
-	}
 	err = send(ws, object{"type": "register", "device_id": c.ID, "name": name, "capabilities": caps,
 		"metadata": metadata})
 	if err != nil {
@@ -124,8 +112,9 @@ func (n *node) session(ws *websocket.Conn) error {
 	// Only a successful registration can make an update healthy.
 	ws.SetReadDeadline(time.Now().Add(10 * time.Second))
 	var ready struct {
-		Type string
-		ID   string `json:"device_id"`
+		Media mediaLimits `json:"media"`
+		Type  string
+		ID    string `json:"device_id"`
 	}
 	if err := ws.ReadJSON(&ready); err != nil {
 		return fmt.Errorf("Agent registration acknowledgement: %w", err)
@@ -133,28 +122,17 @@ func (n *node) session(ws *websocket.Conn) error {
 	if ready.Type != "node_ready" || ready.ID != n.config.ID {
 		return errors.New("invalid Node registration acknowledgement")
 	}
+	n.media = ready.Media
 	n.online.Store(true)
 	defer n.online.Store(false)
 	log.Printf("connected id=%s mode=%s", n.config.ID, n.config.Mode)
-	// Each connection owns its cancellation context and single-use frames.
-	desktop := n.config.desktop
-	if n.config.hasManagedDesktop() {
-		ctx, cancel := context.WithCancel(context.Background())
-		desktop = &desktopSession{target: frontmost, ctx: ctx, cancel: cancel}
-	}
-	if desktop != nil {
-		defer desktop.cancel()
-	}
 	done := make(chan struct{})
 	defer close(done)
-	// Never block the reader on desktop work: it also services ping/pong.
+	// Never block the reader on command execution: it also services ping/pong.
 	input := make(chan command, 8)
 	go keepAlive(ws, done, 20*time.Second)
 	go func() {
 		defer close(input)
-		if desktop != nil {
-			defer desktop.cancel()
-		}
 		refresh := func(string) error { return ws.SetReadDeadline(time.Now().Add(75 * time.Second)) }
 		ws.SetPongHandler(refresh)
 		refresh("")
@@ -174,13 +152,6 @@ func (n *node) session(ws *websocket.Conn) error {
 			}
 		}
 	}()
-	var permissionTick <-chan time.Time
-	if n.config.hasManagedDesktop() {
-		monitor := time.NewTicker(3 * time.Second)
-		defer monitor.Stop()
-		permissionTick = monitor.C
-	}
-	var lastPermissions object
 	tick := time.NewTicker(20 * time.Second)
 	defer tick.Stop()
 	for {
@@ -191,38 +162,22 @@ func (n *node) session(ws *websocket.Conn) error {
 			if !ok {
 				return errors.New("connection closed")
 			}
-			if desktop != nil && desktop.ctx.Err() != nil {
-				return errors.New("desktop connection closed")
-			}
 			log.Printf("request id=%q capability=%q", cmd.ID, cmd.Capability)
 			var data object
-			var attachment string
 			var err error
 			gate, err = serviceLock(n.unitPath, false)
-			if err == nil && cmd.Capability == "computer" && desktop != nil {
-				data, attachment, err = desktop.step(n.config, cmd.Params)
-				if err != nil {
-					log.Printf("desktop failed id=%q reason=%v", cmd.ID, err)
-				}
-			} else if err == nil {
+			if err == nil {
 				data, err = n.execute(cmd)
 			}
 			msg = object{"type": "result", "command_id": cmd.ID, "ok": err == nil, "data": data}
-			if attachment != "" {
-				msg["attachments"] = []object{{"attachment_id": attachment}}
+			if refs, ok := data["attachments"]; ok {
+				msg["attachments"] = refs
+				delete(data, "attachments")
 			}
 			if err != nil {
 				msg["error"] = err.Error()
 			}
 			log.Printf("result id=%q ok=%t", cmd.ID, err == nil)
-		case <-permissionTick:
-			current := desktopPermissions()
-			if reflect.DeepEqual(lastPermissions, current) {
-				continue
-			}
-			lastPermissions = current
-			log.Printf("desktop permissions %v", current)
-			msg = object{"type": "node_metrics", "metrics": metrics(), "desktop": current}
 		case <-tick.C:
 			msg = object{"type": "node_metrics", "metrics": metrics()}
 		case msg = <-n.events:
@@ -276,9 +231,6 @@ func run() error {
 	if !strings.HasPrefix(c.Token, "dvc_") || !strings.HasPrefix(c.ID, platform+"-") {
 		return errors.New("missing paired identity")
 	}
-	if c.hasManagedDesktop() && requestPermissions != nil && consumePermissionRequest(path, c.ID) {
-		go requestPermissions()
-	}
 	log.Printf("starting %s node version=%s", platform, nodeVersion)
 	n := newNode(c)
 	installation, err := localInstallation()
@@ -308,12 +260,6 @@ func run() error {
 }
 
 func main() {
-	if len(os.Args) == 4 && os.Args[1] == "computer" {
-		if err := serveDesktop(os.Args[2], os.Args[3]); err != nil {
-			log.Fatal(err)
-		}
-		return
-	}
 	if len(os.Args) == 3 && os.Args[1] == "mode" {
 		if err := changeMode(os.Args[2]); err != nil {
 			log.Fatal(err)

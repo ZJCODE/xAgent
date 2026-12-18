@@ -80,6 +80,14 @@ def incomplete(api, text):
 
 
 class ProtocolTests(unittest.IsolatedAsyncioTestCase):
+    def test_resume_thinking_preserves_history_and_fills_only_missing_field(self):
+        model = ModelClient(None, "deepseek-flash", provider_name="deepseek")
+        fast = {"role": "assistant", "tool_calls": [{"id": "a"}]}
+        prior = dict(fast, reasoning_content="prior")
+        messages = model._build_create_params([prior, fast], None, None, False)["messages"]
+        self.assertEqual([m["reasoning_content"] for m in messages], ["prior", ""])
+        self.assertNotIn("reasoning_content", fast)
+
     async def events(self, api, response, *, stream=True, expected_requests=1):
         requests = []
 

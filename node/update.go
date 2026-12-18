@@ -56,9 +56,6 @@ func verifyBuild(data []byte, sum string) error {
 	if settings["GOOS"] != runtime.GOOS || settings["GOARCH"] != runtime.GOARCH {
 		return errors.New("node build platform mismatch")
 	}
-	if platform == "mac" && !strings.Contains(settings["-tags"], "desktop") {
-		return errors.New("missing Mac desktop support")
-	}
 	return nil
 }
 
@@ -91,7 +88,7 @@ func (i installation) update(c config) error {
 	if version.Compare("go"+next, "go"+nodeVersion) < 0 {
 		return fmt.Errorf("refusing Node downgrade from %s to %s", nodeVersion, next)
 	}
-	current, statusErr := i.status(false)
+	current, statusErr := i.status()
 	if statusErr != nil && !serviceStopped(statusErr) {
 		return statusErr
 	}
@@ -115,9 +112,6 @@ func (i installation) update(c config) error {
 		return err
 	}
 	fmt.Printf("Updated %s Node to %s. Pairing and workspace preserved.\n", platform, next)
-	if c.hasManagedDesktop() {
-		fmt.Println("Run ~/.local/bin/xagent-node doctor if macOS needs new permissions.")
-	}
 	return nil
 }
 

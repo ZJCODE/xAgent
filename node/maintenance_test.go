@@ -140,32 +140,17 @@ func TestAtomicRollback(t *testing.T) {
 	}
 }
 
-func TestStatusOnlyPromptsOnExplicitRequest(t *testing.T) {
-	if platform != "mac" || nativeStep == nil {
-		t.Skip("requires Mac desktop build")
-	}
+func TestServiceStatus(t *testing.T) {
 	i := testInstallation(t)
-	prevRequest, prevRead := requestPermissions, desktopPermissions
-	defer func() { requestPermissions = prevRequest; desktopPermissions = prevRead }()
-	prompts := make(chan bool, 2)
-	requestPermissions = func() { prompts <- true }
-	desktopPermissions = func() object { return object{"supported": true, "screen_recording": true, "accessibility": false} }
-	n := newNode(config{ID: "mac-test", Mode: "full", DesktopAllowed: true})
+	n := newNode(config{ID: platform + "-test", Mode: "full"})
 	listener, err := n.listenHealth(i.socket)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer listener.Close()
-	s, err := i.status(false)
-	if err != nil || missingPermission(s.Desktop) != "Accessibility" || len(prompts) != 0 {
-		t.Fatal(err)
-	}
-	if _, err = i.status(true); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-prompts:
-	case <-time.After(time.Second):
-		t.Fatal("no prompt")
+	n.online.Store(true)
+	s, err := i.status()
+	if err != nil || !s.Online || s.ID != n.config.ID || s.PID != os.Getpid() || s.Version != nodeVersion {
+		t.Fatal(s, err)
 	}
 }

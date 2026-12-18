@@ -12,25 +12,28 @@ import (
 )
 
 type node struct {
-	online   atomic.Bool
-	unitPath string
-	config   config
-	events   chan object
-	jobs     map[string]*job
-	order    []string
+	online     atomic.Bool
+	media      mediaLimits
+	uploadSlot chan struct{}
+	unitPath   string
+	config     config
+	events     chan object
+	jobs       map[string]*job
+	order      []string
 }
 
 func newNode(c config) *node {
-	return &node{config: c, events: make(chan object, 32), jobs: make(map[string]*job)}
+	return &node{config: c, uploadSlot: make(chan struct{}, 1), events: make(chan object, 32), jobs: make(map[string]*job)}
 }
 
 type job struct {
-	mu        sync.Mutex
-	output    []byte
-	truncated bool
-	state     string
-	exit      int
-	cancel    context.CancelFunc
+	mu             sync.Mutex
+	refs, failures []object
+	output         []byte
+	truncated      bool
+	state          string
+	exit           int
+	cancel         context.CancelFunc
 }
 
 func (j *job) Write(data []byte) (int, error) {
@@ -47,7 +50,14 @@ func (j *job) Write(data []byte) (int, error) {
 func (j *job) snapshot() object {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	return object{"state": j.state, "exit_code": j.exit, "output": string(j.output), "truncated": j.truncated}
+	data := object{"state": j.state, "exit_code": j.exit, "output": string(j.output), "truncated": j.truncated}
+	if len(j.refs) > 0 {
+		data["attachments"] = j.refs
+	}
+	if len(j.failures) > 0 {
+		data["attachment_errors"] = j.failures
+	}
+	return data
 }
 
 func (n *node) lookup(id string, cancel bool) (object, error) {
@@ -62,7 +72,7 @@ func (n *node) lookup(id string, cancel bool) (object, error) {
 }
 
 // Only the session loop mutates the registry. Finished jobs survive reconnects.
-func (n *node) start(command string, request string, foreground time.Duration) (object, error) {
+func (n *node) start(command string, request string, foreground time.Duration, paths ...string) (object, error) {
 	if len(command) > 8192 {
 		return nil, errors.New("command too large")
 	}
@@ -84,21 +94,25 @@ func (n *node) start(command string, request string, foreground time.Duration) (
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
 	j := &job{state: "running", exit: -1, cancel: cancel}
-	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", command)
-	cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8", "HOME=."}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	cmd.WaitDelay = time.Second
-	cmd.Stdout = j
-	cmd.Stderr = j
-	if err := cmd.Start(); err != nil {
-		if gate != nil {
-			gate.Close()
+	var cmd *exec.Cmd
+	if command != "" {
+		cmd = exec.CommandContext(ctx, "/bin/sh", "-c", command)
+		cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8", "HOME=."}
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+		cmd.WaitDelay = time.Second
+		cmd.Stdout = j
+		cmd.Stderr = j
+		if err := cmd.Start(); err != nil {
+			if gate != nil {
+				gate.Close()
+			}
+			cancel()
+			return nil, err
 		}
-		cancel()
-		return nil, err
 	}
 	id := randomID()
+	limits := n.media
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -106,7 +120,12 @@ func (n *node) start(command string, request string, foreground time.Duration) (
 			defer gate.Close()
 		}
 		defer cancel()
-		err := cmd.Wait()
+		var err error
+		exit := 0
+		if cmd != nil {
+			err = cmd.Wait()
+			exit = cmd.ProcessState.ExitCode()
+		}
 		state := "completed"
 		switch {
 		case ctx.Err() == context.DeadlineExceeded:
@@ -116,11 +135,16 @@ func (n *node) start(command string, request string, foreground time.Duration) (
 		case err != nil:
 			state = "failed"
 		}
+		var refs, failures []object
+		if state == "completed" && len(paths) > 0 {
+			refs, failures = n.uploadFiles(ctx, limits, paths)
+		}
 		j.mu.Lock()
+		j.refs, j.failures = refs, failures
 		j.state = state
-		j.exit = cmd.ProcessState.ExitCode()
+		j.exit = exit
 		j.mu.Unlock()
-		log.Printf("request=%q job=%s state=%s exit=%d", request, id, state, j.exit)
+		log.Printf("request=%q job=%s state=%s exit=%d uploaded=%d upload_errors=%d", request, id, state, exit, len(refs), len(failures))
 	}()
 	select {
 	case <-done:

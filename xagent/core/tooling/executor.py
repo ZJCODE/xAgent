@@ -11,15 +11,13 @@ from ..config import AgentConfig
 from .manager import ToolManager
 from .guards import ToolCallContext, ToolDecision, ToolGuardResult
 from ...components import MessageStorage
-from ...utils.image_utils import MAX_SEE_IMAGE_PER_STEP, is_image_output
+from ...utils.image_utils import MAX_SEE_IMAGE_PER_STEP, SUPPORTED_UPLOAD_IMAGE_MIME_TYPES, is_image_output
 from ...tools.artifact_tool import (
     artifact_attachment_description,
     artifact_attachments,
     is_artifact_attachment_result,
 )
-from .computer import ComputerFrame
 from ...tools.see_image_tool import is_see_image_result, see_image_observation
-from ...tools.device_tool import COMPUTER_FAILURE
 
 
 logger = logging.getLogger(__name__)
@@ -57,15 +55,11 @@ class ToolExecutor:
         self._turn_room_name = None
         self._turn_inbox_kind = ""
         self._see_image_already_visible = 0
-        self.computer_frame: ComputerFrame | None = None
-        self.desktop_device = ""
         self._see_image_paths: list[str] = []
         self._see_image_lock = asyncio.Lock()
 
     def begin_see_image_turn(self, already_visible: int = 0) -> None:
         self._see_image_already_visible = max(0, int(already_visible))
-        self.computer_frame = None
-        self.desktop_device = ""
         self._see_image_paths = []
 
     def pending_see_image_paths(self) -> list[str]:
@@ -159,8 +153,6 @@ class ToolExecutor:
                 assistant_message["content_blocks"] = first.content_blocks
             input_messages.append(assistant_message)
 
-        self.computer_frame = None
-        self.desktop_device = ""
         self._see_image_paths = []
         semaphore = asyncio.Semaphore(max_concurrent_tools)
 
@@ -251,43 +243,14 @@ class ToolExecutor:
                 tool_obs.set_error(str(e))
 
             display = None
-            if (name == "device" and args.get("capability") == "computer"
-                    and isinstance(result, dict) and result.get("status") == "success"):
-                attachments = result.get("attachments") or []
-                if len(attachments) == 1 and attachments[0].get("mime_type") in {"image/png", "image/jpeg"}:
-                    path = attachments[0].get("path", "")
-                    notice = self._queue_see_image_path(path)
-                    # Only the workspace path is needed for explicit attach_artifact delivery.
-                    result = dict(result, attachments=[{"path": path, "mime_type": attachments[0]["mime_type"]}])
-                    data = result.get("data")
-                    if notice:
-                        result["vision_error"] = f"{notice} {COMPUTER_FAILURE}"
-                    elif (isinstance(data, dict) and data.get("read_only") is True
-                          and args.get("device_id") == result.get("device_id") and args.get("action") == "call"):
-                        self.desktop_device = args["device_id"]
-                        self.computer_frame = None
-                        result["vision"] = (
-                            "Main display screenshot. Inspect it directly. Read-only by design. "
-                            "Observe the frontmost window separately before any input."
-                            if data.get("target") == "display" else
-                            "The latest screenshot is read-only. Inspect it directly. No desktop input is available. "
-                            "If control was requested, stop and ask the Mac user to run ~/.local/bin/xagent-node doctor."
-                        )
-                    elif (isinstance(data, dict) and isinstance(data.get("frame_id"), str)
-                          and data["frame_id"] and args.get("device_id") == result.get("device_id")
-                          and args.get("action") == "call"):
-                        result["vision"] = (
-                            "The last image in the task is the NEW screenshot returned by this call. "
-                            "It replaces the old frame. Inspect it now. If complete, answer immediately. "
-                            "Do not call see_image or request another screenshot to confirm the same action."
-                        )
-                        self.desktop_device = args["device_id"]
-                        self.computer_frame = ComputerFrame(
-                            args["device_id"], data["frame_id"], supports_batch=data.get("max_batch") == 6,
-                            initial_screen=(args.get("params") or {}).get("action", "observe") == "observe",
-                        )
-                else:
-                    result["vision_error"] = f"Missing screenshot. {COMPUTER_FAILURE}"
+            if (name == "device" and args.get("action") == "call" and args.get("capability") == "shell"
+                    and isinstance(result, dict) and result.get("status") == "success"
+                    and args.get("device_id") == result.get("device_id")):
+                for attachment in result.get("attachments", []):
+                    if attachment.get("mime_type") in SUPPORTED_UPLOAD_IMAGE_MIME_TYPES:
+                        notice = self._queue_see_image_path(attachment.get("path", ""))
+                        if notice:
+                            result.setdefault("vision_warnings", []).append(notice)
             if is_see_image_result(result):
                 notice = self._queue_see_image_path(str(result.get("path") or ""))
                 preview = output = notice or see_image_observation(result)
