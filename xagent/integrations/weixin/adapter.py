@@ -3,12 +3,15 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import logging
 import mimetypes
 import re
 import time
+import uuid
 from contextlib import nullcontext
 from dataclasses import asdict, dataclass
+from enum import Enum
 from pathlib import Path
 from typing import Any, Optional
 
@@ -37,6 +40,7 @@ from ...schemas.attachment import (
     save_workspace_attachment_bytes,
     workspace_attachment_from_path,
 )
+from ...utils.file_lock import finish_write
 from ...utils.image_utils import (
     DEFAULT_IMAGE_TRANSPORT_MAX_BYTES,
     DEFAULT_IMAGE_TRANSPORT_MAX_EDGE,
@@ -53,6 +57,12 @@ from .state import ReplyReceipt, WeixinCredentials, WeixinStateStore
 WEIXIN_INBOUND_IMAGE_DIR = "assets/inbound/weixin/images"
 WEIXIN_ATTACHMENT_DIR = "assets/inbound/weixin/files"
 _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+class _InboundResult(Enum):
+    CONFIRMED = "confirmed"
+    DEFERRED = "deferred"
+    NEEDS_REVIEW = "needs_review"
 
 
 @dataclass(frozen=True)
@@ -145,7 +155,8 @@ class WeixinAdapter:
         self._context_tokens: dict[str, str] = {}
         self._chat_locks: dict[str, _UserChatLock] = {}
         self._processing_tasks: set[asyncio.Task[None]] = set()
-        self._processing_tasks_lock = asyncio.Lock()
+        self._processing_keys: set[str] = set()
+        self._inbox_slots = asyncio.Semaphore(8)
         self._typing_cache = _TypingTicketCache(config.typing_ticket_ttl_seconds)
         self._dedup = _MessageDeduplicator()
         self._stop_event = asyncio.Event()
@@ -205,13 +216,18 @@ class WeixinAdapter:
 
     async def _poll_loop(self) -> None:
         assert self.client is not None and self._credentials is not None
-        sync_buf = self.state_store.load_sync_buf(self._credentials.account_id)
+        account = self._credentials.account_id
+        sync_buf = None
         timeout_ms = self.config.poll_timeout_ms
         consecutive_failures = 0
         self.logger.info("Weixin long-poll started account=%s", _safe_id(self._credentials.account_id))
 
         while not self._stop_event.is_set():
             try:
+                if sync_buf is None:
+                    sync_buf, pending = await asyncio.to_thread(self.state_store.checkpoint, account)
+                    for key, message in pending.items():
+                        await self._create_processing_task(key, message)
                 response = await self.client.get_updates(sync_buf=sync_buf, timeout_ms=timeout_ms)
                 suggested_timeout = response.get("longpolling_timeout_ms")
                 if isinstance(suggested_timeout, int) and suggested_timeout > 0:
@@ -223,7 +239,7 @@ class WeixinAdapter:
                 if code is not None:
                     if code == SESSION_EXPIRED_ERRCODE:
                         self.logger.error("Weixin session expired. Stop the channel and rerun: xagent channel weixin setup --force")
-                        self.state_store.clear_sync_buf(self._credentials.account_id)
+                        await finish_write(asyncio.to_thread(self.state_store.clear_sync_buf, account))
                         self.state_store.clear_context_tokens(self._credentials.account_id)
                         self.state_store.delete_credentials(self._credentials.account_id)
                         self._context_tokens.clear()
@@ -243,18 +259,32 @@ class WeixinAdapter:
                         consecutive_failures = 0
                     continue
 
-                consecutive_failures = 0
                 new_sync_buf = str(response.get("get_updates_buf") or "")
+                page = {}
+                for message in response.get("msgs") or []:
+                    if not isinstance(message, dict) or not self._eligible(message):
+                        continue
+                    if not _inbound_message_id(message):
+                        # No server identity: stable for local recovery only.
+                        message = dict(message, client_id="local-" + uuid.uuid4().hex)
+                    identity = [account, str(message["from_user_id"]).strip(), _inbound_message_id(message)]
+                    key = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+                    page.setdefault(key, message)
+                if page or (new_sync_buf and new_sync_buf != sync_buf):
+                    cursor = new_sync_buf or sync_buf
+                    # A failed directory sync may follow a successful rename.
+                    # Re-read both fields before polling again in that case.
+                    previous, sync_buf = sync_buf, None
+                    ready = await finish_write(asyncio.to_thread(
+                        self.state_store.stage_page, account, previous, cursor, page,
+                    ))
+                    sync_buf = cursor
+                    for key, message in ready.items():
+                        await self._create_processing_task(key, message)
+                consecutive_failures = 0
                 callback = getattr(self, "runtime_status", None)
                 if callback:
                     callback("connected")
-                if new_sync_buf:
-                    sync_buf = new_sync_buf
-                    self.state_store.save_sync_buf(self._credentials.account_id, sync_buf)
-
-                for message in response.get("msgs") or []:
-                    if isinstance(message, dict):
-                        await self._create_processing_task(message)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -282,60 +312,69 @@ class WeixinAdapter:
         except asyncio.TimeoutError:
             pass
 
-    async def _create_processing_task(self, message: dict[str, Any]) -> None:
+    async def _create_processing_task(self, key: str, message: dict[str, Any]) -> None:
+        if key in self._processing_keys:
+            return
+        # Backpressure the poller instead of creating unbounded media downloads
+        # and per-sender lock waiters. The rest of the page is already durable.
+        await self._inbox_slots.acquire()
         if not self._accepting:
+            self._inbox_slots.release()
             return
-        task = (self.runtime_activity.create_task(self._process_message_safe(message)) if self.runtime_activity is not None
-                else asyncio.create_task(self._process_message_safe(message)))
-        async with self._processing_tasks_lock:
-            self._processing_tasks.add(task)
-        task.add_done_callback(self._on_processing_task_done)
-
-    def _on_processing_task_done(self, task: asyncio.Task[None]) -> None:
+        create = self.runtime_activity.create_task if self.runtime_activity is not None else asyncio.create_task
         try:
-            asyncio.create_task(self._discard_processing_task(task))
-        except RuntimeError:
-            pass  # event loop is shutting down; cleanup skipped
+            task = create(self._process_message_safe(key, message))
+        except BaseException:
+            self._inbox_slots.release()
+            raise
+        self._processing_keys.add(key)
+        self._processing_tasks.add(task)
+        task.add_done_callback(lambda done: self._on_processing_task_done(done, key))
 
-    async def _discard_processing_task(self, task: asyncio.Task[None]) -> None:
-        async with self._processing_tasks_lock:
-            self._processing_tasks.discard(task)
-        try:
-            task.result()
-        except asyncio.CancelledError:
-            return
-        except Exception:
-            self.logger.exception("Unhandled Weixin message processing error")
+    def _on_processing_task_done(self, task: asyncio.Task[None], key: str) -> None:
+        self._inbox_slots.release()
+        self._processing_keys.discard(key)
+        self._processing_tasks.discard(task)
+        if not task.cancelled() and task.exception():
+            self.logger.error("Unhandled Weixin message processing error", exc_info=task.exception())
 
     async def _cancel_processing_tasks(self) -> None:
-        async with self._processing_tasks_lock:
-            tasks = list(self._processing_tasks)
+        tasks = list(self._processing_tasks)
         for task in tasks:
-            if not task.done():
-                task.cancel()
+            task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
 
-    async def _process_message_safe(self, message: dict[str, Any]) -> None:
+    async def _process_message_safe(self, key: str, message: dict[str, Any]) -> None:
+        assert self._credentials is not None
         try:
-            await self._process_message(message)
+            result = await self._process_message(message)
+            if result is _InboundResult.CONFIRMED:
+                await finish_write(asyncio.to_thread(self.state_store.acknowledge, self._credentials.account_id, key))
+            elif result is _InboundResult.NEEDS_REVIEW:
+                self.logger.warning("Weixin inbound retained for review key=%s", key)
         except Exception:
-            self.logger.exception("Weixin inbound processing failed from=%s", _safe_id(message.get("from_user_id")))
+            self.logger.exception("Weixin inbound processing deferred from=%s", _safe_id(message.get("from_user_id")))
 
-    async def _process_message(self, message: dict[str, Any]) -> None:
+    async def _process_message(self, message: dict[str, Any]) -> _InboundResult:
         if not self._should_route_message(message):
-            return
+            # A local duplicate may still be executing. Never acknowledge it
+            # on behalf of the original handler.
+            return _InboundResult.DEFERRED
         user_id = str(message.get("from_user_id") or "").strip()
+        result = _InboundResult.DEFERRED
         try:
-            await self._route_dm(message, user_id)
-        except BaseException:
-            self._dedup.forget((user_id, _inbound_message_id(message)))
-            raise
+            result = await self._route_dm(message, user_id)
+            return result
+        except DeliveryUncertainError:
+            return _InboundResult.NEEDS_REVIEW
+        finally:
+            if result is not _InboundResult.CONFIRMED:
+                self._dedup.forget((user_id, _inbound_message_id(message)))
 
-    async def _route_dm(self, message: dict[str, Any], user_id: str) -> None:
+    async def _route_dm(self, message: dict[str, Any], user_id: str) -> _InboundResult:
         if self._should_join_running_turn(user_id, message):
-            await self._handle_dm(message, user_id=user_id)
-            return
+            return await self._handle_dm(message, user_id=user_id)
         entry = self._chat_locks.get(user_id)
         if entry is None:
             entry = _UserChatLock()
@@ -343,14 +382,14 @@ class WeixinAdapter:
         entry.waiters += 1
         try:
             async with entry.lock:
-                await self._handle_dm(message, user_id=user_id)
+                return await self._handle_dm(message, user_id=user_id)
         finally:
             entry.waiters -= 1
             if entry.waiters <= 0 and self._chat_locks.get(user_id) is entry:
                 self._chat_locks.pop(user_id, None)
 
-    def _should_route_message(self, message: dict[str, Any]) -> bool:
-        if int(message.get("message_type") or 0) != 1:
+    def _eligible(self, message: dict[str, Any]) -> bool:
+        if str(message.get("message_type") or "") != "1":
             return False
         user_id = str(message.get("from_user_id") or "").strip()
         if not user_id or user_id == self.config.account_id:
@@ -362,8 +401,12 @@ class WeixinAdapter:
         if not str(message.get("context_token") or "").strip():
             self.logger.debug("Skipping Weixin message without context_token from=%s", _safe_id(user_id))
             return False
-        if not self._is_user_allowed(user_id):
+        return self._is_user_allowed(user_id)
+
+    def _should_route_message(self, message: dict[str, Any]) -> bool:
+        if not self._eligible(message):
             return False
+        user_id = str(message["from_user_id"]).strip()
         message_id = _inbound_message_id(message)
         return not (message_id and self._dedup.is_duplicate((user_id, message_id)))
 
@@ -403,7 +446,7 @@ class WeixinAdapter:
             return False
         return all(int(item.get("type") or 0) == ITEM_TEXT for item in items)
 
-    async def _handle_dm(self, message: dict[str, Any], *, user_id: str) -> None:
+    async def _handle_dm(self, message: dict[str, Any], *, user_id: str) -> _InboundResult:
         assert self._credentials is not None
         context_token = str(message.get("context_token") or "").strip()
         self._remember_context(user_id, context_token)
@@ -415,13 +458,13 @@ class WeixinAdapter:
                 user_id, source_message_id, self.config.text_max_chars,
             )
             if await receipt.completed():
-                return
+                return _InboundResult.CONFIRMED
         inbound = await self._build_inbound_payload(message)
         text = inbound.text.strip()
         if not text and inbound.attachments:
             text = "The user sent attachments."
         if not text:
-            return
+            return _InboundResult.NEEDS_REVIEW
 
         try:
             upsert_contact(
@@ -446,7 +489,9 @@ class WeixinAdapter:
             },
             metadata={
                 "source": "weixin",
+                "account_id": self._credentials.account_id,
                 "message_id": source_message_id,
+                "_has_reply_parts": bool(receipt and receipt.parts),
             },
         )
         typing_task: Optional[asyncio.Task[None]] = None
@@ -454,7 +499,7 @@ class WeixinAdapter:
             if self.config.send_typing:
                 typing_task = asyncio.create_task(self._typing_keepalive(user_id, context_token))
             with scheduled_delivery_context(context):
-                await self._send_event_replies(
+                return await self._send_event_replies(
                     user_id=user_id,
                     context_token=context_token,
                     source_message_id=source_message_id,
@@ -580,7 +625,7 @@ class WeixinAdapter:
         source_message_id: str,
         chat_kwargs: Optional[dict[str, Any]] = None,
         receipt: ReplyReceipt | None = None,
-    ) -> None:
+    ) -> _InboundResult:
         chat_events = getattr(self.agent, "chat_events", None)
         if not callable(chat_events):
             raise RuntimeError("Agent does not support chat_events().")
@@ -593,13 +638,32 @@ class WeixinAdapter:
         )
         sent_count = 0
         delivered_reply = False
+        result = _InboundResult.DEFERRED
         try:
             async with asyncio.timeout(timeout_seconds) as deadline:
                 async for event in event_source:
                     event_type = event.get("type")
-                    if event_type == "done" and receipt and delivered_reply:
-                        async with receipt.locked():
-                            await receipt.confirm("done")
+                    if event.get("needs_review") or event_type == "aborted":
+                        result = _InboundResult.NEEDS_REVIEW
+                    if event_type == "error" and event.get("error_code") != "capacity":
+                        # An error notice can be sent even before the input
+                        # reaches history. It cannot confirm the inbound DM.
+                        result = _InboundResult.NEEDS_REVIEW
+                    if event_type == "duplicate":
+                        # A duplicate has no delivery evidence. An interrupted
+                        # parent cannot authorize dropping the original DM.
+                        if event.get("state") in {"interrupted", "failed", "cancelled", "timeout"}:
+                            result = _InboundResult.NEEDS_REVIEW
+                        continue
+                    if event_type == "done":
+                        if result is _InboundResult.NEEDS_REVIEW:
+                            return result
+                        if delivered_reply and receipt:
+                            async with receipt.locked():
+                                await receipt.confirm("done")
+                        if delivered_reply or event.get("steered") or event.get("output") == "silent":
+                            return _InboundResult.CONFIRMED
+                        return _InboundResult.DEFERRED
                     if event_type not in {"message_done", "error"}:
                         continue
                     sent_count += 1
@@ -645,6 +709,7 @@ class WeixinAdapter:
             close = getattr(event_source, "aclose", None)
             if callable(close):
                 await close()
+        return result
 
     async def _send_text_and_attachments(
         self,
@@ -677,18 +742,17 @@ class WeixinAdapter:
             if receipt and receipt.confirmed(part):
                 continue
             client_id = make_client_id(stable_key=part)
-            await journal_delivery(part, lambda: self._call_send_with_retries(
-                lambda cid=client_id, body=chunk: self.client.send_text_message(
-                    to_user_id=user_id,
-                    text=body,
-                    context_token=context_token,
-                    client_id=cid,
-                    timeout_ms=self.config.api_timeout_ms,
-                ),
-                label=f"text:{index}",
-            ), description=f"Text part {index}", payload=chunk)
-            if receipt:
-                await receipt.confirm(part)
+            async with receipt.sending_part(part) if receipt else nullcontext():
+                await journal_delivery(part, lambda: self._call_send_with_retries(
+                    lambda cid=client_id, body=chunk: self.client.send_text_message(
+                        to_user_id=user_id,
+                        text=body,
+                        context_token=context_token,
+                        client_id=cid,
+                        timeout_ms=self.config.api_timeout_ms,
+                    ),
+                    label=f"text:{index}", durable_reply=receipt is not None,
+                ), description=f"Text part {index}", payload=chunk)
             if index < len(chunks) and self.config.send_chunk_delay_seconds > 0:
                 await asyncio.sleep(self.config.send_chunk_delay_seconds)
 
@@ -713,19 +777,21 @@ class WeixinAdapter:
             from .media import OutboundMedia
             outbound = OutboundMedia(**uploaded)
             client_id = make_client_id(stable_key=f"{stable_key}:{outbound.client_id_suffix}")
-            await journal_delivery(f"{stable_key}:send", lambda: self._call_send_with_retries(
-                lambda: self.client.send_message_item(
-                    to_user_id=user_id,
-                    item=outbound.item,
-                    context_token=context_token,
-                    client_id=client_id,
-                    timeout_ms=self.config.api_timeout_ms,
-                ),
-                label=f"attachment:{attachment.path.name}",
-            ), description=f"Send {attachment.path.name}", payload=str(attachment.path))
+            async with receipt.sending_part(stable_key) if receipt else nullcontext():
+                await journal_delivery(f"{stable_key}:send", lambda: self._call_send_with_retries(
+                    lambda: self.client.send_message_item(
+                        to_user_id=user_id,
+                        item=outbound.item,
+                        context_token=context_token,
+                        client_id=client_id,
+                        timeout_ms=self.config.api_timeout_ms,
+                    ),
+                    label=f"attachment:{attachment.path.name}", durable_reply=receipt is not None,
+                ), description=f"Send {attachment.path.name}", payload=str(attachment.path))
         except Exception as exc:
             self.logger.warning("Weixin attachment send failed path=%s: %s", attachment.path, exc)
-            if is_strict_task_delivery():
+            if is_strict_task_delivery() or (receipt and receipt.sending):
+                # Do not claim failure or send a fallback after an unknown outcome.
                 raise
             await self._send_text(
                 user_id=user_id,
@@ -735,11 +801,8 @@ class WeixinAdapter:
             )
             if receipt:
                 raise
-        else:
-            if receipt:
-                await receipt.confirm(stable_key)
 
-    async def _call_send_with_retries(self, call, *, label: str) -> dict[str, Any]:
+    async def _call_send_with_retries(self, call, *, label: str, durable_reply: bool = False) -> dict[str, Any]:
         last_error: Optional[Exception] = None
         attempts = 1 if is_strict_task_delivery() else max(1, self.config.send_retries + 1)
         for attempt in range(1, attempts + 1):
@@ -757,7 +820,10 @@ class WeixinAdapter:
                     if str(exc).strip().lower() == "prepare failed":
                         message += "; possible session window/quota limit; after a new inbound message, retry delivery only"
                     raise DeliveryRejectedError(message) from exc
-                if is_strict_task_delivery() and isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)):
+                not_connected = isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
+                if durable_reply and not not_connected:
+                    raise
+                if not_connected and (is_strict_task_delivery() or (durable_reply and attempt == attempts)):
                     raise DeliveryRejectedError(
                         f"Weixin {label} connection was not established ({type(exc).__name__})",
                         retryable=True,

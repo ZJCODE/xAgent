@@ -5,7 +5,7 @@ import json
 import logging
 import time
 import uuid
-from contextlib import aclosing
+from contextlib import aclosing, nullcontext
 from pathlib import Path
 from typing import Any, AsyncGenerator, Dict, List, Optional, Union
 
@@ -27,6 +27,7 @@ from ..schemas import (
     ParticipationDecision,
 )
 from ..schemas.attachment import dedupe_attachments
+from ..utils.file_lock import finish_write
 from ..tools import (
     create_read_memory_tool,
     create_search_memory_tool,
@@ -53,6 +54,7 @@ from .inbox import (
     InboxKind,
     TurnTicket,
     normalize_inbox_kind,
+    scoped_event_key,
     InboxCapacityError,
     InboxQueueTimeout,
     InboxCancelledError,
@@ -296,27 +298,63 @@ class Agent:
         user_id: Optional[str] = None,
         room_name: Optional[str] = None,
         metadata: Optional[dict] = None,
+        _claim: Optional[dict] = None,
     ) -> bool:
-        """Queue a same-session message onto the running turn.
-
-        Returns True only when the message was accepted. Acceptance requires
-        the running turn's id, channel, user, and room, and the turn must
-        still be accepting steers. The text is persisted when it is injected,
-        not before. Voice treats True as "do not start another reply."
-        """
-        if not str(content or "").strip() or not turn_id:
+        """Accept a same-session follow-up only after its recovery data commits."""
+        text = str(content or "").strip()
+        if not text or not turn_id:
             return False
-        accepted = self.inbox.request_steer(
-            turn_id,
-            content,
-            channel=channel,
-            user_id=user_id,
-            room_name=room_name,
-            metadata=metadata,
-        )
-        if accepted:
+        # Keyed chat already owns admission. Direct CLI and voice controls need
+        # the same ordering and a stable identity for crash recovery.
+        direct = _claim is None
+        async with (self.inbox.admission_lock if direct else nullcontext()):
+            if not self.inbox.can_steer(turn_id, channel=channel, user_id=user_id, room_name=room_name):
+                return False
+            data = dict(metadata or {})
+            if direct:
+                event_id = uuid.uuid4().hex
+                scope = json.dumps([channel or "local", user_id, room_name], ensure_ascii=False)
+                data.update(event_scope=scope, event_id=event_id, request_id=event_id)
+                data.setdefault(INBOX_KIND_METADATA_KEY, InboxKind.USER_TURN.value)
+                key = self._event_key(data)
+                _claim, fresh = await self.turn_store.begin(
+                    event_key=key, event_id=event_id, request_id=event_id,
+                    channel=channel, user_id=user_id, room_name=room_name,
+                )
+                if not fresh:
+                    return False
+            data.update(steer=True, turn_id=turn_id, steer_received_at=time.time())
+            ack = self._steer_ack(turn_id, text, channel, user_id, room_name, data)
+            if not self.inbox.request_steer(
+                turn_id, text, channel=channel, user_id=user_id, room_name=room_name, metadata=data,
+            ):
+                if direct:
+                    await self.turn_store.finish_admission(_claim)
+                return False
+            try:
+                await self.turn_store.finish_admission(_claim, steer=ack, metadata=data)
+            except Exception:
+                self.inbox.withdraw_steer(data)
+                await self.turn_store.finish_admission(_claim)
+                raise
             self._action_context_revision = getattr(self, "_action_context_revision", 0) + 1
-        return accepted
+            return True
+
+    _event_key = staticmethod(scoped_event_key)
+
+    @staticmethod
+    def _steer_ack(turn_id, text, channel, user_id, room_name, metadata):
+        return {
+            "type": "steered", "turn_id": turn_id, "event_id": metadata["event_id"],
+            "request_id": metadata["request_id"], "channel": channel,
+            "user_id": user_id, "room_name": room_name, "content": text,
+        }
+
+    async def _store_steer(self, ack: dict, metadata: dict) -> Message:
+        return await self.message_handler.store_user_message(
+            ack["content"], ack["user_id"], room_name=ack["room_name"], channel=ack["channel"],
+            metadata=metadata, timestamp=metadata["steer_received_at"],
+        )
 
     @staticmethod
     def _chat_has_media(item: InboxItem) -> bool:
@@ -330,7 +368,9 @@ class Agent:
             return bool(source.strip())
         return any(str(part or "").strip() for part in source)
 
-    async def _steer_busy_chat(self, item: InboxItem, metadata: dict, target: str | None) -> Optional[dict]:
+    async def _steer_busy_chat(
+        self, item: InboxItem, metadata: dict, target: str | None, record: dict,
+    ) -> Optional[dict]:
         """Try the running turn for plain user input. The inbox validates its session."""
         if item.kind is not InboxKind.USER_TURN or self._chat_has_media(item):
             return None
@@ -345,6 +385,7 @@ class Agent:
             user_id=item.user_id,
             room_name=item.room_name,
             metadata=metadata,
+            _claim=record,
         )
         if not accepted:
             return None
@@ -354,16 +395,7 @@ class Agent:
             item.user_id,
             item.room_name,
         )
-        return {
-            "type": "steered",
-            "turn_id": turn_id,
-            "event_id": metadata["event_id"],
-            "request_id": metadata["request_id"],
-            "channel": item.channel,
-            "user_id": item.user_id,
-            "room_name": item.room_name,
-            "content": text,
-        }
+        return self._steer_ack(turn_id, text, item.channel, item.user_id, item.room_name, metadata)
 
     async def _consume_steers(
         self,
@@ -381,25 +413,23 @@ class Agent:
         The stored text and the model-facing text are the same string.
         A short continuation note follows those user messages. It is not stored.
         """
-        pending = self.inbox.take_steering()
+        if not self.inbox.has_pending_steer():
+            return []
+        # A provisional item must not reach the model before its receipt commits.
+        async with self.inbox.admission_lock:
+            pending = self.inbox.take_steering()
         if not pending:
             return []
         logger.info("Injecting steer messages turn_id=%s count=%s", turn_id, len(pending))
         stored: List[Message] = []
         for index, steer in enumerate(pending):
             text = steer.content
-            metadata = {**steer.metadata, "steer": True}
-            if turn_id:
-                metadata["turn_id"] = turn_id
+            ack = self._steer_ack(turn_id, text, channel, user_id, room_name, steer.metadata)
             try:
-                message = await self.message_handler.store_user_message(
-                    text,
-                    user_id,
-                    room_name=room_name,
-                    channel=channel,
-                    metadata=metadata,
+                message = await self.turn_store.commit_steer_history(
+                    self._event_key(steer.metadata), ack, steer.metadata,
                 )
-            except Exception:
+            except BaseException:
                 self.inbox.requeue_steering(pending[index:])
                 raise
             stored.append(message)
@@ -415,7 +445,7 @@ class Agent:
         if current is None:
             root = getattr(self, "workspace", None)
             path = Path(root) / ".runtime" / "turns.sqlite3" if root is not None else None
-            current = TurnStore(path)
+            current = TurnStore(path, store_steer=self._store_steer)
             self._turn_store = current
         return current
 
@@ -464,6 +494,7 @@ class Agent:
         user_id: str,
         channel_instructions: str = "",
         metrics: dict | None = None,
+        resumed: bool = False,
     ):
         builder = ContextBuilder(
             output_tokens=getattr(self, "model_max_tokens", 0) or 0,
@@ -480,7 +511,7 @@ class Agent:
             workspace_dir=getattr(self, "workspace_dir", None),
         )
         return await builder.build(ContextRequest(
-            msg_handler, user_msg, user_id, channel_instructions, metrics,
+            msg_handler, user_msg, user_id, channel_instructions, metrics, resumed=resumed,
         ))
 
     async def _notebook_context_for_turn(self, user_msg: Message) -> str:
@@ -693,32 +724,48 @@ class Agent:
             source_event = f"scheduled:{metadata['run_id']}:{metadata.get('attempt_id') or 'initial'}"
         event_id = str(source_event or uuid.uuid4().hex)
         request_id = request_id or str(metadata.get("request_id") or event_id)
-        scope = json.dumps([item.channel or "local", item.user_id, item.room_name], ensure_ascii=False)
-        key = hashlib.sha256((scope + "\0" + event_id).encode()).hexdigest()
+        identity = [item.channel or "local", item.user_id, item.room_name]
+        account_id = metadata.get("account_id") if item.channel == "weixin" else None
+        legacy_key = None
+        if account_id:
+            legacy_key = self._event_key({"event_scope": json.dumps(identity, ensure_ascii=False), "event_id": event_id})
+            identity.append(account_id)
+        scope = json.dumps(identity, ensure_ascii=False)
         metadata.update(event_scope=scope, event_id=event_id, request_id=request_id)
+        key = self._event_key(metadata)
+        has_reply_parts = metadata.pop("_has_reply_parts", False)
+        resumable = account_id and item.kind is InboxKind.USER_TURN and not has_reply_parts
         async with self.inbox.admission_lock:
             # Claim the event before deciding whether it joins the running turn.
             record, fresh = await self.turn_store.begin(
                 event_key=key, turn_id=turn_id, event_id=event_id, request_id=request_id,
+                legacy_key=legacy_key, legacy_confirmed=has_reply_parts,
+                **({"execution_started": False} if resumable else {}),
                 channel=item.channel, user_id=item.user_id, room_name=item.room_name,
             )
             if not fresh:
                 ids = {k: record[k] for k in ("turn_id", "event_id", "request_id")}
                 state = "running" if ids["turn_id"] == self.inbox.current_turn_id else record["state"]
-                return None, record["events"] or [
-                    {"type": "duplicate", **ids, "state": state}, {"type": "done", **ids},
-                ]
-            ack = await self._steer_busy_chat(item, metadata, steer_target)
-            if ack is not None or steer_target is not None:
-                events = await self.turn_store.finish_admission(record, steer=ack)
-                return None, events
+                duplicate = {"type": "duplicate", **ids, "state": state}
+                if record.get("needs_review"):
+                    duplicate["needs_review"] = True
+                return None, record["events"] or [duplicate, {"type": "done", **ids}]
+            # A recovered input already owns a turn and possibly a history row.
+            ack = None if record.get("resumed") else await self._steer_busy_chat(item, metadata, steer_target, record)
+            if ack is not None:
+                return None, self.turn_store.steer_receipt(ack)["events"]
+            if steer_target is not None:
+                await self.turn_store.finish_admission(record)
+                return None, []
             try:
                 ticket = self.inbox.reserve_turn(
+                    kind=item.kind, account_id=account_id,
                     turn_id=record["turn_id"], channel=item.channel, user_id=item.user_id, room_name=item.room_name,
                 )
             except InboxCapacityError:
                 await self.turn_store.finish_admission(record)
                 raise
+            ticket.resumed = bool(record.get("resumed"))
             metadata["turn_id"] = ticket.turn_id
             self._action_context_revision = getattr(self, "_action_context_revision", 0) + 1
             return ticket, []
@@ -746,10 +793,14 @@ class Agent:
             yield {"type": "accepted", **event_ids}
             await self.inbox.acquire_turn(ticket)
             claimed = True
+            if ticket.account_id and ticket.kind is InboxKind.USER_TURN:
+                # A restart may resume a claimed DM only up to this durable
+                # boundary. History writes deduplicate by account-scoped event.
+                await self.turn_store.update(ticket.turn_id, execution_started=True, state="running")
             deadline = time.monotonic() + self.inbox.run_timeout
             iterator = self._drive_claimed_turn(
                 inbox_item=item, user_metadata=metadata, stream=stream,
-                max_agent_loops=max_agent_loops, user_msg=user_msg,
+                max_agent_loops=max_agent_loops, user_msg=user_msg, resumed=ticket.resumed,
             )
             while True:
                 try:
@@ -773,6 +824,7 @@ class Agent:
                     terminal_errors.append(event)
                     continue
                 if event.get("type") == "done":
+                    self.inbox.close_steering()
                     # The model loop rejects accidental empty responses. A successful
                     # turn with no committed message can only be an explicit finish.
                     if terminal == "completed":
@@ -813,6 +865,8 @@ class Agent:
                 message = "An operation timed out while processing your message." if stage == "operation" else None
                 event = build_public_error(code="timeout", message=message, cause=exc)
                 review["needs_review"] = side_effect_started
+            if claimed and self.inbox.close_steering():
+                review["needs_review"] = True
             event.update(event_ids, **review)
             done = {"type": "done", **event_ids}
             await self.turn_store.update(ticket.turn_id, state=state, events=[*final_events, event, done], **review)
@@ -825,10 +879,22 @@ class Agent:
                     await iterator.aclose()
             finally:
                 self.inbox.discard(ticket)
-                if claimed:
-                    self.inbox.release_turn()
-                if not finished:
-                    await asyncio.shield(self.turn_store.update(ticket.turn_id, state="interrupted", needs_review=True))
+                pending = claimed and self.inbox.close_steering()
+                try:
+                    if not finished or pending:
+                        async def interrupt():
+                            if not finished:
+                                await self.turn_store.update(ticket.turn_id, state="interrupted", needs_review=True)
+                            else:
+                                await self.turn_store.update(ticket.turn_id, needs_review=True)
+                            if pending:
+                                # Wait for the last admission before reconciling its history.
+                                async with self.inbox.admission_lock:
+                                    await self.turn_store.restore_pending(ticket.turn_id)
+                        await finish_write(interrupt())
+                finally:
+                    if claimed:
+                        self.inbox.release_turn(ticket)
 
     async def _drive_claimed_turn(
         self,
@@ -838,6 +904,7 @@ class Agent:
         stream: bool,
         max_agent_loops: Optional[int] = None,
         user_msg: Message,
+        resumed: bool = False,
     ) -> AsyncGenerator[dict, None]:
         """Run one claimed waking turn. Caller must hold the inbox turn lock."""
         user_id = inbox_item.user_id
@@ -876,6 +943,7 @@ class Agent:
             try:
                 tool_specs, instructions, iteration_messages, input_messages = await self._build_turn_context(
                     metrics=report,
+                    resumed=resumed,
                     msg_handler=msg_handler,
                     user_msg=user_msg,
                     user_id=user_id,
@@ -952,7 +1020,7 @@ class Agent:
             loop_cap = max(0, loop_cap)
             for iteration_index in range(loop_cap + 1):
                 if iteration_index == loop_cap:
-                    pending = self.inbox.close_steering()
+                    pending = await self.inbox.finish_steering()
                     if not (pending or drain_steers):
                         break
                 drain_steers = False
@@ -1033,7 +1101,7 @@ class Agent:
                 if model_error is not None:
                     if text_parts:
                         model_error.update(message_id=message_id, partial_content="".join(text_parts))
-                    if self.inbox.close_steering():
+                    if await self.inbox.finish_steering():
                         held_error = model_error
                         continue
                     for event in end_turn(model_error):
@@ -1063,7 +1131,7 @@ class Agent:
                         delivered_messages.append(preface)
 
                 if self.inbox.abort_requested() and tool_calls:
-                    if self.inbox.close_steering():
+                    if await self.inbox.finish_steering():
                         continue
                     for event in end_turn({"type": "aborted"}):
                         yield event
@@ -1081,7 +1149,7 @@ class Agent:
                                     cause="Invalid finish_without_reply tool call")):
                                 yield event
                             return
-                        if self.inbox.close_steering():
+                        if await self.inbox.finish_steering():
                             continue
                         self.memory_handler.schedule_experience_write(messages=turn_experience())
                         for event in end_turn():
@@ -1147,7 +1215,7 @@ class Agent:
                         # Replay the tool result so the model can finish the user's request.
 
                     if self.inbox.abort_requested():
-                        if self.inbox.close_steering():
+                        if await self.inbox.finish_steering():
                             continue
                         for event in end_turn({"type": "aborted"}):
                             yield event
@@ -1163,7 +1231,7 @@ class Agent:
                         delivered_paths=delivered_paths,
                     )
                     if not cleaned_text.strip() and not extracted_attachments:
-                        pending = self.inbox.close_steering()
+                        pending = await self.inbox.finish_steering()
                         if message_started:
                             yield self._message_done_event(message_id, "final", "")
                         if pending:
@@ -1181,7 +1249,7 @@ class Agent:
                     # Stop accepting, then drain once. Text already queued
                     # stays in this generator. A later steer returns false
                     # and the sender's own stream carries that reply.
-                    drain_steers = self.inbox.close_steering()
+                    drain_steers = await self.inbox.finish_steering()
                     phase = "interim" if drain_steers else "final"
                     if cleaned_text.strip():
                         timing.first_text()
@@ -1207,7 +1275,7 @@ class Agent:
                         yield event
                     return
 
-                if self.inbox.close_steering():
+                if await self.inbox.finish_steering():
                     continue
 
                 payload = turn_error(

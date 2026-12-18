@@ -963,6 +963,63 @@ class MemoryHandlerTests(unittest.IsolatedAsyncioTestCase):
             diary_write_batch=_TEST_DIARY_WRITE_BATCH,
         )
 
+    async def test_cursor_fault_preserves_committed_windows(self):
+        handler = self._handler_with_one_message("unique first entry")
+        for index in range(19):
+            self.storage.append(Message(role=RoleType.USER, sender_id="alice", content=f"first batch {index}"))
+        self.assertTrue(await handler.run_maintenance(force=True))
+        self.storage.append(Message(role=RoleType.USER, sender_id="alice", content="second batch"))
+        self.assertTrue(await handler.run_maintenance(force=True))
+        page = self.memory.daily_path(date.today())
+        original = page.read_bytes()
+        receipt = handler._journal_commits.path.read_bytes()
+        path = handler._state_path()
+        for raw in ("invalid", "", "-1", "0", "20", "22", "1_2", None):
+            with self.subTest(raw=raw):
+                if raw is None:
+                    path.unlink()
+                else:
+                    path.write_text(raw)
+                self.assertFalse(await handler.run_maintenance(force=True))
+                status = await handler.get_maintenance_status()
+                self.assertEqual(status["cursor"], 21)
+                self.assertTrue(status["needs_review"])
+                self.assertEqual(page.read_bytes(), original)
+                self.assertEqual(handler._journal_commits.path.read_bytes(), receipt)
+        path.write_text("21")
+        with patch.object(handler, "_read_state_sync", side_effect=PermissionError("denied")):
+            self.assertFalse(await handler.recover_pending_commit())
+        self.assertEqual(len(self.llm.diary_calls), 2)
+        self.assertTrue(await handler.recover_pending_commit())
+        self.assertFalse((await handler.get_maintenance_status())["needs_review"])
+        self.storage.append(Message(role=RoleType.USER, sender_id="alice", content="new work"))
+        self.assertTrue(await handler.run_maintenance(force=True))
+        self.assertEqual(handler._last_processed_message_id, 22)
+
+    async def test_restored_history_shorter_than_committed_cursor_needs_review(self):
+        handler = self._handler_with_one_message()
+        self.assertTrue(await handler.run_maintenance(force=True))
+        restored = MemoryHandler(
+            memory=self.memory, llm_service=self.llm, message_storage=_FakeMessageStorage(),
+            diary_write_batch=_TEST_DIARY_WRITE_BATCH,
+        )
+        self.assertFalse(await restored.recover_pending_commit())
+        self.assertTrue((await restored.get_maintenance_status())["needs_review"])
+        self.assertFalse(await restored.run_maintenance(force=True))
+        self.assertEqual(handler._read_state_sync(), 1)
+        self.assertEqual(len(self.llm.diary_calls), 1)
+
+    async def test_migration_cursor_write_failure_does_not_rebuild_history(self):
+        await self.memory.append_daily("established", target_date=date.today() - timedelta(days=1))
+        handler = self._handler_with_one_message()
+        with patch.object(handler, "_write_state_sync", side_effect=OSError("disk full")):
+            self.assertFalse(await handler.run_maintenance(force=True))
+        self.assertEqual(self.llm.diary_calls, [])
+        self.assertFalse(handler._journal_cursor_file_exists())
+        await handler.run_maintenance(force=True)
+        self.assertEqual(handler._read_state_sync(), 1)
+        self.assertEqual(self.llm.diary_calls, [])
+
     async def test_cursor_write_failure_recovers_without_replaying_diary_or_model(self):
         handler = self._handler_with_one_message()
         with patch.object(handler, "_write_state_sync", side_effect=OSError("disk full")):
@@ -992,6 +1049,53 @@ class MemoryHandlerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.llm.diary_calls), 1)
         self.assertEqual(self.memory.daily_path(date.today()).read_text().count("recovery experience"), 1)
         self.assertEqual(handler._last_processed_message_id, 1)
+
+    async def test_advanced_cursor_without_prepared_diary_requires_review(self):
+        handler = self._handler_with_one_message()
+        with patch.object(handler._journal_commits, "apply", side_effect=OSError("before write")):
+            self.assertFalse(await handler.run_maintenance(force=True))
+        receipt = handler._journal_commits.load()
+        self.assertTrue(receipt["prepared_content"])
+        handler._state_path().write_text(str(receipt["end_inclusive"]))
+        for _ in range(2):
+            self.assertFalse(await handler.recover_pending_commit())
+            self.assertFalse(self.memory.daily_path(date.today()).exists())
+            self.assertEqual(handler._journal_commits.load()["status"], "needs_review")
+            status = await handler.get_maintenance_status()
+            self.assertEqual(status["needs_review"][0]["commit_id"], receipt["commit_id"])
+            self.assertEqual(status["backlog"], 1)
+        self.assertEqual(len(self.llm.diary_calls), 1)
+
+    async def test_advanced_cursor_with_changed_prefix_requires_review(self):
+        handler = self._handler_with_one_message()
+        await self.memory.append_daily("old entry")
+        with patch.object(handler._journal_commits, "complete", side_effect=OSError("close")):
+            self.assertFalse(await handler.run_maintenance(force=True))
+        path = self.memory.daily_path(date.today())
+        changed = path.read_bytes().replace(b"old entry", b"new entry")
+        path.write_bytes(changed)
+        self.assertFalse(await handler.recover_pending_commit())
+        self.assertEqual(handler._journal_commits.load()["status"], "needs_review")
+        self.assertEqual(path.read_bytes(), changed)
+
+    async def test_advanced_cursor_with_truncated_append_keeps_evidence(self):
+        handler = self._handler_with_one_message()
+        with patch.object(handler._journal_commits, "complete", side_effect=OSError("close")):
+            self.assertFalse(await handler.run_maintenance(force=True))
+        path = self.memory.daily_path(date.today())
+        partial = path.read_bytes()[:-1]
+        path.write_bytes(partial)
+        self.assertFalse(await handler.recover_pending_commit())
+        self.assertEqual(handler._journal_commits.load()["status"], "needs_review")
+        self.assertEqual(path.read_bytes(), partial)
+
+    async def test_advanced_cursor_empty_window_needs_no_diary_file(self):
+        handler = self._handler_with_one_message()
+        self.llm.empty_diary = True
+        with patch.object(handler._journal_commits, "complete", side_effect=OSError("close")):
+            self.assertFalse(await handler.run_maintenance(force=True))
+        self.assertTrue(await handler.recover_pending_commit())
+        self.assertFalse(self.memory.daily_path(date.today()).exists())
 
     async def test_cursor_persisted_receipt_cleanup_preserves_later_user_edit(self):
         handler = self._handler_with_one_message()

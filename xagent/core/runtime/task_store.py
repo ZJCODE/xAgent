@@ -373,10 +373,25 @@ class TaskStore:
             run["finished_at"] = stamp(now)
         c.execute("INSERT OR IGNORE INTO runs VALUES(?,?,?,?,?,?)", (run_id, payload["id"], stamp(due), status, "prepare", encode(run)))
 
-    def claim(self, now, can_handle=lambda payload: True, *, can_deliver=None):
+    @staticmethod
+    def _claim_rows(c):
+        return c.execute("""
+            SELECT r.data FROM runs r JOIN tasks t ON t.id=r.task_id
+            WHERE t.status='active' AND r.status IN ('pending','result_ready','retry_wait','waiting_channel')
+            ORDER BY r.due_at
+        """).fetchall()
+
+    def claim_candidates(self):
+        with self.connect() as c:
+            return [(row["data"], json.loads(row["data"])) for row in self._claim_rows(c)]
+
+    def claim(self, now, can_handle=lambda payload: True, *, can_deliver=None, decisions=None):
         with self.transaction() as c:
-            rows = c.execute("SELECT r.* FROM runs r JOIN tasks t ON t.id=r.task_id WHERE t.status='active' AND r.status IN ('pending','result_ready','retry_wait','waiting_channel') ORDER BY r.due_at").fetchall()
-            for row in rows:
+            for row in self._claim_rows(c):
+                # Channel checks happen on the event loop without a write lock.
+                # A changed snapshot must be evaluated again on the next tick.
+                if decisions is not None and row["data"] not in decisions:
+                    continue
                 run = json.loads(row["data"])
                 if run["status"] != "waiting_channel" and run.get("retry_at") and aware(run["retry_at"]) > now:
                     continue
@@ -388,7 +403,8 @@ class TaskStore:
                     self._finish_task(c, run)
                     continue
                 check = can_deliver if run.get("result") and can_deliver else can_handle
-                if not check(run["snapshot"]):
+                available = decisions[row["data"]] if decisions is not None else check(run["snapshot"])
+                if not available:
                     if run["status"] != "waiting_channel":
                         run.update(status="waiting_channel", retry_at=None, error="Delivery channel is unavailable")
                         self.put_run(c, run)
@@ -401,7 +417,9 @@ class TaskStore:
                     run.update(status="skipped", finished_at=stamp(now), error="Superseded by a newer occurrence")
                     self.put_run(c, run)
                     continue
-                run.update(status="delivering" if run.get("result") else "executing",
+                # Claiming only reserves the run. The worker persists delivering
+                # immediately before calling the transport, even on a retry.
+                run.update(status="executing",
                            phase="deliver" if run.get("result") else "prepare",
                            attempt_id=uuid.uuid4().hex, started_at=run.get("started_at") or stamp(now),
                            attempt_started_at=stamp(now), attempt_count=run.get("attempt_count", 0) + 1,

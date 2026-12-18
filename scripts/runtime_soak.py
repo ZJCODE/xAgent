@@ -124,7 +124,7 @@ async def soak(args):
         runner.agent.memory_handler.llm_service = Journal()
         runner.agent.memory_handler.projector.llm = runner.agent.memory_handler.llm_service
         return runner
-    host = Host(root, channels=["api", "weixin", "voice"])
+    host = Host(root, channels=["api", "weixin", "feishu"])
     clock = datetime(2026, 10, 10)
     def scheduler(*positional, **kwargs):
         return AsyncTaskScheduler(*positional, **kwargs, now_provider=lambda: clock)
@@ -184,14 +184,21 @@ async def soak(args):
                 await host.scheduler.tick()
                 if host.scheduler._inflight:
                     await asyncio.gather(*list(host.scheduler._inflight))
-                await host.agent.memory_handler.run_maintenance(force=True, trigger="simulation-hour")
-                assert (await host.agent.memory_handler.get_maintenance_status())["backlog"] == 0
+                # Forced maintenance still commits one bounded window at a time.
+                memory = host.agent.memory_handler
+                status = await memory.get_maintenance_status()
+                while status["backlog"]:
+                    previous = status["cursor"]
+                    await memory.run_maintenance(force=True, trigger="simulation-hour")
+                    status = await memory.get_maintenance_status()
+                    assert status["cursor"] > previous and not status["needs_review"], status
+                assert status["backlog"] == 0
                 report["checks"] += 1
                 if hour in {7, 15}:
                     calls_before_restart = model.calls
                     await host.stop()
                     await asyncio.wait_for(running, 30)
-                    host = Host(root, channels=["api", "weixin", "voice"])
+                    host = Host(root, channels=["api", "weixin", "feishu"])
                     running = asyncio.create_task(host.run())
                     while not host.runtime_ready:
                         if running.done():
@@ -219,7 +226,7 @@ async def soak(args):
             assert report["final_fd_count"] <= report["initial_fd_count"] + 8, "file handles accumulated"
             diary = "\n".join(path.read_text() for path in (root / "memory" / "daily").rglob("*.md"))
             import re
-            markers = re.findall(r"(?:api|voice|weixin)-\d+-\d+|observation-\d+", diary)
+            markers = re.findall(r"(?:api|feishu|weixin)-\d+-\d+|observation-\d+", diary)
             assert len(markers) == len(set(markers)) == report["cycles"] * 4, "diary duplicated or skipped input"
             report["diary_unique_inputs"] = len(markers)
             report["checks"] += 4

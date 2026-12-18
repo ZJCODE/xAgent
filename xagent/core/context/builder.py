@@ -15,6 +15,8 @@ from .room import render_room_profile, room_key, room_profile
 
 from ..config import AgentConfig
 from ..handlers.message import MessageHandler
+from ..experience import storage_cursor
+from ..inbox import is_scheduled_work
 from ..tooling.manager import ToolManager
 from ..working_context import WorkingContextView
 from .models import ContextRequest
@@ -58,9 +60,18 @@ class ContextBuilder:
             # Read coverage before history so the snapshot cannot cover newer
             # messages than the history used to build this turn.
             view = await self.working_context_for_turn()
+            boundary = storage_cursor(user_msg.metadata)
+            # A summary is lossy. Never let its inclusive coverage own the
+            # current request, even if a refresh finished while it was queued.
+            if (boundary is not None and view.covers_through_cursor >= boundary) or (
+                boundary is None and (request.resumed or is_scheduled_work(user_msg.metadata))
+            ):
+                view = WorkingContextView()
             recent = await msg_handler.get_recent_messages(
                 limit=AgentConfig.history_fetch_depth(self.recent_messages), current_message=user_msg,
+                resumed=request.resumed,
             )
+            recent = MessageHandler.with_current_input(recent, user_msg)
             with memory_scope(user_msg, storage, relationships_store, report=request.metrics):
                 relationships = await self.relationship_context_for_turn() if user_msg.sender_id == user_id else ""
             return view, recent, relationships

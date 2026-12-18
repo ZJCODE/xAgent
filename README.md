@@ -26,6 +26,14 @@ Use matching Agent and Node builds for this protocol. See the
 [Linux guide](https://github.com/ZJCODE/xAgent/blob/main/docs/linux-node.md)
 and [file transfer examples](https://github.com/ZJCODE/xAgent/blob/main/docs/device-execution.md#return-files-from-a-mac-or-linux-node).
 
+## What changed in 0.5.31
+
+Weixin can resume an interrupted request before model execution using the
+original message and its preceding history. Scheduled tasks keep their full
+instructions when the working summary advances. The Web UI flags interrupted
+follow-ups for review, and tool batches wait for running synchronous tools
+to finish before releasing the turn.
+
 ## What changed in 0.5.30
 
 This release bundles Mac and Linux Node 1.0.3 for arm64 and amd64.

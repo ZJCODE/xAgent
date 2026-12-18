@@ -90,10 +90,13 @@ class MemoryHandler:
         self._journal_commits = JournalCommitStore(self.memory.root)
         self._last_maintenance: dict = {}
         self._receipt_error: Optional[str] = None
-        self._last_processed_message_id = self._non_negative_int(
-            self._read_state_sync(),
-            0,
-        )
+        self._cursor_error: Optional[str] = None
+        self._last_processed_message_id = 0
+        try:
+            self._last_processed_message_id = self._read_state_sync()
+        except (ValueError, OSError) as exc:
+            self._cursor_error = str(exc)
+        self._verified_cursor = 0
 
     # ------------------------------------------------------------------
     # Context retrieval (injected into system prompt every turn)
@@ -282,7 +285,7 @@ class MemoryHandler:
         note = str(content or "").strip()
         if not note:
             return None
-        async with self._maintenance_guard(refresh_state=True):
+        async with self._maintenance_guard():
             healthy, _ = await self._recover_pending_commit_locked()
             if not healthy:
                 logger.warning(
@@ -311,7 +314,7 @@ class MemoryHandler:
             trigger: ``"count"`` when triggered by accumulating enough messages;
                      or an explicit caller such as shutdown.
         """
-        async with self._maintenance_guard(refresh_state=True):
+        async with self._maintenance_guard():
             self._last_maintenance = {
                 "status": "running", "trigger": trigger,
                 "started_at": datetime.now().astimezone().isoformat(),
@@ -837,7 +840,7 @@ class MemoryHandler:
         current_day = today or date.today()
         lookback = max(1, int(AgentConfig.DIARY_CONSOLIDATION_LOOKBACK_DAYS))
         consolidated_count = 0
-        async with self._maintenance_guard(refresh_state=True):
+        async with self._maintenance_guard():
             healthy, _ = await self._recover_pending_commit_locked()
             if not healthy:
                 return 0
@@ -1216,7 +1219,7 @@ class MemoryHandler:
         model calls are made, and ordinary maintenance runs this same recovery
         before deciding whether a new source window is eligible.
         """
-        async with self._maintenance_guard(refresh_state=True):
+        async with self._maintenance_guard():
             healthy, _ = await self._recover_pending_commit_locked()
             return healthy
 
@@ -1231,6 +1234,8 @@ class MemoryHandler:
         except (ValueError, OSError, KeyError, TypeError) as exc:
             error = str(exc)
         needs_review = []
+        if self._cursor_error:
+            needs_review.append({"reason": self._cursor_error, "cursor_path": str(self._state_path())})
         if error:
             needs_review.append({"reason": error, "receipt_path": str(self._journal_commits.path)})
         elif receipt and receipt["status"] == "needs_review":
@@ -1279,12 +1284,32 @@ class MemoryHandler:
         try:
             receipt = await asyncio.to_thread(self._journal_commits.load)
             self._receipt_error = None
+            try:
+                cursor = await asyncio.to_thread(self._read_state_sync)
+                if cursor < self._verified_cursor:
+                    raise ValueError("Journal cursor moved backwards")
+                if receipt and receipt["status"] == "completed" and cursor != receipt["end_inclusive"]:
+                    raise ValueError("Journal cursor disagrees with completed commit")
+                required = max(cursor, receipt["end_inclusive"] if receipt else 0)
+                if required and required > await self.message_storage.get_latest_message_cursor():
+                    raise ValueError("Journal cursor or commit exceeds available message history")
+            except (ValueError, OSError) as exc:
+                self._cursor_error = str(exc)
+                self._last_maintenance.update(status="needs_review", error=str(exc))
+                return False, False
+            if self._cursor_error and self._last_maintenance.get("error") == self._cursor_error:
+                self._last_maintenance.pop("error")
+                self._last_maintenance["status"] = "recovered"
+            self._cursor_error = None
             if not receipt or receipt["status"] == "completed":
+                self._last_processed_message_id = self._verified_cursor = cursor
                 return True, False
+            # Expose only verified progress while this window is unresolved.
+            self._last_processed_message_id = self._verified_cursor = min(cursor, receipt["cursor_before"])
             if receipt["status"] == "needs_review":
                 self._last_maintenance["status"] = "needs_review"
                 return False, False
-            recovered = await finish_write(self._apply_prepared_receipt(receipt), logger=logger)
+            recovered = await finish_write(self._apply_prepared_receipt(receipt, cursor=cursor), logger=logger)
             return recovered, recovered
         except Exception as exc:
             self._receipt_error = str(exc)
@@ -1313,17 +1338,22 @@ class MemoryHandler:
             logger.error("Failed to commit diary window: %s", exc, exc_info=True)
             return False
 
-    async def _apply_prepared_receipt(self, receipt: dict) -> bool:
+    async def _apply_prepared_receipt(self, receipt: dict, *, cursor: int | None = None) -> bool:
         # This entire routine is shielded, including cursor and final receipt.
         # Keep the store's lock until all its worker-thread writes finish.
         async with self.memory._write_lock:
-            if self._last_processed_message_id == receipt["end_inclusive"]:
-                # A crash after cursor persistence only needs receipt closure.
+            if cursor is None:
+                cursor = self._last_processed_message_id
+            if cursor == receipt["end_inclusive"]:
+                if not await asyncio.to_thread(self._journal_commits.verify_applied, receipt):
+                    self._last_maintenance["status"] = "needs_review"
+                    return False
                 await asyncio.to_thread(self._journal_commits.complete, receipt)
+                self._last_processed_message_id = self._verified_cursor = cursor
                 self._last_maintenance.pop("error", None)
                 self._last_maintenance.update(status="completed", commit_id=receipt["commit_id"])
                 return True
-            if self._last_processed_message_id != receipt["cursor_before"]:
+            if cursor != receipt["cursor_before"]:
                 receipt.update(status="needs_review", reason="Journal cursor changed outside this commit")
                 await asyncio.to_thread(self._journal_commits.save, receipt)
                 self._last_maintenance["status"] = "needs_review"
@@ -1345,16 +1375,10 @@ class MemoryHandler:
             return True
 
     @asynccontextmanager
-    async def _maintenance_guard(self, refresh_state: bool = False):
+    async def _maintenance_guard(self):
         async with self._maintenance_lock:
             async with hold_file_lock(self._acquire_process_lock_sync):
-                if refresh_state:
-                    await self._refresh_state_from_disk()
                 yield
-
-    async def _refresh_state_from_disk(self) -> None:
-        cursor = await asyncio.to_thread(self._read_state_sync)
-        self._last_processed_message_id = self._non_negative_int(cursor, 0)
 
     async def _commit_processed_message_id(self, processed_message_id: int) -> bool:
         normalized_id = self._non_negative_int(processed_message_id, 0)
@@ -1363,21 +1387,21 @@ class MemoryHandler:
         except Exception as exc:
             logger.error("Failed to persist journal state: %s", exc)
             return False
-        self._last_processed_message_id = normalized_id
+        self._last_processed_message_id = self._verified_cursor = normalized_id
         return True
 
     def _read_state_sync(self) -> int:
         path = self._state_path()
         try:
             raw = path.read_text(encoding="utf-8").strip()
-            if not raw:
-                return 0
-            return int(raw)
         except FileNotFoundError:
             return 0
-        except (ValueError, OSError) as exc:
-            logger.warning("Failed to read journal cursor: %s", exc)
-            return 0
+        if not raw.isascii() or not raw.isdecimal():
+            raise ValueError("Invalid journal cursor, expected a non-negative integer")
+        cursor = int(raw)
+        if cursor > 2**63 - 1:
+            raise ValueError("Journal cursor exceeds SQLite integer range")
+        return cursor
 
     def _journal_cursor_file_exists(self) -> bool:
         return self._state_path().is_file()
@@ -1423,7 +1447,7 @@ class MemoryHandler:
             latest_message_id,
         )
         if not await self._commit_processed_message_id(latest_message_id):
-            return False
+            raise OSError("Failed to bootstrap journal cursor")
         self._last_maintenance["bootstrapped_cursor"] = latest_message_id
         return True
 

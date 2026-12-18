@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict
 from ...integrations.channels import MESSAGING_ADAPTERS
 from ...interfaces.server.models import ChatInput, ObserveInput
 
+from ...utils.file_lock import finish_write
 from ..config import AgentConfig
 from .channel_activity import ChannelActivity
 from .ownership import RuntimeOwnership, canonical_root, prepare_socket_directory, write_runtime_status
@@ -213,11 +214,12 @@ class RuntimeHost:
                     await self._start_channel(channel)
                 except Exception as exc:
                     self._channel_failed(channel, exc)
-            self.scheduler = AsyncTaskScheduler(
+            self.scheduler = await finish_write(asyncio.to_thread(
+                AsyncTaskScheduler,
                 self.runner.tasks_dir, can_handle=self._can_handle_task, can_prepare=self._can_prepare_task,
                 execute=self._execute_task, deliver=self._deliver_task,
                 shutdown_timeout_seconds=10.0,
-            )
+            ))
             await self.scheduler.start()
             self.heartbeat = create_runtime_heartbeat(
                 self.agent, self.runner.config.get("runtime"),
@@ -893,6 +895,10 @@ class RuntimeHost:
             cleanup = set(self._tasks.values()) | set(self._channel_operations.values()) | {drain}
             for channel in self._channel_activity:
                 cleanup.update(self._channel_work(channel))
+            # A transport or scheduler can exit before a blocked synchronous
+            # tool. Its batch owns the writer until the executor has joined it.
+            executor = getattr(self.agent, "tool_executor", None)
+            cleanup.update(getattr(executor, "active_batches", ()))
             for task in cleanup:
                 if not task.done() and task is not device_stop:
                     task.cancel()

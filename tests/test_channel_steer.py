@@ -1,32 +1,38 @@
 """Busy-message behavior for Web's API socket, WeChat, and the CLI."""
 
 import asyncio
+import json
 import tempfile
 import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 from fastapi.testclient import TestClient
 
+from xagent.components.message import MessageStorage
 from xagent.core.agent import Agent
+from xagent.core.working_context import WorkingContextCompactor, WorkingContextStore, WorkingContextView
 from xagent.core.handlers.model import ChatToolCall, ModelStreamEvent
 from xagent.core.inbox import InboxKind
 from xagent.core.runtime.client import RuntimeClient
 from xagent.core.runtime.host import RuntimeHost
+from xagent.core.runtime.tasks import ScheduledDeliveryContext, run_scheduled_turn
 from xagent.integrations.api.chat_service import ChatService
 from xagent.integrations.api.config import ChatLimits
 from xagent.integrations.weixin.adapter import WeixinAdapter
 from xagent.integrations.weixin.config import WeixinAdapterConfig
-from xagent.integrations.weixin.state import WeixinCredentials, WeixinStateStore
+from xagent.integrations.weixin.state import ReplyReceipt, WeixinCredentials, WeixinStateStore
 from xagent.interfaces.cli.chat import AgentCLI
 from xagent.interfaces.server import AgentHTTPServer
 from xagent.interfaces.server.models import AgentInput
+from xagent.interfaces.web.proxy import _local_websocket
 from tests.test_agent_chat_flow import InMemoryMessageStorage
 from tests.test_agent_inbox import AgentInboxTests, _HoldTextModel
 from tests.test_weixin_adapter import _FakeWeixinClient
+from tests.test_working_context import _FakeSummarizer
 
 
 def _build_agent(model):
@@ -86,6 +92,227 @@ class ApiChannelSteerTests(unittest.IsolatedAsyncioTestCase):
     async def _stream(self, service, text, user_id="alice"):
         data = AgentInput(user_id=user_id, user_message=text, stream=False)
         return [event async for event in service.chat_event_stream(data)]
+
+    async def test_scheduled_context_ends_at_task_input_even_during_history_read(self):
+        for disk in (True, False):
+            with self.subTest(disk=disk), tempfile.TemporaryDirectory() as root:
+                model = _HoldTextModel()
+                model.release.set()
+                storage = MessageStorage(str(Path(root) / "messages.db")) if disk else InMemoryMessageStorage()
+                agent = AgentInboxTests._build_agent(None, storage, model)
+                agent.workspace = Path(root)
+                await agent.message_handler.store_user_message("PRIOR_TOKEN", "alice", channel="api")
+                ready, release = asyncio.Event(), asyncio.Event()
+                get_recent = agent.message_handler.get_recent_messages
+
+                async def paused_history(*args, **kwargs):
+                    ready.set()
+                    await release.wait()
+                    return await get_recent(*args, **kwargs)
+
+                agent.message_handler.get_recent_messages = paused_history
+                storage.recall_history = AsyncMock(return_value=[])
+                context = ScheduledDeliveryContext("api", "alice", metadata={"source": "scheduled_task", "run_id": "r1"})
+                job = asyncio.create_task(run_scheduled_turn(agent, SimpleNamespace(content="DAILY_TOKEN"), context))
+                try:
+                    await asyncio.wait_for(ready.wait(), 2)
+                    human = agent.chat_events("HUMAN_TOKEN", user_id="alice", channel="api", event_id="human")
+                    self.assertEqual((await anext(human))["type"], "accepted")
+                    self.assertEqual((await storage.get_messages())[-1].content, "HUMAN_TOKEN")
+                finally:
+                    release.set()
+                    await asyncio.wait_for(job, 3)
+                storage.recall_history.assert_not_awaited()
+                events = [event["type"] async for event in human]
+                self.assertIn("message_done", events)
+                self.assertEqual(events[-1], "done")
+                self.assertIn("PRIOR_TOKEN", repr(model.calls[0]))
+                self.assertIn("DAILY_TOKEN", repr(model.calls[0]))
+                self.assertNotIn("HUMAN_TOKEN", repr(model.calls[0]))
+                self.assertIn("HUMAN_TOKEN", repr(model.calls[1]))
+
+    async def test_scheduled_history_limit_applies_before_later_queue_entries(self):
+        with tempfile.TemporaryDirectory() as root:
+            storage = MessageStorage(str(Path(root) / "messages.db"))
+            handler = AgentInboxTests._build_agent(None, storage, _HoldTextModel()).message_handler
+            await handler.store_user_message("prior", "alice")
+            current = await handler.store_user_message("task", "alice", metadata={"source": "scheduled_task"})
+            for n in range(4):
+                await handler.store_user_message(f"newer {n}", "alice")
+            rows = await handler.get_recent_messages(2, current_message=current)
+            self.assertEqual([m.content for m in rows], ["prior", "task"])
+            self.assertEqual([m.content for m in await handler.get_recent_messages(2)], ["newer 2", "newer 3"])
+
+    async def test_current_input_survives_missing_history_and_budget_trimming(self):
+        with tempfile.TemporaryDirectory() as root:
+            storage = MessageStorage(str(Path(root) / "messages.db"))
+            agent = AgentInboxTests._build_agent(None, storage, _HoldTextModel())
+            handler = agent.message_handler
+            covered = await handler.store_user_message("COVERED_BODY", "alice")
+            prior = await handler.store_user_message("LARGE_PRIOR" + "x" * 6000, "alice")
+            current = await handler.store_user_message("REQUIRED_BODY", "alice")
+            agent._working_context_for_turn = AsyncMock(return_value=WorkingContextView(
+                "SAFE_SUMMARY", covered.metadata["storage_cursor"],
+            ))
+            for limit, rows in (("16000", [covered, prior]), ("512", [covered, prior, current.model_copy()])):
+                with self.subTest(limit=limit), patch.dict("os.environ", XAGENT_CONTEXT_LIMIT=limit):
+                    handler.get_recent_messages = AsyncMock(return_value=rows)
+                    metrics = {}
+                    *_, inputs = await agent._build_turn_context(handler, current, "alice", metrics=metrics, resumed=True)
+                    prompt = repr(inputs)
+                    self.assertEqual(prompt.count("REQUIRED_BODY"), 1)
+                    self.assertIn("SAFE_SUMMARY", prompt)
+                    self.assertNotIn("COVERED_BODY", prompt)
+                    self.assertEqual("LARGE_PRIOR" in prompt, limit == "16000")
+                    self.assertEqual("history" in metrics["dropped"], limit == "512")
+
+    async def test_cursorless_recovery_deduplicates_only_the_same_scoped_input(self):
+        agent, storage = _build_agent(_HoldTextModel())
+        handler = agent.message_handler
+        ids = {"event_id": "shared", "event_scope": "scope-a", "turn_id": "parent"}
+        await handler.store_user_message("OTHER_SCOPE", "bob", metadata={**ids, "event_scope": "scope-b"})
+        await handler.store_user_message("OTHER_EVENT", "alice", metadata={**ids, "event_id": "different"})
+        current = await handler.store_user_message("ORIGINAL_BODY", "alice", metadata=ids)
+        storage.messages[-1] = current.model_copy(deep=True)
+        await handler.store_user_message("LATER_BODY", "bob")
+        agent._working_context_for_turn = AsyncMock(return_value=WorkingContextView("UNVERIFIED", 1))
+        *_, inputs = await agent._build_turn_context(handler, current, "alice", resumed=True)
+        prompt = repr(inputs)
+        self.assertEqual(prompt.count("ORIGINAL_BODY"), 1)
+        self.assertIn("OTHER_SCOPE", prompt)
+        self.assertIn("OTHER_EVENT", prompt)
+        self.assertNotIn("LATER_BODY", prompt)
+        self.assertNotIn("UNVERIFIED", prompt)
+
+    async def test_scheduled_turn_ignores_newer_working_summary(self):
+        model = _HoldTextModel()
+        model.release.set()
+        with tempfile.TemporaryDirectory() as root:
+            storage = MessageStorage(str(Path(root) / "messages.db"))
+            agent = AgentInboxTests._build_agent(None, storage, model)
+            agent.workspace = Path(root)
+            agent._working_context_for_turn = AsyncMock(return_value=WorkingContextView("FUTURE_TOKEN", 2))
+            context = ScheduledDeliveryContext("api", "alice", metadata={"source": "scheduled_task", "run_id": "r1"})
+            await run_scheduled_turn(agent, SimpleNamespace(content="DAILY_TOKEN"), context)
+            self.assertNotIn("FUTURE_TOKEN", repr(model.calls[0]))
+            self.assertEqual(repr(model.calls[0]).count("DAILY_TOKEN"), 1)
+
+    async def test_compaction_through_scheduled_input_cannot_replace_task_with_summary(self):
+        with tempfile.TemporaryDirectory() as root:
+            model = _HoldTextModel()
+            model.release.set()
+            storage = MessageStorage(str(Path(root) / "messages.db"))
+            agent = AgentInboxTests._build_agent(None, storage, model)
+            agent.workspace = Path(root)
+            for i in range(6):
+                await agent.message_handler.store_user_message(f"earlier-{i}", "alice", channel="api")
+            summarizer = _FakeSummarizer()
+            compactor = WorkingContextCompactor(
+                store=WorkingContextStore(Path(root) / "summary.json"), message_storage=storage,
+                summarizer=summarizer, hot_window=agent.recent_messages,
+            )
+            agent.working_context_compactor = compactor
+            blocked, release = asyncio.Event(), asyncio.Event()
+            view = agent._working_context_for_turn
+
+            async def paused_view():
+                blocked.set()
+                await release.wait()
+                return await view()
+
+            agent._working_context_for_turn = paused_view
+            context = ScheduledDeliveryContext("api", "alice", metadata={"source": "scheduled_task", "run_id": "r1"})
+            job = asyncio.create_task(run_scheduled_turn(agent, SimpleNamespace(content="DAILY_MARKER"), context))
+            chats = []
+            try:
+                await asyncio.wait_for(blocked.wait(), 2)
+                cursor = await storage.get_latest_message_cursor()
+                for i in range(agent.recent_messages):
+                    chat = agent.chat_events(f"HUMAN_MARKER{i}", user_id="bob", channel="api", event_id=f"q{i}")
+                    chats.append(chat)
+                    self.assertEqual((await anext(chat))["type"], "accepted")
+                snapshot = await compactor.ensure_fresh()
+                self.assertEqual(snapshot.covers_through_cursor, cursor)
+                self.assertIn("DAILY_MARKER", repr(summarizer.calls))
+            finally:
+                release.set()
+                try:
+                    await asyncio.wait_for(job, 3)
+                finally:
+                    await compactor.wait_for_refresh()
+                    for chat in chats:
+                        await chat.aclose()
+            self.assertEqual(len(model.calls), 1)
+            prompt = repr((model.calls, model.instructions_calls))
+            self.assertEqual(prompt.count("DAILY_MARKER"), 1)
+            self.assertNotIn("HUMAN_MARKER", prompt)
+            self.assertNotIn(snapshot.summary, prompt)
+            self.assertIn("earlier-5", prompt)
+
+    async def test_scheduled_turn_does_not_consume_chat(self):
+        model = _HoldTextModel()
+        agent, _ = _build_agent(model)
+        context = ScheduledDeliveryContext("api", "alice", metadata={"source": "scheduled_task", "run_id": "r1"})
+        job = asyncio.create_task(run_scheduled_turn(agent, SimpleNamespace(content="daily brief"), context))
+        await asyncio.wait_for(model.started.wait(), 2)
+        chat = asyncio.create_task(_events(agent, "separate question", channel="api", event_id="human"))
+        try:
+            await _wait_until(lambda: agent.inbox.pending_count or chat.done())
+            self.assertFalse(agent.inbox.can_steer(
+                agent.inbox.current_turn_id, channel="api", user_id="alice", room_name=None,
+            ))
+        finally:
+            model.release.set()
+            result, events = await asyncio.gather(job, chat)
+        self.assertEqual(result["content"], "ok")
+        self.assertEqual(events[0]["type"], "accepted")
+        self.assertIn("message_done", [event["type"] for event in events])
+        self.assertEqual(len(model.calls), 2)
+        self.assertNotIn("separate question", repr(model.calls[0]))
+        self.assertIn("separate question", repr(model.calls[1]))
+
+    async def test_web_proxy_only_shares_done_for_the_exact_active_request(self):
+        incoming, outgoing = asyncio.Queue(), asyncio.Queue()
+        socket = SimpleNamespace(receive=incoming.get, send_json=outgoing.put)
+        release = asyncio.Event()
+        ids = {"turn_id": "parent", "event_id": "live", "request_id": "r1"}
+
+        async def stream(**kwargs):
+            yield {"type": "accepted", **ids}
+            await release.wait()
+            yield {"type": "done", **ids}
+
+        async def steer(**kwargs):
+            keys = {key: kwargs[key] for key in ids}
+            return {"event": {"type": "duplicate", "state": "running", **keys}}
+
+        def send(keys):
+            payload = {"user_id": "alice", "user_message": "retry", **keys}
+            incoming.put_nowait({"type": "websocket.receive", "text": json.dumps(payload)})
+
+        client = SimpleNamespace(chat_events=stream, steer=steer)
+        with patch("xagent.interfaces.cli.agent_runtime.ensure_runtime", AsyncMock(return_value=client)):
+            proxy = asyncio.create_task(_local_websocket(socket, "chat", Path("."), MagicMock()))
+            try:
+                async with asyncio.timeout(3):
+                    send(ids)
+                    self.assertEqual(await outgoing.get(), {"type": "accepted", **ids})
+                    for other in (dict(ids, event_id="follow"), dict(ids, request_id="r2")):
+                        send(other)
+                        self.assertEqual(await outgoing.get(), {"type": "duplicate", "state": "running", **other})
+                        self.assertEqual(await outgoing.get(), {"type": "done", **other})
+                    send(ids)
+                    self.assertEqual(await outgoing.get(), {"type": "duplicate", "state": "running", **ids})
+                    release.set()
+                    self.assertEqual(await outgoing.get(), {"type": "done", **ids})
+                    # The connection is reusable after the previous done.
+                    send(ids)
+                    self.assertEqual(await outgoing.get(), {"type": "accepted", **ids})
+                    self.assertEqual(await outgoing.get(), {"type": "done", **ids})
+            finally:
+                release.set()
+                incoming.put_nowait({"type": "websocket.disconnect"})
+                await asyncio.wait_for(proxy, 2)
 
     async def test_same_user_message_is_steered(self):
         model = _HoldTextModel()
@@ -319,6 +546,82 @@ class ApiSocketSteerTests(unittest.TestCase):
         self.assertEqual([m.content for m in storage.messages if m.role.value == "user"], ["check", "also count"])
         self.assertEqual(len(model.calls), 2)
 
+    def test_interrupted_followup_retry_ends_only_its_own_event(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        storage = MessageStorage(str(root / "messages.db"))
+        follow = {"user_id": "alice", "user_message": "follow", "event_id": "follow", "request_id": "old-request"}
+
+        async def interrupt():
+            model = _HoldTextModel()
+            agent = AgentInboxTests._build_agent(None, storage, model)
+            agent.workspace = root
+            parent = asyncio.create_task(_events(agent, "parent", channel="api", event_id="first"))
+            try:
+                await asyncio.wait_for(model.started.wait(), 2)
+                receipt = [event async for event in agent.chat_events(**follow, channel="api")]
+                self.assertEqual(receipt[0]["type"], "steered")
+                return receipt[0]["turn_id"]
+            finally:
+                parent.cancel()
+                await asyncio.gather(parent, return_exceptions=True)
+
+        previous = asyncio.run(interrupt())
+        model = _ThreadHoldModel()
+        agent = AgentInboxTests._build_agent(None, storage, model)
+        server = self._server(str(root), agent)
+        asyncio.run(agent.turn_store.recover())
+        retry = {**follow, "request_id": "retry-request"}
+        active = {"user_id": "alice", "user_message": "new parent", "event_id": "new", "request_id": "current"}
+        prior_ids = {"turn_id": previous, "event_id": "follow", "request_id": "old-request"}
+        with TestClient(server.app) as client, client.websocket_connect("/ws/chat") as socket:
+            socket.send_json(active)
+            accepted = socket.receive_json()
+            self.assertNotEqual(accepted["turn_id"], previous)
+            try:
+                self.assertTrue(model.thread_started.wait(2))
+                socket.send_json(retry)
+                # Queue a live duplicate as a sentinel. A missing terminal frame
+                # now fails an assertion instead of waiting for the held model.
+                socket.send_json(active)
+                ack = socket.receive_json()
+                self.assertEqual(ack, {"type": "duplicate", **prior_ids, "state": "interrupted", "needs_review": True})
+                self.assertEqual(socket.receive_json(), {"type": "done", **prior_ids})
+                duplicate = socket.receive_json()
+                self.assertEqual((duplicate["type"], duplicate["event_id"]), ("duplicate", "new"))
+                with client.websocket_connect("/ws/chat") as other:
+                    other.send_json(retry)
+                    self.assertEqual(other.receive_json(), ack)
+                    self.assertEqual(other.receive_json(), {"type": "done", **prior_ids})
+            finally:
+                model.thread_release.set()
+            rest = self._read_until_turn_done(socket)
+            self.assertEqual([e["content"] for e in rest if e["type"] == "message_done"], ["ok"])
+            self.assertEqual(rest[-1], {"type": "done", "turn_id": accepted["turn_id"],
+                                       "event_id": "new", "request_id": "current", "output": "reply"})
+        self.assertEqual(len(model.calls), 1)
+        self.assertEqual([m.content for m in asyncio.run(storage.get_messages())],
+                         ["parent", "follow", "new parent", "ok"])
+
+    def test_retry_on_separate_socket_has_own_done_while_original_stays_active(self):
+        model = _ThreadHoldModel()
+        agent, _ = _build_agent(model)
+        with tempfile.TemporaryDirectory() as root, TestClient(self._server(root, agent).app) as client:
+            with client.websocket_connect("/ws/chat") as original:
+                payload = {"user_id": "alice", "user_message": "hello", "request_id": "one"}
+                original.send_json(payload)
+                accepted = original.receive_json()
+                try:
+                    self.assertTrue(model.thread_started.wait(2))
+                    with client.websocket_connect("/ws/chat") as retry:
+                        retry.send_json(payload)
+                        ack = retry.receive_json()
+                        self.assertEqual((ack["type"], ack["state"]), ("duplicate", "running"))
+                        self.assertEqual(retry.receive_json(), {**accepted, "type": "done"})
+                finally:
+                    model.thread_release.set()
+                self.assertEqual(self._read_until_turn_done(original)[-1]["output"], "reply")
+        self.assertEqual(len(model.calls), 1)
+
     def test_websocket_rejected_steer_runs_after_the_current_reply(self):
         model = _ThreadHoldModel()
         agent, _storage = _build_agent(model)
@@ -445,6 +748,54 @@ def _assert_notices_absent(test, texts):
 
 
 class WeixinChannelSteerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_same_sender_and_event_id_on_two_accounts_do_not_merge(self):
+        agent, storage = _build_agent(_HoldTextModel())
+        with tempfile.TemporaryDirectory() as root:
+            agent.workspace = root
+            first, client = _weixin_adapter(root, agent)
+            second, other = _weixin_adapter(root, agent)
+            second._credentials = WeixinCredentials("new", "https://example.test", "other", "owner@im.wechat")
+            source = _weixin_message("same", "owner@im.wechat", "first account")
+            running = asyncio.create_task(first._process_message(source))
+            await asyncio.wait_for(agent.model_client.started.wait(), 2)
+            next_chat = asyncio.create_task(second._process_message(dict(source, to_user_id="other",
+                item_list=[{"type": 1, "text_item": {"text": "second account"}}])))
+            try:
+                await _wait_until(lambda: agent.inbox.pending_count or next_chat.done())
+                self.assertFalse(next_chat.done())
+            finally:
+                agent.model_client.release.set()
+                await asyncio.gather(running, next_chat)
+            self.assertEqual([_sent(client), _sent(other)], [["ok"], ["ok"]])
+            self.assertEqual([m.metadata["account_id"] for m in storage.messages if m.role.value == "user"],
+                             ["bot@im.bot", "other"])
+
+    async def test_legacy_partial_reply_resumes_only_for_proven_account(self):
+        model = _HoldTextModel()
+        model.release.set()
+        agent, _ = _build_agent(model)
+        with tempfile.TemporaryDirectory() as root:
+            agent.workspace = root
+            adapter, client = _weixin_adapter(root, agent)
+            user = "owner@im.wechat"
+            legacy = agent._event_key({"event_id": "old", "event_scope": json.dumps(["weixin", user, None])})
+            turn, _ = await agent.turn_store.begin(event_key=legacy, event_id="old", request_id="old")
+            await agent.turn_store.update(turn["turn_id"], state="completed", events=[
+                {"type": "message_done", "content": "abcdefgh"}, {"type": "done"},
+            ])
+            receipt = ReplyReceipt(adapter.state_store.root / "replies", "bot@im.bot", user, "old", 4)
+            async with receipt.locked():
+                await receipt.confirm("old:1:text:1")
+            source = _weixin_message("old", user, "retry")
+            await adapter._process_message(source)
+            self.assertEqual(_sent(client), ["efgh"])
+            other, other_client = _weixin_adapter(root, agent)
+            other._credentials = WeixinCredentials("new", "https://example.test", "other", user)
+            await other._process_message(dict(source, to_user_id="other"))
+            self.assertEqual(_sent(other_client), [])
+            self.assertEqual(model.calls, [])
+            self.assertEqual((await agent.turn_store.get_status())["needs_review"], 1)
+
     async def test_original_retry_and_followup_replay_with_cold_weixin_cache(self):
         for id_field in ("message_id", "client_id"):
             for with_followup in (False, True):

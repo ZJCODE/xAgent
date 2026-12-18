@@ -22,6 +22,7 @@ from ...interfaces.server.models import AgentInput
 logger = logging.getLogger(__name__)
 
 _STREAM_END = object()
+_REQUEST_IDS = ("turn_id", "event_id", "request_id")
 SteerPayload = Callable[[str, dict], Awaitable[bool | dict | None]]
 
 
@@ -195,7 +196,8 @@ async def _drive_stream(
     """Forward one turn. Returns True when the socket has disconnected."""
     events: asyncio.Queue = asyncio.Queue()
     pump = asyncio.create_task(_pump(stream.__aiter__(), events))
-    turn_id: str | None = None
+    # Only an accepted stream on this socket can supply a later done.
+    active_ids: dict[str, str] = {}
     finished = False
     disconnected = False
     event_task = asyncio.create_task(events.get())
@@ -223,11 +225,15 @@ async def _drive_stream(
                             "type": "error",
                             "error": str(event),
                             "status_code": 500,
+                            **active_ids,
                         })
-                        await _send_json(websocket, {"type": "done"})
+                        await _send_json(websocket, {"type": "done", **active_ids})
                     break
-                if isinstance(event, dict) and event.get("type") == "accepted" and event.get("turn_id"):
-                    turn_id = str(event["turn_id"])
+                if isinstance(event, dict):
+                    if event.get("type") == "accepted":
+                        active_ids = {key: event[key] for key in _REQUEST_IDS if event.get(key)}
+                    elif event.get("type") == "done":
+                        active_ids = {}
                 if not await _send_json(websocket, event):
                     disconnected = True
                     if incoming_task not in done:
@@ -235,26 +241,18 @@ async def _drive_stream(
                     else:
                         incoming.put_nowait(incoming_task.result())
                     break
-                if incoming_task in done:
-                    item = incoming_task.result()
-                    if item is None:
-                        disconnected = True
-                        break
-                    if not await _offer_steer(websocket, item, turn_id, steer_payload, deferred):
-                        disconnected = True
-                        break
-                else:
-                    await _restore_queue_get(incoming_task, incoming)
-                event_task = asyncio.create_task(events.get())
-                continue
 
-            item = incoming_task.result()
-            if item is None:
-                disconnected = True
-                break
-            if not await _offer_steer(websocket, item, turn_id, steer_payload, deferred):
-                disconnected = True
-                break
+            if incoming_task in done:
+                item = incoming_task.result()
+                if item is None or not await _offer_steer(
+                    websocket, item, active_ids.get("turn_id"), steer_payload, deferred, active_ids=active_ids,
+                ):
+                    disconnected = True
+                    break
+            else:
+                await _restore_queue_get(incoming_task, incoming)
+            if event_task in done:
+                event_task = asyncio.create_task(events.get())
         return disconnected
     finally:
         if not event_task.done():
@@ -270,6 +268,8 @@ async def _offer_steer(
     turn_id: str | None,
     steer_payload: SteerPayload,
     deferred: list[Any],
+    *,
+    active_ids: dict[str, str] | None = None,
 ) -> bool:
     """Try to join the running turn. Returns False when the socket closed."""
     if isinstance(payload, ChatPayloadError):
@@ -300,8 +300,12 @@ async def _offer_steer(
         }
     if not await _send_json(websocket, ack):
         return False
+    ids = {key: ack[key] for key in _REQUEST_IDS if key in ack}
     if ack["type"] == "duplicate":
-        # The original stream still owns its terminal event on this socket.
-        return True
-    ids = {k: ack[k] for k in ("turn_id", "event_id", "request_id") if k in ack}
+        # A follow-up can share a turn with its parent, and a prior turn
+        # may have been interrupted on another connection. Only an exact
+        # retry of this socket's active request can reuse its terminal frame.
+        if active_ids and len(ids) == len(_REQUEST_IDS) and ids == active_ids:
+            return True
+        return await _send_json(websocket, {"type": "done", **ids})
     return await _send_json(websocket, {"type": "done", **ids, "steered": True})

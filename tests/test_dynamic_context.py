@@ -113,6 +113,15 @@ class RecallTests(unittest.IsolatedAsyncioTestCase):
         current.room_name = "r"
         self.assertFalse((await recall(req, []))[0])
 
+    async def test_resume_recall_ignores_later_rows_even_with_identical_timestamps(self):
+        await self.say("robotics previous evidence", timestamp=100)
+        current = await self.say("robotics", timestamp=100)
+        await self.say("robotics later evidence", timestamp=100)
+        request = ContextRequest(self.handler, current, "a", resumed=True)
+        text, _ = await recall(request, [current])
+        self.assertIn("previous evidence", text)
+        self.assertNotIn("later evidence", text)
+
     async def test_newest_duplicate_and_long_excerpt(self):
         await self.say("robotics funding")
         await self.say("robotics funding")

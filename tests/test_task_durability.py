@@ -1,5 +1,7 @@
 """Fault, recovery and duplicate-delivery regressions for task SQLite."""
+import asyncio
 import os
+import threading
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -8,7 +10,7 @@ from unittest.mock import patch
 
 from xagent.core.runtime.tasks import AsyncTaskScheduler, enqueue_scheduled_task, get_scheduled_task
 from xagent.core.runtime.task_store import TaskStore, aware, next_due
-from xagent.core.runtime.task_receipts import journal_delivery, note_task_tool
+from xagent.core.runtime.task_receipts import journal_delivery, note_task_tool, record_task_tool
 
 UTC = timezone.utc
 
@@ -40,6 +42,172 @@ class TaskDurabilityTests(unittest.IsolatedAsyncioTestCase):
 
     def runs(self, task):
         return TaskStore(self.root).list_runs(task.task_id)
+
+    async def test_locked_writer_does_not_block_loop_or_duplicate_claims(self):
+        task = self.enqueue()
+        scheduler = self.scheduler()
+        loop = asyncio.get_running_loop()
+        scheduler.can_handle = lambda _: asyncio.get_running_loop() is loop
+        held, release, timed_out = threading.Event(), threading.Event(), threading.Event()
+
+        def lock_writer():
+            with scheduler.store.transaction():
+                held.set()
+                if not release.wait(1):
+                    timed_out.set()
+
+        writer = asyncio.create_task(asyncio.to_thread(lock_writer))
+        self.assertTrue(await asyncio.to_thread(held.wait, 2))
+        ticks = [asyncio.create_task(scheduler.tick()) for _ in range(4)]
+        try:
+            await asyncio.sleep(0.03)
+        finally:
+            release.set()
+            await asyncio.gather(writer, *ticks)
+        self.assertFalse(timed_out.is_set(), "event loop stalled behind the database writer")
+        self.assertEqual(self.executed, [task.task_id])
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(self.runs(task)[0]["attempt_count"], 1)
+
+    async def test_cancel_during_committed_claim_recovers_before_next_tick(self):
+        await self._cancel_claim(prepared=False)
+
+    async def test_cancel_during_prepared_claim_reuses_result(self):
+        await self._cancel_claim(prepared=True)
+
+    async def _cancel_claim(self, *, prepared):
+        task = self.enqueue()
+        scheduler = self.scheduler(can_prepare=lambda _: True)
+        if prepared:
+            scheduler.can_handle = lambda _: False
+            await scheduler.tick()
+            self.assertEqual(self.runs(task)[0]["status"], "waiting_channel")
+            scheduler.can_handle = lambda _: True
+        committed, release = threading.Event(), threading.Event()
+        claim = scheduler.store.claim
+
+        def hold(*args, **kwargs):
+            run = claim(*args, **kwargs)
+            committed.set()
+            release.wait(2)
+            return run
+
+        with patch.object(scheduler.store, "claim", hold):
+            tick = asyncio.create_task(scheduler.tick())
+            try:
+                self.assertTrue(await asyncio.to_thread(committed.wait, 2))
+                tick.cancel()
+                await asyncio.sleep(0)
+            finally:
+                release.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await tick
+        self.assertEqual(self.executed, [task.task_id] if prepared else [])
+        self.assertFalse(self.sent)
+        await scheduler.tick()
+        self.assertEqual(self.executed, [task.task_id])
+        run = self.runs(task)[0]
+        self.assertEqual(self.sent, [(run["id"], "prepared result")])
+        self.assertEqual(run["status"], "succeeded")
+
+    async def test_restart_after_prepared_claim_keeps_exclusion_without_assuming_send(self):
+        task = self.enqueue()
+        scheduler = self.scheduler(can_prepare=lambda _: True)
+        scheduler.can_handle = lambda _: False
+        await scheduler.tick()
+        claimed = scheduler.store.claim(self.now)
+        other = self.scheduler()
+        self.assertIsNone(other.store.claim(self.now))
+        other.store.recover(self.now)
+        self.assertEqual(self.runs(task)[0]["status"], "result_ready")
+        await other.tick()
+        self.assertEqual(self.executed, [task.task_id])
+        self.assertEqual(self.sent, [(claimed["id"], "prepared result")])
+
+    async def test_cancel_during_delivery_marker_before_transport_is_safe(self):
+        task = self.enqueue()
+        scheduler = self.scheduler()
+        committed, release = threading.Event(), threading.Event()
+        save = scheduler.store.save_run
+
+        def hold(run):
+            save(run)
+            if run["status"] == "delivering":
+                committed.set()
+                release.wait(3)
+
+        with patch.object(scheduler.store, "save_run", hold):
+            tick = asyncio.create_task(scheduler.tick())
+            try:
+                self.assertTrue(await asyncio.to_thread(committed.wait, 2))
+                tick.cancel()
+                await asyncio.sleep(0)
+            finally:
+                release.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await tick
+        self.assertFalse(self.sent)
+        await scheduler.tick()
+        self.assertEqual(self.executed, [task.task_id])
+        self.assertEqual(self.sent, [(self.runs(task)[0]["id"], "prepared result")])
+
+    async def test_cancel_inside_unjournalled_transport_still_blocks_redelivery(self):
+        task = self.enqueue()
+        scheduler = self.scheduler()
+        entered = asyncio.Event()
+
+        async def deliver(*args):
+            await self.deliver(*args)
+            entered.set()
+            await asyncio.Event().wait()
+
+        scheduler.deliver = deliver
+        tick = asyncio.create_task(scheduler.tick())
+        try:
+            await asyncio.wait_for(entered.wait(), 2)
+        finally:
+            tick.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await tick
+        await self.scheduler().tick()
+        self.assertEqual(self.runs(task)[0]["status"], "needs_review")
+        self.assertEqual(len(self.sent), 1)
+
+    async def test_tool_and_delivery_receipts_commit_off_loop_before_effects(self):
+        task = self.enqueue()
+        scheduler = self.scheduler()
+        main = threading.get_ident()
+        writers = []
+        save_run, save_delivery = scheduler.store.save_run, scheduler.store.save_delivery
+
+        def save(snapshot):
+            writers.append(threading.get_ident())
+            save_run(snapshot)
+
+        def save_part(run_id, snapshot):
+            writers.append(threading.get_ident())
+            save_delivery(run_id, snapshot)
+
+        async def execute(record):
+            await asyncio.gather(record_task_tool("a", "read_only"), record_task_tool("b", "external"))
+            run = self.runs(task)[0]
+            self.assertEqual([t["name"] for t in run["tools"]], ["a", "b"])
+            self.assertTrue(run["unsafe_tools_started"])
+            return await self.execute(record)
+
+        async def deliver(record, result, run_id):
+            async def send():
+                self.assertEqual(scheduler.store.delivery(run_id, "part")["status"], "sending")
+                return await self.deliver(record, result, run_id)
+            return await journal_delivery("part", send)
+
+        scheduler.execute, scheduler.deliver = execute, deliver
+        with patch.object(scheduler.store, "save_run", save), patch.object(scheduler.store, "save_delivery", save_part):
+            await scheduler.tick()
+        self.assertEqual(self.runs(task)[0]["status"], "succeeded")
+        self.assertEqual(len(self.sent), 1)
+        self.assertGreaterEqual(len(writers), 6)
+        self.assertNotIn(main, writers)
 
     async def test_offline_quiet_run_succeeds_without_delivery_or_retry(self):
         task = self.enqueue([{"kind": "daily", "time": "10:00:00"}])

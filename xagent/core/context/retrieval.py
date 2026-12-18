@@ -26,6 +26,9 @@ async def recall(request, history, store=None, *, handler=None, existing=""):
     if not (query.direct or query.period):
         return "", {}
     seen = {storage_cursor(m.metadata) for m in [*history, current]}
+    boundary = storage_cursor(current.metadata) if request.resumed else None
+    if request.resumed and boundary is None:
+        return "", {}
     try:
         deadline = monotonic() + .05
         candidates = []
@@ -46,8 +49,14 @@ async def recall(request, history, store=None, *, handler=None, existing=""):
                 if not candidates:
                     raise
                 break
-            candidates.extend(m for m in rows if same_audience(audience, m)
-                              and storage_cursor(m.metadata) not in seen and m.content)
+            for row in rows:
+                cursor = storage_cursor(row.metadata)
+                # A timestamp tie or clock rollback can make a later message
+                # look like prior evidence when resuming a stored request.
+                if boundary is not None and (cursor is None or cursor >= boundary):
+                    continue
+                if cursor not in seen and row.content and same_audience(audience, row):
+                    candidates.append(row)
             if len(candidates) >= 12:
                 break
         selected, unique = [], set()

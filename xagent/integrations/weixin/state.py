@@ -6,14 +6,15 @@ import hashlib
 import json
 import os
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import asdict, dataclass
 from functools import partial
 from pathlib import Path
 from typing import Any, Optional
 
 from ...core.journal_commits import atomic_write_bytes
-from ...utils.file_lock import acquire_file_lock, finish_write, hold_file_lock
+from ...core.runtime.task_receipts import DeliveryRejectedError, DeliveryUncertainError
+from ...utils.file_lock import acquire_file_lock, finish_write, hold_file_lock, release_file_lock
 
 
 @dataclass(frozen=True)
@@ -37,7 +38,7 @@ class WeixinCredentials:
 
 
 class ReplyReceipt:
-    """Confirmed parts of one DM reply. Only the lock holder updates the receipt."""
+    """Per-DM delivery log. The file lock allows only one outstanding send."""
 
     def __init__(self, directory: Path, account_id: str, user_id: str, message_id: str, text_limit: int):
         identity = json.dumps([account_id, user_id, message_id], ensure_ascii=False).encode()
@@ -46,6 +47,7 @@ class ReplyReceipt:
         # A bounded set of OS locks also covers overlapping adapter lifetimes.
         self.lock_path = self.path.parent / "delivery.lock"
         self.parts: set[str] = set()
+        self.sending: str | None = None
         self.text_limit = text_limit
 
     def _load(self) -> dict:
@@ -54,31 +56,57 @@ class ReplyReceipt:
         except FileNotFoundError:
             return {}
 
+    async def _refresh(self) -> None:
+        data = await asyncio.to_thread(self._load)
+        self.parts = set(data.get("parts", ()))
+        self.text_limit = data.get("text_limit", self.text_limit)
+        self.sending = data.get("sending")
+
     async def completed(self) -> bool:
-        return "done" in (await asyncio.to_thread(self._load)).get("parts", ())
+        await self._refresh()
+        if self.sending:
+            # A concurrent sender may still be saving the acknowledgement.
+            async with self.locked():
+                return "done" in self.parts
+        return "done" in self.parts
 
     @asynccontextmanager
     async def locked(self):
         async with hold_file_lock(partial(acquire_file_lock, self.lock_path)):
-            data = await asyncio.to_thread(self._load)
-            self.parts = set(data.get("parts", ()))
-            self.text_limit = data.get("text_limit", self.text_limit)
+            await self._refresh()
+            if self.sending:
+                raise DeliveryUncertainError("Previous Weixin reply part has no acknowledgement")
             yield self
 
     def confirmed(self, part: str) -> bool:
         return "done" in self.parts or part in self.parts
 
-    async def confirm(self, part: str) -> None:
-        if self.confirmed(part):
-            return
-        if part == "done":
-            # Completed replies only need the terminal marker for future replays.
-            self.parts = {"done"}
-            data = {"parts": ["done"]}
-        else:
-            self.parts.add(part)
-            data = {"parts": sorted(self.parts), "text_limit": self.text_limit}
+    async def _save(self, parts: set[str], sending: str | None = None) -> None:
+        data = {"parts": sorted(parts)}
+        if "done" not in parts:
+            data["text_limit"] = self.text_limit
+        if sending:
+            data["sending"] = sending
         await finish_write(asyncio.to_thread(atomic_write_bytes, self.path, json.dumps(data).encode()))
+        self.parts, self.sending = parts, sending
+
+    @asynccontextmanager
+    async def sending_part(self, part: str):
+        # The caller holds locked() through the entire transport operation.
+        # Cancellation, lost responses and failed confirm writes all leave
+        # the intent on disk. Only definite rejection permits another send.
+        await self._save(self.parts, sending=part)
+        try:
+            yield
+        except DeliveryRejectedError:
+            await self._save(self.parts)
+            raise
+        else:
+            await self.confirm(part)
+
+    async def confirm(self, part: str) -> None:
+        if not self.confirmed(part):
+            await self._save({"done"} if part == "done" else self.parts | {part})
 
 
 class WeixinStateStore:
@@ -117,17 +145,67 @@ class WeixinStateStore:
     def delete_credentials(self, account_id: str) -> None:
         _unlink_if_exists(self.credential_path(account_id))
 
+    def _read_sync(self, account_id: str) -> dict:
+        try:
+            state = json.loads(self.sync_path(account_id).read_bytes())
+        except FileNotFoundError:
+            state = {}
+        if not isinstance(state, dict) or state.get("account_id", account_id) != account_id:
+            raise ValueError("Invalid Weixin account checkpoint")
+        # Old checkpoints contained just get_updates_buf.
+        state.setdefault("account_id", account_id)
+        state.setdefault("pending", {})
+        state.setdefault("recent", [])
+        if not isinstance(state["pending"], dict) or not isinstance(state["recent"], list):
+            raise ValueError("Invalid Weixin pending inbox")
+        return state
+
+    @contextmanager
+    def _edit_sync(self, account_id: str):
+        path = self.sync_path(account_id)
+        lock = acquire_file_lock(path.with_suffix(".lock"))
+        try:
+            state = self._read_sync(account_id)
+            yield state
+            atomic_write_bytes(path, json.dumps(state, ensure_ascii=False).encode())
+        finally:
+            release_file_lock(lock)
+
+    def checkpoint(self, account_id: str) -> tuple[str, dict[str, dict]]:
+        state = self._read_sync(account_id)
+        return str(state.get("get_updates_buf") or ""), state["pending"]
+
     def load_sync_buf(self, account_id: str) -> str:
-        payload = _load_json(self.sync_path(account_id))
-        if not isinstance(payload, dict):
-            return ""
-        return str(payload.get("get_updates_buf") or "")
+        return self.checkpoint(account_id)[0]
 
     def save_sync_buf(self, account_id: str, sync_buf: str) -> None:
-        _atomic_write_json(self.sync_path(account_id), {"get_updates_buf": sync_buf}, mode=0o600)
+        with self._edit_sync(account_id) as state:
+            state["get_updates_buf"] = sync_buf
 
     def clear_sync_buf(self, account_id: str) -> None:
-        _unlink_if_exists(self.sync_path(account_id))
+        # Session renewal must not discard work already accepted for this account.
+        self.save_sync_buf(account_id, "")
+
+    def stage_page(self, account_id: str, previous: str, cursor: str, messages: dict[str, dict]) -> dict:
+        """Commit the whole page before permitting the next long poll."""
+        with self._edit_sync(account_id) as state:
+            if str(state.get("get_updates_buf") or "") != previous:
+                raise RuntimeError("Weixin cursor changed during poll")
+            pending = state["pending"]
+            ready = {}
+            for key, message in messages.items():
+                if key not in state["recent"]:
+                    saved = pending.setdefault(key, message)
+                    saved["context_token"] = message["context_token"]
+                    ready[key] = saved
+            state["get_updates_buf"] = cursor
+        return ready
+
+    def acknowledge(self, account_id: str, key: str) -> None:
+        with self._edit_sync(account_id) as state:
+            if state["pending"].pop(key, None) is not None:
+                # Retain only digests for quick rejection of recent redeliveries.
+                state["recent"] = [*state["recent"][-511:], key]
 
     def load_context_tokens(self, account_id: str) -> dict[str, str]:
         payload = _load_json(self.context_path(account_id))

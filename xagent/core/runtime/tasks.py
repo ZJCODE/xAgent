@@ -7,17 +7,16 @@ import contextvars
 import logging
 import re
 import uuid
-from zoneinfo import ZoneInfo
-from datetime import timezone
-from .task_store import TaskStore, aware, delivery_target, stamp, system_timezone, validate_timezone
+from copy import deepcopy
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator, Optional
+from zoneinfo import ZoneInfo
 
+from ...utils.file_lock import finish_write
+from .task_store import TaskStore, aware, delivery_target, stamp, system_timezone, validate_timezone
 from .task_receipts import DeliveryUncertainError, strict_task_delivery
-
-
 from .scheduler import (
     align_interval_next_run,
     interval_rule,
@@ -725,6 +724,12 @@ class AsyncTaskScheduler:
         self._inflight = set()
         self._inflight_records = {}
         self._orphaned_runs = set()
+        self._tick_lock = asyncio.Lock()
+        self._storage_lock = asyncio.Lock()
+
+    async def _io(self, operation, *args, **kwargs):
+        async with self._storage_lock:
+            return await finish_write(asyncio.to_thread(operation, *args, **kwargs))
 
     def _now(self):
         return aware(self.now_provider(), system_timezone())
@@ -744,21 +749,25 @@ class AsyncTaskScheduler:
         }
 
     def status_snapshot(self):
-        records = list_task_records(self.tasks_dir)
+        return self._status(list_task_records(self.tasks_dir))
+
+    def _status(self, records):
         return {"running": self.is_running, "inflight": len(self._inflight),
                 "pending": sum(r.status in {"active", "paused"} for r in records),
                 "failed": sum(r.status == "failed" or (r.payload.get("last_run_status") == "failed" and not r.payload.get("last_run_resolved")) for r in records),
                 "needs_review": sum(bool(r.payload.get("unresolved_runs")) for r in records)}
 
     async def get_status(self):
-        return self.status_snapshot()
+        return self._status(await self._io(list_task_records, self.tasks_dir))
 
     async def start(self):
-        if self.is_running:
-            return
-        self._stop_event.clear()
-        self.recover_running_tasks()
-        self._task = asyncio.create_task(self.run_forever())
+        async with self._tick_lock:
+            if self.is_running:
+                return
+            self._stop_event.clear()
+            await self._io(self.store.recover, self._now())
+            if not self._stop_event.is_set():
+                self._task = asyncio.create_task(self.run_forever())
 
     def recover_running_tasks(self):
         return self.store.recover(self._now())
@@ -778,7 +787,8 @@ class AsyncTaskScheduler:
                 await asyncio.wait(pending, timeout=1)
         # Ownership is retained by RuntimeHost while any tool writer is alive.
         if not any(not t.done() for t in self._inflight):
-            self.store.recover(self._now())
+            async with self._tick_lock:
+                await self._io(self.store.recover, self._now())
 
     async def run_forever(self):
         while not self._stop_event.is_set():
@@ -802,46 +812,69 @@ class AsyncTaskScheduler:
         return check(_record(self.tasks_dir, dict(payload, status="active")))
 
     async def tick(self, *, wait_for_dispatches=True):
-        now = self._now()
-        for run_id in list(self._orphaned_runs):
-            self.store.recover(now, run_id)
-            self._orphaned_runs.discard(run_id)
-        self.store.materialize(now)
         started = []
-        while len(self._inflight) < self.max_concurrent_dispatches:
-            run = self.store.claim(now, self._can_claim, can_deliver=lambda payload: self._can_claim(payload, prepared=True))
-            if run is None:
-                break
-            payload = dict(run["snapshot"], status="active", next_due=run["due_at"], scheduled_at=run["due_at"])
-            record = _record(self.tasks_dir, payload)
-            task = asyncio.create_task(self._run(run, record))
-            self._inflight.add(task)
-            self._inflight_records[task] = (record, run)
-            task.add_done_callback(self._done)
-            started.append(task)
+        async with self._tick_lock:
+            if self._stop_event.is_set():
+                return None
+            now = self._now()
+            for run_id in list(self._orphaned_runs):
+                await self._io(self.store.recover, now, run_id)
+                self._orphaned_runs.discard(run_id)
+            await self._io(self.store.materialize, now)
+            capacity = self.max_concurrent_dispatches - len(self._inflight)
+            candidates = await self._io(self.store.claim_candidates) if capacity else []
+            decisions = {
+                raw: self._can_claim(run["snapshot"], prepared=bool(run.get("result")))
+                for raw, run in candidates
+            }
+            for _ in range(min(capacity, len(decisions))):
+                if self._stop_event.is_set():
+                    break
+                run = await finish_write(self._claim(now, decisions))
+                if run is None or self._stop_event.is_set():
+                    break
+                payload = dict(run["snapshot"], status="active", next_due=run["due_at"], scheduled_at=run["due_at"])
+                record = _record(self.tasks_dir, payload)
+                task = asyncio.create_task(self._run(run, record))
+                self._inflight.add(task)
+                self._inflight_records[task] = (record, run)
+                self._orphaned_runs.discard(run["id"])
+                task.add_done_callback(self._done)
+                started.append(task)
         if wait_for_dispatches and started:
             await asyncio.gather(*started, return_exceptions=False)
-        return min((aware(p["next_due"]) for p in self.store.tasks() if p.get("next_due")), default=None)
+        tasks = await self._io(self.store.tasks)
+        return min((aware(p["next_due"]) for p in tasks if p.get("next_due")), default=None)
+
+    async def _claim(self, now, decisions):
+        # A cancelled tick must still account for a committed claim.
+        run = await self._io(self.store.claim, now, decisions=decisions)
+        if run:
+            self._orphaned_runs.add(run["id"])
+        return run
 
     def _done(self, task):
         self._inflight.discard(task)
         entry = self._inflight_records.pop(task, None)
-        if entry and (task.cancelled() or task.exception()):
-            run_id = entry[1]["id"]
-            self._orphaned_runs.add(run_id)
-            try:
-                self.store.recover(self._now(), run_id)
-                self._orphaned_runs.discard(run_id)
-            except Exception:
-                self.logger.exception("Task recovery deferred until storage is available")
+        if entry:  # Cancelled before the coroutine started, or recovery failed.
+            self._orphaned_runs.add(entry[1]["id"])
         self.wake()
         if not task.cancelled() and task.exception():
             self.logger.error("Task worker stopped; persisted state will be recovered", exc_info=task.exception())
 
     async def _run(self, run, record):
+        try:
+            await self._dispatch(run, record)
+        except BaseException:
+            await self._io(self.store.recover, self._now(), run["id"])
+            self._inflight_records.pop(asyncio.current_task(), None)
+            raise
+        self._inflight_records.pop(asyncio.current_task(), None)
+
+    async def _dispatch(self, run, record):
         from .task_receipts import DeliveryRejectedError, PreparationError, task_run_context
         try:
-            with task_run_context(self.store, run, self._now):
+            with task_run_context(self.store, run, self._now, self._io):
                 with scheduled_delivery_context(ScheduledDeliveryContext(
                     channel=record.delivery_channel, user_id=record.delivery_user_id, target=record.target,
                     metadata={"source": "scheduled_task", "task_id": record.task_id, "run_id": run["id"],
@@ -855,32 +888,43 @@ class AsyncTaskScheduler:
                             finished = stamp(self._now())
                             run.update(status="succeeded", phase="completed", error=None, result=result,
                                        finished_at=finished, attempt_finished_at=finished)
-                            self.store.save_run(run)
+                            await self._io(self.store.save_run, deepcopy(run))
                             return
                         if not isinstance(result, dict) or not (result.get("content") or result.get("attachments")):
                             raise ValueError("Scheduled task produced no final result")
-                        run.update(status="result_ready", phase="deliver", result=result)
-                        self.store.save_run(run)
+                        # Keep the execution claim through the durable result write.
+                        # Recovery resumes delivery from this result without re-executing.
+                        run.update(phase="deliver", result=result)
+                        await self._io(self.store.save_run, deepcopy(run))
                     if not self.can_handle(record):
                         run.update(status="waiting_channel", phase="deliver", attempt_finished_at=stamp(self._now()))
-                        self.store.save_run(run)
+                        await self._io(self.store.save_run, deepcopy(run))
                         return
+                    # Keep the reservation exclusive. If we are cancelled while
+                    # flushing the marker, _io joins its writer and we still know
+                    # no transport was entered. Restore the pre-send snapshot
+                    # before normal recovery, even across repeated cancellation.
+                    sending = dict(deepcopy(run), status="delivering", phase="deliver")
+                    try:
+                        await self._io(self.store.save_run, sending)
+                    except asyncio.CancelledError:
+                        await finish_write(self._io(self.store.save_run, deepcopy(run)))
+                        raise
                     run.update(status="delivering", phase="deliver")
-                    self.store.save_run(run)
                     with strict_task_delivery():
                         receipt = await self.deliver(record, run["result"], run["id"])
                     if not isinstance(receipt, dict) or not receipt.get("accepted"):
                         raise DeliveryUncertainError("Delivery returned no positive acknowledgement")
                     run["delivery_receipt"] = receipt
             run.update(status="succeeded", phase="completed", error=None, finished_at=stamp(self._now()), attempt_finished_at=stamp(self._now()))
-            self.store.save_run(run)
+            await self._io(self.store.save_run, deepcopy(run))
         except asyncio.CancelledError:
             # The persisted executing/delivering boundary is reconciled once the
             # handler has stopped. Do not overwrite accepted per-part receipts.
             raise
         except Exception as exc:
             phase = run["phase"]
-            parts = self.store.get_run(record.task_id, run["id"])["deliveries"]
+            parts = (await self._io(self.store.get_run, record.task_id, run["id"]))["deliveries"]
             uncertain = isinstance(exc, DeliveryUncertainError) or (phase == "prepare" and run.get("unsafe_tools_started"))
             if phase == "deliver":
                 uncertain = uncertain or any(p["status"] in {"sending", "needs_review"} and p.get("uncertain_on_error", True) for p in parts)
@@ -900,7 +944,7 @@ class AsyncTaskScheduler:
                        failure_stage=phase, error=_safe_error_summary(exc), error_type=type(exc).__name__,
                        retry_at=stamp(retry_at) if retry else None,
                        attempt_finished_at=stamp(self._now()), finished_at=None if retry else stamp(self._now()))
-            self.store.save_run(run)
+            await self._io(self.store.save_run, deepcopy(run))
             self.logger.warning("Task execution %s failed in %s: %s", run["id"], phase, run["error"])
 
 

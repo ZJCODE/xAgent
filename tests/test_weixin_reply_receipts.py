@@ -3,7 +3,12 @@ import asyncio
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
+
+import httpx
+
+from xagent.integrations.weixin.adapter import _InboundResult
+from xagent.integrations.weixin.state import ReplyReceipt
 
 from tests import test_agent_chat_flow as chat
 from tests.test_channel_steer import _weixin_adapter, _weixin_message
@@ -68,6 +73,86 @@ class WeixinReplyReceiptTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((cold_media.upload_requests, cold_client.sent_items, cold_client.sent_text, cold_model.calls),
                          ([], [], [], []))
 
+    async def test_cancel_after_transport_entry_retains_intent(self):
+        adapter, client, _, _ = self.adapter([(ReplyType.SIMPLE_REPLY, "hello")])
+        entered = asyncio.Event()
+
+        async def slow(**kwargs):
+            entered.set()
+            await asyncio.Event().wait()
+
+        client.send_text_message = AsyncMock(side_effect=slow)
+        task = asyncio.create_task(adapter._process_message(self.message))
+        try:
+            await asyncio.wait_for(entered.wait(), 2)
+        finally:
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        reopened, cold, _, model = self.adapter()
+        self.assertIs(await reopened._process_message(self.message), _InboundResult.NEEDS_REVIEW)
+        self.assertFalse(cold.sent_text or model.calls)
+
+    async def test_intent_write_failure_blocks_transport_and_allows_safe_retry(self):
+        adapter, client, _, model = self.adapter([(ReplyType.SIMPLE_REPLY, "hello")])
+        with patch("xagent.integrations.weixin.state.atomic_write_bytes", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                await adapter._process_message(self.message)
+        self.assertFalse(client.sent_text)
+        reopened, cold, _, cold_model = self.adapter()
+        self.assertIs(await reopened._process_message(self.message), _InboundResult.CONFIRMED)
+        self.assertEqual([entry["text"] for entry in cold.sent_text], ["hello"])
+        self.assertEqual(len(model.calls), 1)
+        self.assertFalse(cold_model.calls)
+
+    async def test_connect_failure_before_send_still_retries(self):
+        adapter, client, _, _ = self.adapter([(ReplyType.SIMPLE_REPLY, "hello")],
+                                              send_retries=1, send_retry_delay_seconds=0)
+        client.send_text_message = AsyncMock(side_effect=[httpx.ConnectTimeout("offline"), {}])
+        self.assertIs(await adapter._process_message(self.message), _InboundResult.CONFIRMED)
+        self.assertEqual(client.send_text_message.await_count, 2)
+
+    async def test_uncertain_chunk_stops_immediate_and_cold_retries(self):
+        adapter, client, _, _ = self.adapter([(ReplyType.SIMPLE_REPLY, "abcdefghijkl")],
+                                              text_max_chars=4, send_retries=3, send_retry_delay_seconds=0)
+        client.send_text_message = AsyncMock(side_effect=[{}, httpx.ReadTimeout("lost"), {}, {}])
+        with self.assertRaises(httpx.ReadTimeout):
+            await adapter._process_message(self.message)
+        self.assertEqual(client.send_text_message.await_count, 2)
+        reopened, cold, _, _ = self.adapter()
+        self.assertIs(await reopened._process_message(self.message), _InboundResult.NEEDS_REVIEW)
+        self.assertEqual(cold.sent_text, [])
+
+    async def test_confirm_write_failure_does_not_resend_acknowledged_text(self):
+        adapter, client, _, _ = self.adapter([(ReplyType.SIMPLE_REPLY, "hello")])
+        with patch.object(ReplyReceipt, "confirm", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                await adapter._process_message(self.message)
+        self.assertEqual(len(client.sent_text), 1)
+        reopened, cold, _, _ = self.adapter()
+        self.assertIs(await reopened._process_message(self.message), _InboundResult.NEEDS_REVIEW)
+        self.assertFalse(cold.sent_text)
+
+    async def test_media_unknown_outcome_blocks_reupload_and_fallback(self):
+        for filename in ("report.txt", "image.png"):
+            with self.subTest(filename=filename):
+                message = _weixin_message(filename, "owner@im.wechat", "Check")
+                (self.root / filename).write_bytes(b"test content")
+                replies = [
+                    (ReplyType.TOOL_CALL, [chat.FakeToolCall(name="attach_artifact", arguments='{"path":"' + filename + '"}')]),
+                    (ReplyType.TOOL_CALL, [chat.FakeToolCall(name="finish_without_reply", arguments="{}")]),
+                ]
+                adapter, client, media, _ = self.adapter(replies, send_retries=0)
+                client.send_message_item = AsyncMock(side_effect=httpx.ReadTimeout("unknown"))
+                with self.assertRaises(httpx.ReadTimeout):
+                    await adapter._process_message(message)
+                self.assertEqual(client.send_message_item.await_count, 1)
+                self.assertEqual(len(media.upload_requests), 1)
+                self.assertFalse(client.sent_text)
+                reopened, cold, cold_media, _ = self.adapter()
+                self.assertIs(await reopened._process_message(message), _InboundResult.NEEDS_REVIEW)
+                self.assertFalse(cold_media.upload_requests or cold.sent_items or cold.sent_text)
+
     async def test_retry_after_restart_sends_only_the_failed_text_chunk(self):
         adapter, client, _, model = self.adapter([(ReplyType.SIMPLE_REPLY, "abcdefgh")], text_max_chars=4)
         client.send_text_message = AsyncMock(side_effect=[{}, {"ret": -2, "errmsg": "rejected"}])
@@ -131,24 +216,22 @@ class WeixinReplyReceiptTests(unittest.IsolatedAsyncioTestCase):
         first_client.send_text_message = AsyncMock(side_effect=slow_send)
         second, second_client, _, _ = self.adapter()
         replay_ready = asyncio.Event()
-        events = second.agent.chat_events
+        completed = ReplyReceipt.completed
 
-        async def observe_replay(**kwargs):
-            async for event in events(**kwargs):
-                if event["type"] == "message_done":
-                    replay_ready.set()
-                yield event
+        async def observe_replay(receipt):
+            replay_ready.set()
+            return await completed(receipt)
 
-        second.agent.chat_events = observe_replay
         sending = asyncio.create_task(first._process_message(self.message))
         try:
             await asyncio.wait_for(started.wait(), 2)
-            replay = asyncio.create_task(second._process_message(self.message))
-            await asyncio.wait_for(replay_ready.wait(), 2)
+            with patch.object(ReplyReceipt, "completed", observe_replay):
+                replay = asyncio.create_task(second._process_message(self.message))
+                await asyncio.wait_for(replay_ready.wait(), 2)
         finally:
             release.set()
             await sending
-        await asyncio.wait_for(replay, 2)
+        self.assertIs(await asyncio.wait_for(replay, 2), _InboundResult.CONFIRMED)
         self.assertEqual(first_client.send_text_message.await_count, 1)
         self.assertEqual(second_client.sent_text, [])
         self.assertEqual(len(model.calls), 1)

@@ -66,6 +66,7 @@ export interface ChatMessage {
   attachmentCount?: number;
   pending?: boolean;
   error?: boolean;
+  needsReview?: boolean;
 }
 
 export interface AttachmentAsset {
@@ -130,6 +131,7 @@ export interface ChatEvent {
   event_id?: string;
   request_id?: string;
   steered?: boolean;
+  needs_review?: boolean;
 }
 
 export interface ScheduledTaskRecurrenceRule {

@@ -11,3 +11,4 @@ class ContextRequest:
     user_id: str
     channel_instructions: str = ""
     metrics: dict | None = None
+    resumed: bool = False

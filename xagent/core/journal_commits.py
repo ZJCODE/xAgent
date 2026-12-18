@@ -142,24 +142,44 @@ class JournalCommitStore:
             (json.dumps(receipt, ensure_ascii=False, indent=2) + "\n").encode("utf-8"),
         )
 
+    def _page(self, receipt: dict[str, Any]) -> tuple[Path, bytes]:
+        self.validate(receipt)
+        target = self.root / receipt["target_path"]
+        if not target.resolve().is_relative_to(self.root / "daily"):
+            raise ValueError("Diary target escapes the daily directory")
+        return target, read_bytes(target)
+
+    @staticmethod
+    def _contains_append(receipt: dict[str, Any], current: bytes) -> bool:
+        offset = receipt["old_length"]
+        return (
+            len(current) >= offset + receipt["prepared_length"]
+            and digest(current[:offset]) == receipt["old_sha256"]
+            and current.startswith(receipt["prepared_content"].encode("utf-8"), offset)
+        )
+
+    def verify_applied(self, receipt: dict[str, Any]) -> bool:
+        """A newer cursor may come from another backup. Never fill a gap here."""
+        _, current = self._page(receipt)
+        if self._contains_append(receipt, current):
+            return True  # Later independent appends are allowed.
+        receipt.update(status="needs_review", reason="Journal cursor advanced without matching diary content")
+        self.save(receipt)
+        return False
+
     def apply(self, receipt: dict[str, Any]) -> bool:
         """Apply once, or recognize an already applied exact append.
 
         A changed prior page or an ambiguous append is quarantined rather than
         replacing user edits. Return False while this window needs review.
         """
-        self.validate(receipt)
-        target = self.root / receipt["target_path"]
-        if not target.resolve().is_relative_to(self.root / "daily"):
-            raise ValueError("Diary target escapes the daily directory")
-        current = read_bytes(target)
+        target, current = self._page(receipt)
         old_length = receipt["old_length"]
         prepared = receipt["prepared_content"].encode("utf-8")
         unchanged = len(current) == old_length and digest(current) == receipt["old_sha256"]
         already_written = (
             len(current) == old_length + len(prepared)
-            and digest(current[:old_length]) == receipt["old_sha256"]
-            and current[old_length:] == prepared
+            and self._contains_append(receipt, current)
         )
         if already_written:
             if prepared:

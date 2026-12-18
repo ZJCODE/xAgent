@@ -1,10 +1,51 @@
 # Standard library imports
 import asyncio
+import contextvars
+import enum
 import functools
 import inspect
+import logging
+import threading
 import types
-import enum
 from typing import Any, Callable, Dict, Literal, Optional, Union, get_args, get_origin, get_type_hints
+
+from .file_lock import drain_task
+
+logger = logging.getLogger(__name__)
+
+
+async def _run_sync_tool(func, /, *args, **kwargs):
+    """Cancel queued calls, but retain ownership until a started worker exits."""
+    context = contextvars.copy_context()
+    gate = threading.Lock()
+    started = cancelled = False
+
+    def invoke():
+        nonlocal started
+        with gate:
+            if cancelled:
+                return
+            started = True
+        return context.run(func, *args, **kwargs)
+
+    # Shield the executor future itself. Cancelling a to_thread task can mark
+    # it done while the underlying thread still owns files or transactions.
+    worker = asyncio.get_running_loop().run_in_executor(None, invoke)
+    try:
+        return await asyncio.shield(worker)
+    except asyncio.CancelledError:
+        with gate:
+            cancelled = True
+            queued = not started
+        if queued:
+            worker.cancel()
+        else:
+            try:
+                await drain_task(worker)
+            except Exception as exc:
+                # Keep cancellation as the caller's outcome, even for a late error.
+                logger.warning("Cancelled tool worker failed during cleanup: %s", type(exc).__name__)
+        raise
 
 
 def _create_async_wrapper(func: Callable) -> Callable:
@@ -21,7 +62,7 @@ def _create_async_wrapper(func: Callable) -> Callable:
 
     @functools.wraps(func)
     async def async_wrapper(*args, **kwargs):
-        return await asyncio.to_thread(func, *args, **kwargs)
+        return await _run_sync_tool(func, *args, **kwargs)
 
     return async_wrapper
 

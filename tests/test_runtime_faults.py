@@ -5,14 +5,18 @@ import subprocess
 import sys
 import sqlite3
 import tempfile
+import threading
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 from fastapi import FastAPI
 
 from xagent.core.runtime.host import RuntimeHost
+from xagent.core.handlers.model import ChatToolCall
+from xagent.core.tooling.executor import ToolExecutor
+from xagent.utils.tool_decorator import function_tool
 from xagent.core.runtime.turns import TurnStore
 from xagent.components.message import MessageStorage
 from xagent.core.runtime.ownership import RuntimeAlreadyRunning, RuntimeOwnership, runtime_is_active
@@ -74,6 +78,45 @@ class RuntimeProcessFaultTests(unittest.TestCase):
 
 
 class RuntimeBootstrapFaultTests(unittest.IsolatedAsyncioTestCase):
+    async def test_shutdown_keeps_ownership_while_sync_tool_drains_without_transport(self):
+        started, release = threading.Event(), threading.Event()
+
+        @function_tool()
+        def write():
+            started.set()
+            release.wait(4)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            host = RuntimeHost(tmpdir)
+            host.ownership.acquire()
+            host.shutdown_timeout = 0.03
+            host._drain = AsyncMock()
+            agent = inbox_test_helpers.AgentInboxTests()._build_agent(
+                InMemoryMessageStorage(), CapturingModelClient([]),
+            )
+            host.agent = agent
+            executor = ToolExecutor(agent.tool_manager, None, None)
+            agent.tool_executor = executor
+            with patch.object(agent.tool_manager, "get_tool", return_value=write):
+                batch = asyncio.create_task(executor.handle_tool_calls([ChatToolCall("id", "write", "{}")], []))
+                try:
+                    self.assertTrue(await asyncio.to_thread(started.wait, 2))
+                    await host._shutdown()
+                    host._release_ownership_when_idle()
+                    self.assertEqual(host.state, "stopping")
+                    with self.assertRaises(RuntimeAlreadyRunning):
+                        RuntimeOwnership(tmpdir).acquire()
+                    release.set()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await batch
+                    await asyncio.sleep(0)
+                    self.assertFalse(runtime_is_active(tmpdir))
+                    self.assertFalse(executor.active_batches)
+                finally:
+                    release.set()
+                    await asyncio.gather(batch, return_exceptions=True)
+                    host.ownership.release()
+
     async def test_shutdown_deadline_retains_ownership_until_unresponsive_writer_finishes(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             host = RuntimeHost(tmpdir)

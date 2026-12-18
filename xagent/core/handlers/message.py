@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Optional, Union
 from ..experience import storage_cursor
 from ..config import AgentConfig
 from ..formatters.context import format_experience_header
-from ..inbox import INBOX_KIND_METADATA_KEY
+from ..inbox import INBOX_KIND_METADATA_KEY, is_scheduled_work
 from ...components import MessageStorage
 from ...schemas import Message, RoleType, MessageType
 from ...schemas.attachment import (
@@ -73,6 +73,7 @@ class MessageHandler:
         channel: Optional[str] = None,
         recipient_id: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
+        timestamp: Optional[float] = None,
     ) -> Message:
         """Store a user message, auto-detecting embedded image URLs and attachments."""
         normalized_attachments = dedupe_attachments(list(attachments or []))
@@ -95,6 +96,8 @@ class MessageHandler:
             image_source=normalized_sources or None,
             sender_id=user_id,
         )
+        if timestamp is not None:
+            msg.timestamp = timestamp
         msg.recipient_id = recipient_id or "agent"
         if room_name:
             msg.room_name = room_name
@@ -198,14 +201,51 @@ class MessageHandler:
         limit: int,
         *,
         current_message: Optional[Message] = None,
+        resumed: bool = False,
     ) -> List[Message]:
+        recent = getattr(self.message_storage, "get_recent_experience", self.message_storage.get_messages)
         if current_message and not current_message.room_name:
             meta = current_message.metadata
+            bounds = {}
+            if resumed or is_scheduled_work(meta):
+                # Bound the query before LIMIT so later inputs cannot displace
+                # a resumed request or a scheduled task and its preceding history.
+                end = storage_cursor(meta)
+                if not end or not isinstance(self.message_storage, MessageStorage):
+                    rows = await recent(limit)
+                    for index, row in enumerate(rows):
+                        if self._same_input(row, current_message):
+                            return rows[:index + 1]
+                    return [current_message]
+                bounds["end_inclusive"] = end
             if meta.get("room_history_namespace") and meta.get("event_namespace"):
                 return await self.message_storage.recent_private_history(
-                    current_message, meta["room_history_namespace"], limit)
-        recent = getattr(self.message_storage, "get_recent_experience", self.message_storage.get_messages)
+                    current_message, meta["room_history_namespace"], limit, **bounds)
+            return await recent(limit, **bounds)
         return await recent(limit)
+
+    @staticmethod
+    def _same_input(row: Message, current: Message) -> bool:
+        if row is current:
+            return True
+        cursor = storage_cursor(current.metadata)
+        if cursor is not None:
+            return storage_cursor(row.metadata) == cursor
+        # A turn can contain several user inputs. Only a scoped event identifies
+        # the request when a storage backend returns copies without cursors.
+        meta = current.metadata
+        if meta.get("event_scope") and meta.get("event_id"):
+            return (row.role == current.role and row.type == current.type
+                    and row.metadata.get("event_scope") == meta["event_scope"]
+                    and row.metadata.get("event_id") == meta["event_id"])
+        return row == current
+
+    @staticmethod
+    def with_current_input(rows: List[Message], current: Message) -> List[Message]:
+        """Reserve the newest slot before both transcript selection and budget trimming."""
+        if current.role != RoleType.USER or current.type != MessageType.MESSAGE:
+            return rows
+        return [row for row in rows if not MessageHandler._same_input(row, current)] + [current]
 
     @staticmethod
     def filter_conversation_messages(messages: List[Message]) -> List[Message]:

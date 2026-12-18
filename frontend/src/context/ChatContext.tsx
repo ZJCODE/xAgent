@@ -364,6 +364,7 @@ export function ChatProvider({ children, activeAgent = "default" }: { children: 
       const localMessageIds = new Set<string>([assistantId]);
       const remoteToLocalMessageId = new Map<string, string>();
       let claimedPlaceholder = false;
+      let accepted: ChatEvent | undefined;
       let acknowledgement: "steered" | "duplicate" | "aborted" | undefined;
       let activeToolCalls = 0;
       const followup = Boolean(options?.followup);
@@ -449,7 +450,28 @@ export function ChatProvider({ children, activeAgent = "default" }: { children: 
           return;
         }
 
+        if (settled) return;
+        const otherEvent = parsed.event_id && parsed.event_id !== payload.event_id;
+        // A replay can carry the original request ID. Bind the turn and
+        // request IDs only after the server accepts this particular event.
+        if (!otherEvent && accepted) {
+          if (accepted.turn_id && parsed.turn_id && parsed.turn_id !== accepted.turn_id) return;
+          if (accepted.request_id && parsed.request_id && parsed.request_id !== accepted.request_id) return;
+        }
+        if (parsed.type === "duplicate" && parsed.needs_review) {
+          const target = parsed.event_id || payload.event_id;
+          setPanel((panel) => ({
+            ...panel,
+            messages: panel.messages.map((message) => message.role === "user" && message.id === target
+              ? { ...message, needsReview: true }
+              : message),
+          }));
+        }
+        // An older event may update its own warning but cannot finish this reply.
+        if (otherEvent) return;
+
         if (parsed.type === "accepted") {
+          accepted = parsed;
           if (!followup) {
             turnIdRef.current = parsed.turn_id || null;
             setCurrentTurnId(parsed.turn_id || null);
@@ -575,7 +597,7 @@ export function ChatProvider({ children, activeAgent = "default" }: { children: 
         }
 
         if (parsed.type === "done") {
-          if (parsed.steered && !followup && parsed.event_id !== payload.event_id) return;
+          if (parsed.steered && !followup && !parsed.event_id) return;
           finish();
         }
       });

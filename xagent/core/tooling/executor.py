@@ -1,8 +1,9 @@
 import asyncio
 import json
 import logging
+from contextlib import nullcontext
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from ...integrations.langfuse import NoopObservabilityRuntime
 from ...schemas.attachment import unique_attachments
@@ -11,6 +12,7 @@ from ..config import AgentConfig
 from .manager import ToolManager
 from .guards import ToolCallContext, ToolDecision, ToolGuardResult
 from ...components import MessageStorage
+from ...utils.file_lock import drain_task
 from ...utils.image_utils import MAX_SEE_IMAGE_PER_STEP, SUPPORTED_UPLOAD_IMAGE_MIME_TYPES, is_image_output
 from ...tools.artifact_tool import (
     artifact_attachment_description,
@@ -32,6 +34,14 @@ class ToolDisplayResult:
     attachments: list[dict] = field(default_factory=list)
 
 
+@dataclass(frozen=True)
+class _ToolSession:
+    user_id: str = ""
+    channel: Optional[str] = None
+    room_name: Optional[str] = None
+    inbox_kind: str = ""
+
+
 class ToolExecutor:
     """Executes tool calls, handles image display results, and manages concurrent execution."""
 
@@ -50,13 +60,10 @@ class ToolExecutor:
         self.observability = observability
         self.guards = list(guards or [])
         self.workspace_dir = workspace_dir
-        self._turn_user_id = ""
-        self._turn_channel = None
-        self._turn_room_name = None
-        self._turn_inbox_kind = ""
         self._see_image_already_visible = 0
         self._see_image_paths: list[str] = []
         self._see_image_lock = asyncio.Lock()
+        self.active_batches: set[asyncio.Task] = set()
 
     def begin_see_image_turn(self, already_visible: int = 0) -> None:
         self._see_image_already_visible = max(0, int(already_visible))
@@ -98,36 +105,7 @@ class ToolExecutor:
         Returns:
             None if no displayable output, otherwise a ToolDisplayResult.
         """
-        previous = (
-            self._turn_user_id,
-            self._turn_channel,
-            self._turn_room_name,
-            self._turn_inbox_kind,
-        )
-        self._turn_user_id = user_id
-        self._turn_channel = channel
-        self._turn_room_name = room_name
-        self._turn_inbox_kind = inbox_kind
-        try:
-            return await self._handle_tool_calls_locked(
-                tool_calls,
-                input_messages,
-                max_concurrent_tools,
-            )
-        finally:
-            (
-                self._turn_user_id,
-                self._turn_channel,
-                self._turn_room_name,
-                self._turn_inbox_kind,
-            ) = previous
-
-    async def _handle_tool_calls_locked(
-        self,
-        tool_calls: list,
-        input_messages: list,
-        max_concurrent_tools: int,
-    ) -> Optional[ToolDisplayResult]:
+        session = _ToolSession(user_id, channel, room_name, inbox_kind)
         if not tool_calls:
             return None
 
@@ -155,16 +133,44 @@ class ToolExecutor:
 
         self._see_image_paths = []
         semaphore = asyncio.Semaphore(max_concurrent_tools)
+        owner = asyncio.current_task()
+        initial_cancels = owner.cancelling()
+        failed = False
+
+        def stopped():
+            # Shielding the join lets a child be scheduled before its cancelled
+            # parent resumes. Check the cancellation request at dispatch too.
+            return failed or owner.cancelling() > initial_cancels
 
         async def execute_with_semaphore(tool_call):
-            async with semaphore:
-                if tool_call.name == "see_image":
-                    async with self._see_image_lock:
-                        return await self.execute_single(tool_call)
-                return await self.execute_single(tool_call)
+            nonlocal failed
+            image_lock = self._see_image_lock if tool_call.name == "see_image" else nullcontext()
+            async with semaphore, image_lock:
+                # Closing admission here prevents a newly unblocked waiter from
+                # starting another operation before the parent observes failure.
+                if stopped():
+                    return
+                try:
+                    return await self.execute_single(tool_call, session=session, stopped=stopped)
+                except BaseException:
+                    failed = True
+                    raise
 
-        tasks = [execute_with_semaphore(tc) for tc in function_calls]
-        results = await asyncio.gather(*tasks)
+        tasks = [asyncio.create_task(execute_with_semaphore(tc)) for tc in function_calls]
+        batch = asyncio.gather(*tasks)
+        self.active_batches.add(owner)
+        try:
+            results = await asyncio.shield(batch)
+        except BaseException:
+            failed = True
+            for task in tasks:
+                task.cancel()
+            # Join even through repeated caller cancellation. Keep the original
+            # exception type used by turn and scheduled-task error handling.
+            await drain_task(asyncio.gather(batch, *tasks, return_exceptions=True))
+            raise
+        finally:
+            self.active_batches.discard(owner)
 
         pending_contents = []
         pending_descriptions = []
@@ -196,6 +202,9 @@ class ToolExecutor:
     async def execute_single(
         self,
         tool_call,
+        *,
+        session: _ToolSession = _ToolSession(),
+        stopped: Optional[Callable[[], bool]] = None,
     ) -> tuple[dict, Optional[ToolDisplayResult]]:
         """Execute a single tool call and return (tool_message, display_result)."""
         call = ChatToolCall.for_execution(tool_call)
@@ -217,17 +226,21 @@ class ToolExecutor:
             name=name,
             args=args,
             workspace_dir=self.workspace_dir,
-            user_id=self._turn_user_id,
-            channel=self._turn_channel,
-            room_name=self._turn_room_name,
-            inbox_kind=self._turn_inbox_kind,
+            user_id=session.user_id,
+            channel=session.channel,
+            room_name=session.room_name,
+            inbox_kind=session.inbox_kind,
         )
         denied = await self._pre_execute(call_ctx)
         if denied is not None:
             return self._tool_result_message(call_id, denied), None
 
-        from ..runtime.task_receipts import note_task_tool
-        note_task_tool(name, getattr(func, "retry_safety", "external"))
+        if stopped is not None and stopped():
+            return self._tool_result_message(call_id, "Tool batch stopped"), None
+        from ..runtime.task_receipts import record_task_tool
+        await record_task_tool(name, getattr(func, "retry_safety", "external"))
+        if stopped is not None and stopped():
+            return self._tool_result_message(call_id, "Tool batch stopped"), None
         logger.info("Calling tool: %s", name)
 
         observe = getattr(self.observability, "tool_call", None)

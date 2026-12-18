@@ -55,6 +55,8 @@ async def collect_chat_response(event_stream) -> dict[str, Any]:
                 payload["output"] = event["output"]
             elif event_type == "duplicate":
                 payload.update(duplicate=True, state=event["state"])
+                if event.get("needs_review"):
+                    payload["needs_review"] = True
             elif event_type == "steered":
                 payload["steered"] = True
             elif event_type == "message_done" and event.get("phase") == "preface":

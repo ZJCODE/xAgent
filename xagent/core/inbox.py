@@ -7,6 +7,7 @@ long-term memory carrier. Observations persist without waking a turn.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -29,6 +30,10 @@ class InboxKind(str, Enum):
     USER_TURN = "user_turn"
     SCHEDULED_TURN = "scheduled_turn"
     OBSERVATION = "observation"
+
+
+def scoped_event_key(metadata: dict) -> str:
+    return hashlib.sha256((metadata["event_scope"] + "\0" + metadata["event_id"]).encode()).hexdigest()
 
 
 def is_scheduled_work(metadata: Optional[Dict[str, Any]] = None) -> bool:
@@ -175,7 +180,7 @@ class AgentInbox:
     ) -> bool:
         """True when a live turn belongs to this channel, user, and room."""
         current = self._current
-        if current is None:
+        if current is None or current.kind is not InboxKind.USER_TURN:
             return False
         return (
             _scope_text(channel) == _scope_text(current.channel)
@@ -194,12 +199,15 @@ class AgentInbox:
         channel: str | None = None,
         user_id: str | None = None,
         room_name: str | None = None,
+        kind: InboxKind = InboxKind.USER_TURN,
+        account_id: str | None = None,
     ) -> "TurnTicket":
         if not self.accepting:
             raise InboxCapacityError("Agent runtime is stopping")
         if len(self._pending) >= self.max_pending:
             raise InboxCapacityError("Agent pending queue is full")
         ticket = TurnTicket(
+            kind=kind, account_id=account_id,
             turn_id=turn_id or uuid.uuid4().hex,
             channel=channel,
             user_id=user_id,
@@ -222,6 +230,14 @@ class AgentInbox:
             if channel is None or ticket.channel == channel:
                 ticket.cancelled.set()
 
+    def can_steer(self, turn_id, *, channel, user_id, room_name) -> bool:
+        return self._steering_open and turn_id == self.current_turn_id and self.matches_session(
+            channel=channel, user_id=user_id, room_name=room_name,
+        )
+
+    def withdraw_steer(self, metadata: dict) -> None:
+        self._steering = [item for item in self._steering if item.metadata is not metadata]
+
     def request_steer(
         self,
         turn_id: str,
@@ -240,9 +256,9 @@ class AgentInbox:
         stops accepting, this returns False and the caller uses the normal queue.
         """
         text = str(content or "").strip()
-        if not text or not self._steering_open or turn_id != self.current_turn_id:
+        if not text or not self.can_steer(turn_id, channel=channel, user_id=user_id, room_name=room_name):
             return False
-        if not self.matches_session(channel=channel, user_id=user_id, room_name=room_name):
+        if channel == "weixin" and self._current.account_id != (metadata or {}).get("account_id"):
             return False
         self.request_version += 1
         self._steering.append(PendingSteer(text, metadata or {}))
@@ -252,6 +268,13 @@ class AgentInbox:
         """Reject new steers and report whether accepted text still needs draining."""
         self._steering_open = False
         return self.has_pending_steer()
+
+    async def finish_steering(self) -> bool:
+        """Close admission and wait for any provisional follow-up to commit or roll back."""
+        if not self.close_steering():
+            return False
+        async with self.admission_lock:
+            return self.has_pending_steer()
 
     def has_pending_steer(self) -> bool:
         return bool(self._steering)
@@ -268,31 +291,38 @@ class AgentInbox:
         ticket = ticket or self.reserve_turn()
         acquire = asyncio.create_task(self._turn_lock.acquire())
         cancelled = asyncio.create_task(ticket.cancelled.wait())
-        obtained = False
         try:
-            remaining = max(0.0, self.queue_timeout - (time.monotonic() - ticket.created_at))
-            done, _ = await asyncio.wait({acquire, cancelled}, timeout=remaining, return_when=asyncio.FIRST_COMPLETED)
-            obtained = acquire in done and acquire.result()
+            try:
+                remaining = max(0.0, self.queue_timeout - (time.monotonic() - ticket.created_at))
+                done, _ = await asyncio.wait(
+                    {acquire, cancelled}, timeout=remaining, return_when=asyncio.FIRST_COMPLETED,
+                )
+            finally:
+                acquire.cancel()
+                cancelled.cancel()
+                await asyncio.gather(acquire, cancelled, return_exceptions=True)
             if ticket.cancelled.is_set():
                 raise InboxCancelledError("Queued turn was cancelled")
-            if not obtained:
+            if acquire not in done or not acquire.result():
                 raise InboxQueueTimeout("Agent turn queue timed out")
         except BaseException:
-            if obtained or (acquire.done() and not acquire.cancelled() and acquire.result()):
+            # A cancellation during helper cleanup still belongs to the waiter.
+            # Only this particular acquire task can prove ownership of the lock.
+            if acquire.done() and not acquire.cancelled() and acquire.result():
                 self._turn_lock.release()
             raise
         finally:
             self.discard(ticket)
-            acquire.cancel()
-            cancelled.cancel()
-            await asyncio.gather(acquire, cancelled, return_exceptions=True)
+        # No suspension between publishing the owner and returning to the caller.
         self._current = ticket
         self._steering.clear()
-        self._steering_open = True
+        self._steering_open = ticket.kind is InboxKind.USER_TURN
         self._abort.clear()
 
-    def release_turn(self) -> None:
+    def release_turn(self, ticket: "TurnTicket | None" = None) -> None:
         """Release the turn lock. Accepted steers must already have been drained."""
+        if self._current is None or (ticket is not None and self._current is not ticket):
+            return
         self._steering.clear()
         self._steering_open = False
         self._abort.clear()
@@ -321,3 +351,6 @@ class TurnTicket:
     room_name: str | None = None
     created_at: float = field(default_factory=time.monotonic)
     cancelled: asyncio.Event = field(default_factory=asyncio.Event)
+    kind: InboxKind = InboxKind.USER_TURN
+    account_id: str | None = None
+    resumed: bool = False

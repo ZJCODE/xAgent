@@ -64,11 +64,12 @@ function ChatMessageView({
   const persistedAttachmentCount = !message.attachments?.length ? message.attachmentCount || 0 : 0;
 
   const formattedMeta = useMemo(() => {
+    if (message.needsReview) return t("处理结果待核对，请先确认再重发", "Outcome unknown. Check before resending.");
     if (!message.meta) return "";
     if (message.meta === "Subconscious") return t("主动想起", "Thought of you");
     if (message.meta === "Scheduled") return t("定时提醒", "Reminder");
     return trBackend(message.meta);
-  }, [message.meta, t, trBackend]);
+  }, [message.meta, message.needsReview, t, trBackend]);
 
   if (message.pending && showProgress && !message.content && !images.length && !files.length) return null;
 

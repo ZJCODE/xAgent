@@ -142,7 +142,7 @@ class MessageStorage:
             )
 
     async def recent_private_history(self, current: Message, archive_namespace: str,
-                                     limit: int) -> List[Message]:
+                                     limit: int, *, end_inclusive: int | None = None) -> List[Message]:
         """Combine the full working timeline with exchanges from this room archive."""
         def read():
             with self._connect() as connection:
@@ -161,14 +161,14 @@ class MessageStorage:
                         ORDER BY a.timestamp DESC, a.rowid DESC LIMIT :limit
                     )
                     SELECT id, timestamp, message_json, id AS sequence FROM messages
-                    WHERE timestamp <= :at
+                    WHERE timestamp <= :at AND (:end IS NULL OR id <= :end)
                     UNION ALL
                     SELECT -rowid AS id, timestamp, message_json, rowid AS sequence FROM room_history
                     WHERE rowid IN (SELECT incoming FROM shared UNION SELECT reply FROM shared)
                       AND timestamp <= :at
                     ORDER BY timestamp DESC, sequence DESC, id DESC LIMIT :limit
                 """, dict(archive=archive_namespace + ":", channel=current.channel,
-                          at=current.timestamp, limit=limit))
+                          at=current.timestamp, limit=limit, end=end_inclusive))
                 return self._messages_from_rows(reversed(rows.fetchall()))
         return await asyncio.to_thread(read)
 
@@ -331,19 +331,20 @@ class MessageStorage:
             """, (count, offset)).fetchall()
         return self._messages_from_rows(reversed(rows))
 
-    async def get_recent_experience(self, count: int) -> List[Message]:
-        return await asyncio.to_thread(self._get_messages_sync, count)
+    async def get_recent_experience(self, count: int, *, end_inclusive: int | None = None) -> List[Message]:
+        return await asyncio.to_thread(self._get_messages_sync, count, end_inclusive=end_inclusive)
 
-    def _get_messages_sync(self, count: int, offset: int = 0) -> List[Message]:
+    def _get_messages_sync(self, count: int, offset: int = 0, *, end_inclusive: int | None = None) -> List[Message]:
         with self._connect() as connection:
             rows = connection.execute(
                 f"""
                 SELECT id, message_json
                 FROM {MessageStorageConfig.TABLE_NAME}
+                {"WHERE id <= ?" if end_inclusive is not None else ""}
                 ORDER BY id DESC
                 LIMIT ? OFFSET ?
                 """,
-                (count, offset),
+                (end_inclusive, count, offset) if end_inclusive is not None else (count, offset),
             ).fetchall()
 
         return self._messages_from_rows(reversed(rows))
