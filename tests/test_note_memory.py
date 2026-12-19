@@ -1,8 +1,10 @@
 """Tests for notebook memory: store, tools, and injection."""
 
 import asyncio
+import json
 import tempfile
 import unittest
+from dataclasses import replace
 from datetime import date, datetime
 from pathlib import Path
 from unittest.mock import patch
@@ -36,6 +38,20 @@ class NoteStoreTests(unittest.IsolatedAsyncioTestCase):
 
     def tearDown(self):
         self._tmpdir.cleanup()
+
+    async def test_legacy_evidence_compacts_without_binding_by_position(self):
+        path = self.store.root / "202612191230.md"
+        path.write_text("---\ntitle: Test\nsource:\n  claims:\n    Alpha: [1]\n    Beta: [2]\n"
+                        "  messages: [1, 2]\n---\nAlpha\n\nBeta\n")
+        note = await self.store.read("202612191230")
+        path = await self.store.write(note)
+        compact = path.read_text()
+        self.assertEqual(compact.count("Alpha"), 1)
+        self.assertNotIn("messages:", compact)
+        self.assertEqual(await self.store.read(note.id), note)
+        path.write_text(compact.replace("Alpha\n\nBeta", "Beta\n\nEdited"))
+        edited = await self.store.read(note.id)
+        self.assertEqual(edited.source, {"claims": {"Beta": [2]}, "messages": [2]})
 
     async def test_exact_evidence_matches_across_store_and_projection(self):
         from xagent.core.memory_projection import _apply_note_claim_edits
@@ -76,33 +92,76 @@ class NoteStoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("status:", rendered)
         self.assertFalse(hasattr(loaded, "status"))
 
-    async def test_id_stays_a_string_through_yaml_roundtrip(self):
+    async def test_id_stays_a_string_through_metadata_roundtrip(self):
         note = _note(self.store, "Leading zeros survive", "body")
         await self.store.write(note)
         loaded = await self.store.read(note.id)
         self.assertIsInstance(loaded.id, str)
         self.assertEqual(loaded.id, note.id)
 
-    async def test_filename_carries_slug_but_id_owns_identity(self):
-        note = _note(self.store, "Grinder reads two clicks coarse", "body")
-        await self.store.write(note)
+    async def test_title_rename_keeps_identity_evidence_and_backlinks(self):
+        note = await self.store.create(Note(id="", title="任务交付先报结果", body="先说结果。",
+                                            source={"claims": {"先说结果。": [42]}}))
+        other = await self.store.create(Note(id="", title="Other", body="Related.", links=(note.id,)))
         path = self.store.path_for(note.id)
-        self.assertTrue(path.name.startswith(note.id))
-        self.assertIn("grinder-reads", path.name)
+        self.assertEqual(path.name, "任务交付先报结果.md")
+        self.assertNotIn(note.id, path.read_text())
+        renamed = replace(note, title="交付先报结果")
+        new_path = await self.store.write(renamed)
+        self.assertFalse(path.exists())
+        self.assertEqual(new_path.name, "交付先报结果.md")
+        reopened = NoteStore(str(self.store.root))
+        self.assertEqual(await reopened.read(note.id), renamed)
+        self.assertEqual(await reopened.backlinks(note.id), [other])
+        self.assertEqual(reopened.path_for(note.id), new_path)
 
-        renamed = NoteStore.normalize(
-            Note(id=note.id, title="Something else entirely", body="body")
-        )
-        await self.store.write(renamed)
-        self.assertEqual(self.store.path_for(note.id), path)
-        self.assertEqual(len(list(Path(self._tmpdir.name).glob("*.md"))), 1)
+    async def test_unsafe_titles_collisions_and_long_names(self):
+        first = await self.store.create(Note(id="", title="../A:B", body="first"))
+        second = await self.store.create(Note(id="", title="a/b", body="second"))
+        self.assertEqual(self.store.path_for(first.id).name, "A-B.md")
+        self.assertEqual(self.store.path_for(second.id).name, "a-b (2).md")
+        for title in ("🪴" * 80, "202609231144-old", "CON", "...", "设备/网关"):
+            note = await self.store.create(Note(id="", title=title, body="ok"))
+            path = self.store.path_for(note.id)
+            self.assertEqual(path.parent, self.store.root)
+            self.assertLessEqual(len(path.name.encode()), 255)
+            self.assertEqual(await self.store.read(note.id), note)
+        await self.store.delete(first.id)
+        self.assertEqual(await self.store.read(second.id), second)
 
-    async def test_cjk_only_title_yields_id_only_filename(self):
-        note = _note(self.store, "浓缩粉水比", "固定 1:2.5")
-        await self.store.write(note)
-        self.assertEqual(self.store.path_for(note.id).name, f"{note.id}.md")
-        loaded = await self.store.read(note.id)
-        self.assertEqual(loaded.title, "浓缩粉水比")
+    async def test_rename_interruption_keeps_old_evidence_until_body_commit(self):
+        old = await self.store.create(Note(id="", title="Old title", body="old", source={"messages": [1]}))
+        new = replace(old, title="New title", body="new", source={"messages": [2]})
+        from xagent.components.memory.markdown_files import write_markdown
+
+        def fail_body(path, text):
+            if path.suffix == ".md":
+                raise OSError("interrupted")
+            write_markdown(path, text)
+
+        with patch("xagent.components.memory.note_memory.write_markdown", side_effect=fail_body):
+            with self.assertRaises(OSError):
+                await self.store.write(new)
+        reopened = NoteStore(str(self.store.root))
+        self.assertEqual(await reopened.read(old.id), old)
+        await reopened.write(new)
+        self.assertEqual(await reopened.list_notes(), [new])
+
+    async def test_legacy_filename_metadata_migrates_on_write(self):
+        note_id = "202609231144"
+        path = self.store.root / f"{note_id}-jun.md"
+        note = Note(id=note_id, title="任务交付先报结果", updated="2026-12-19",
+                    body="先说结果。", source={"messages": [7]})
+        path.write_text(self.store._render(note))
+        meta, _ = self.store._metadata_paths(note_id)
+        meta.parent.mkdir()
+        meta.write_text(json.dumps({"digest": self.store._paragraph_id(path.read_text()),
+                                    "links": [], "evidence": note.source}))
+        self.assertEqual(await self.store.read(note_id), note)
+        renamed = await self.store.write(note)
+        self.assertEqual(renamed.name, "任务交付先报结果.md")
+        self.assertFalse(path.exists())
+        self.assertEqual(await self.store.read(note_id), note)
 
     async def test_create_assigns_distinct_ids_under_concurrency(self):
         created = await asyncio.gather(
@@ -113,6 +172,15 @@ class NoteStoreTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(len({note.id for note in created}), 5)
         self.assertEqual(await self.store.count(), 5)
+
+    async def test_retired_ids_stay_reserved_even_in_the_same_minute(self):
+        stamp = datetime(2026, 8, 19, 9, 30)
+        note = NoteStore.normalize(Note(id="202608190930", title="Legacy", body="Closed."))
+        await self.store.write(note)
+        await self.store.retire(note, [1])
+        await self.store.retire(note, [1])
+        self.assertEqual(self.store.next_id(stamp, reserved={"202608190931"}), "202608190932")
+        self.assertEqual(len(list((self.store.root / ".archive").glob("*.json"))), 1)
 
     def test_next_id_walks_forward_on_collision(self):
         stamp = datetime(2026, 8, 19, 9, 30)
@@ -145,6 +213,59 @@ class NoteStoreTests(unittest.IsolatedAsyncioTestCase):
         rendered = self.store.path_for(note.id).read_text()
         self.assertNotIn("created:", rendered)
         self.assertEqual((await self.store.read(note.id)).source, {"diary": ["2026-10-20"]})
+
+    async def test_plain_markdown_and_private_links_survive_restart_and_delete(self):
+        target = await self.store.create(Note(id="", title="Other", body="Other."))
+        note = await self.store.create(Note(
+            id="", title="备份策略", keys=("备份", "ECS"), updated="2026-12-19", body="先检查。",
+            links=(target.id,), source={"claims": {"先检查。": [42]}},
+        ))
+        path = self.store.path_for(note.id)
+        self.assertEqual(path.read_text(), "---\ntitle: 备份策略\nkeys: [备份, ECS]\n"
+                         "updated: 2026-12-19\n---\n\n先检查。\n")
+        reopened = NoteStore(str(self.store.root))
+        self.assertEqual(await reopened.read(note.id), note)
+        meta, pending = reopened._metadata_paths(note.id)
+        pending.write_bytes(meta.read_bytes())
+        await reopened.delete(note.id)
+        self.assertFalse(any(p.exists() for p in (path, meta, pending)))
+
+    async def test_metadata_loss_never_grants_access_or_preserves_cached_refs(self):
+        note = await self.store.create(Note(id="", title="Test", body="Text", source={"messages": [1]}))
+        self.assertEqual(await self.store.read(note.id), note)
+        meta, _ = self.store._metadata_paths(note.id)
+        meta.write_text("{")
+        self.assertIsNone(await self.store.read(note.id))
+        meta.unlink()
+        self.assertIsNone(await self.store.read(note.id))
+
+    async def test_interrupted_write_selects_evidence_for_committed_markdown(self):
+        old = await self.store.create(Note(id="", title="Test", body="Old", source={"messages": [1]}))
+        new = replace(old, body="New", source={"messages": [2]})
+        path = self.store.path_for(old.id)
+        meta, pending = self.store._metadata_paths(old.id)
+        original = meta.read_bytes()
+        await self.store.write(new)
+        meta.rename(pending)
+        meta.write_bytes(original)
+        self.assertEqual(await self.store.read(old.id), new)
+        path.write_text(self.store._render(old))
+        self.assertEqual(await self.store.read(old.id), old)
+        path.write_text(self.store._render(new))
+        await self.store.write(new)
+        self.assertFalse(pending.exists())
+        self.assertEqual(await self.store.read(old.id), new)
+
+    async def test_inline_digest_format_upgrades_on_write(self):
+        path = self.store.root / "202612191230.md"
+        key = self.store._paragraph_id("Alpha")
+        path.write_text("---\nid: '202612191230'\ntitle: Test\nevidence:\n  refs:\n"
+                        f"    {key}: [1]\n---\nAlpha\n")
+        note = await self.store.read("202612191230")
+        self.assertEqual(note.source["claims"], {"Alpha": [1]})
+        path = await self.store.write(note)
+        self.assertNotIn("evidence:", path.read_text())
+        self.assertEqual(await self.store.read(note.id), note)
 
     async def test_normalize_clamps_body_and_keys(self):
         note = NoteStore.normalize(

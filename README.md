@@ -26,6 +26,12 @@ Use matching Agent and Node builds for this protocol. See the
 [Linux guide](https://github.com/ZJCODE/xAgent/blob/main/docs/linux-node.md)
 and [file transfer examples](https://github.com/ZJCODE/xAgent/blob/main/docs/device-execution.md#return-files-from-a-mac-or-linux-node).
 
+## What changed in 0.5.35
+
+- Each long-term note covers one reusable conclusion. Its title becomes the filename, and existing notes keep their IDs when rewritten.
+- New evidence can correct or retire an obsolete conclusion. Archived notes leave search and recall. Age alone never expires a note.
+- Long-term notes live in `memory/notes/`. Back up the whole directory, including `.metadata/` for access checks and `.archive/` for recovery. Keep a pre-upgrade snapshot for rollback to an older reader.
+
 ## What changed in 0.5.34
 
 With streaming enabled, xAgent can show the beginning of an answer while the

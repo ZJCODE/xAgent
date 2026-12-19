@@ -461,7 +461,7 @@ class MessageHandlerMemoryContextTests(unittest.TestCase):
         workspace = instruction_messages[-1]["content"]
         self.assertIn("/tmp/xagent/workspace", workspace)
         self.assertIn("directory: /tmp/xagent/workspace", workspace)
-        self.assertIn("your own local workspace for notes, project files, scripts, images, and artifacts", workspace)
+        self.assertIn("your own local workspace for project files, scripts, images, and artifacts", workspace)
         self.assertIn("default_cwd: run_command", workspace)
         self.assertLess(workspace.find("<workspace_context>"), workspace.find("directory:"))
 

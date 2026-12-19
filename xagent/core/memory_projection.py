@@ -10,7 +10,7 @@ import json
 import logging
 import re
 import time
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 
 from xagent.components.memory import Note, NoteStore, RelationshipCard, RelationshipStore
@@ -100,6 +100,13 @@ def _claims_for_prompt(item: Note) -> list[dict]:
     return [{"body": text, "messages": citations.get(text, [])} for text in claim_paragraphs(item.body)]
 
 
+def _note_for_prompt(note: Note) -> dict:
+    return {
+        "id": note.id, "title": note.title, "keys": list(note.keys), "links": list(note.links),
+        "claims": _claims_for_prompt(note),
+    }
+
+
 def _validate_refs(refs: object, current_ids: set[int], prior_ids=(), person_ids=None) -> list[int]:
     if not isinstance(refs, list) or not refs or any(type(i) is not int for i in refs):
         raise ValueError("Each judgment needs a non-empty list of integer message IDs.")
@@ -113,7 +120,6 @@ def _validate_refs(refs: object, current_ids: set[int], prior_ids=(), person_ids
 
 def _apply_note_claim_edits(
     existing: Note | None, edits: object, current_ids: set[int], *, link_targets: set[str],
-    overflow: list | None = None,
 ) -> tuple[str, dict]:
     """Apply one atomic batch against the original paragraphs and their citations."""
     if not isinstance(edits, list) or not edits:
@@ -154,21 +160,9 @@ def _apply_note_claim_edits(
             citations[body] = prior_citations.get(body, refs) if body == previous else refs
 
     kept = [replacements.get(paragraph, paragraph) for paragraph in original]
-    body = "\n\n".join(p for p in kept if p is not None)
-    error = f"Body exceeds {MAX_BODY_CHARS} chars; condense the changed judgment."
+    body = "\n\n".join(p for p in kept + additions if p)
     if len(body) > MAX_BODY_CHARS:
-        raise ValueError(error)
-    for paragraph in additions:
-        merged = (body + "\n\n" + paragraph).strip()
-        if len(merged) <= MAX_BODY_CHARS and not overflow:
-            body = merged
-            continue
-        if overflow is None or len(paragraph) > MAX_BODY_CHARS:
-            raise ValueError(error)
-        # Move whole new paragraphs only. Old text and legacy provenance stay together.
-        if not overflow or sum(len(e["body"]) + 2 for e in overflow[-1]) + len(paragraph) > MAX_BODY_CHARS:
-            overflow.append([])
-        overflow[-1].append({"body": paragraph, "messages": citations[paragraph]})
+        raise ValueError(f"Body exceeds {MAX_BODY_CHARS} chars. Condense or propose a distinct topic.")
     provenance = {"claims": citations}
     if any(paragraph not in citations for paragraph in claim_paragraphs(body)):
         legacy_key = "legacy_messages" if "claims" in source else "messages"
@@ -261,7 +255,11 @@ class MemoryProjector:
         searched = notebook.search(terms, limit=_SEARCH_NOTE_LIMIT) if terms else []
         seen_candidates: set[str] = set()
         candidate_notes: list[Note] = []
-        for note in [*recalled, *searched]:
+        # Explicit references must work even without a trigger key in the message.
+        folded = text.casefold()
+        named = [n for n in notebook.notes if f"notes:{n.id}" in text
+                 or (len(n.title) >= MIN_KEY_CHARS and n.title.casefold() in folded)]
+        for note in [*named, *recalled, *searched]:
             if note.id not in seen_candidates:
                 seen_candidates.add(note.id)
                 candidate_notes.append(note)
@@ -270,10 +268,7 @@ class MemoryProjector:
         related: list[dict] = []
         allowed: set[str] = set()
         for note in candidate_notes:
-            record = {
-                "id": note.id, "title": note.title, "keys": list(note.keys), "links": list(note.links),
-                "claims": _claims_for_prompt(note),
-            }
+            record = _note_for_prompt(note)
             size = len(json.dumps(record, ensure_ascii=False))
             if used + size > _CONTEXT_CHARS:
                 continue
@@ -386,7 +381,7 @@ class MemoryProjector:
         for attempt in range(1 if retry else 0, 2):
             existing = {c.key: c for c in await self.relationships.read_cards(list(people))}
             persons, cards, notes, related, allowed = await self._context(text, list(people.values()), existing)
-            editable = {n["id"] for n in notes}
+            editable = {n["id"]: n for n in notes}
             inputs = dict(
                 messages=records,
                 participants=persons,
@@ -415,7 +410,7 @@ class MemoryProjector:
                 changes = include_valid(changes, accepted)
             pending, issues = await self._prepare(
                 changes, persons, cards, editable, allowed, day, end, records,
-                split=bool(attempt), accepted=accepted if not attempt else None,
+                accepted=accepted if not attempt else None,
             )
             if retry and not pending["relationships"] and not pending["notes"]:
                 rejected = rejected or "No verified repair produced. Review required."
@@ -467,12 +462,12 @@ class MemoryProjector:
         changes: object,
         people: list[dict],
         supplied_cards: dict,
-        editable: set[str],
+        editable: dict[str, dict],
         allowed: set[str],
         journal_date: str,
         through: int,
         records: list[dict],
-        *, split: bool = False, accepted: dict | None = None,
+        *, accepted: dict | None = None,
     ) -> tuple[dict, list[str]]:
         writes = {"cursor": through, "relationships": [], "notes": []}
         issues: list[str] = []
@@ -525,18 +520,24 @@ class MemoryProjector:
         reserved = set(all_notes)
         seen: set[str] = set()
         deleted = set()
-        validated_removals = set()
+        # An assistant's speculation or a scheduled reminder cannot retire a note on its own.
+        external_ids = {r["id"] for r in records if r.get("person") or
+                        (r["type"] == "context_event" and r.get("source") == "device")}
+        validated_removals = {}
         for index, proposal in enumerate(proposals):
             if not isinstance(proposal, dict) or set(proposal) != {"id", "body", "messages"} or proposal["body"] is not None:
                 continue
             note_id = proposal["id"]
             if isinstance(note_id, str) and note_id in editable:
                 try:
-                    _validate_refs(proposal["messages"], all_record_ids)
+                    refs = _validate_refs(proposal["messages"], all_record_ids)
                 except ValueError:
                     continue
+                current = all_notes.get(note_id)
+                if not current or _note_for_prompt(current) != editable[note_id] or external_ids.isdisjoint(refs):
+                    continue
                 deleted.add(note_id)
-                validated_removals.add(index)
+                validated_removals[index] = refs
 
         for index, proposal in enumerate(proposals):
             if not isinstance(proposal, dict):
@@ -551,22 +552,21 @@ class MemoryProjector:
             existing_note = all_notes.get(note_id) if note_id else None
             if proposal.get("body", "") is None:
                 if index not in validated_removals:
-                    issues.append("Deleting a note requires an editable id and current evidence.")
+                    issues.append("Retirement requires an unchanged editable note and current participant or device evidence.")
                     continue
                 seen.add(note_id)
                 if accepted is not None:
                     accepted["notes"].append(proposal)
-                writes["notes"].append({"id": note_id, "body": None})
+                writes["notes"].append({"id": note_id, "body": None, "messages": validated_removals[index],
+                                        "original": existing_note.to_dict()})
                 continue
             if set(proposal) - {"id", "title", "claims", "keys", "links"}:
                 issues.append("Note changes require title and claim edits, with optional id, keys and links.")
                 continue
             targets = (allowed | (set(existing_note.links) if existing_note else set())) - deleted - {note_id}
             try:
-                overflow = []
                 body, source = _apply_note_claim_edits(
                     existing_note, proposal.get("claims"), all_record_ids, link_targets=targets,
-                    overflow=overflow if split else None,
                 )
             except ValueError as exc:
                 issues.append(f"Note: {exc}")
@@ -596,10 +596,7 @@ class MemoryProjector:
             if note_id:
                 seen.add(note_id)
             else:
-                stamp = datetime.strptime(self.notes.next_id(), "%Y%m%d%H%M")
-                while stamp.strftime("%Y%m%d%H%M") in reserved:
-                    stamp += timedelta(minutes=1)
-                note_id = stamp.strftime("%Y%m%d%H%M")
+                note_id = self.notes.next_id(reserved=reserved)
                 reserved.add(note_id)
 
             candidate = NoteStore.normalize(Note(
@@ -620,18 +617,25 @@ class MemoryProjector:
                     frozenset(note.links),
                 )
 
-            duplicate = None if existing_note else next((
-                other.id for other in all_notes.values()
-                if (other.title.casefold(), other.body) == (candidate.title.casefold(), candidate.body)
-            ), None)
-            if overflow:
-                parent = duplicate or note_id
-                allowed = allowed | {parent}
-                for part, claims in enumerate(overflow, 2):
-                    proposals.append({"title": f"{title[:70]} ({part})", "claims": claims,
-                                      "keys": cleaned_keys, "links": [*links, parent]})
-            if duplicate or (existing_note and content(existing_note) == content(candidate)
-                             and existing_note.source == source):
+            if existing_note and content(existing_note) == content(candidate) and existing_note.source == source:
+                continue
+
+            # Similar wording or shared keywords alone never authorize a merge.
+            peers = [n for n in all_notes.values() if n.id != note_id and n.id not in deleted]
+            key = candidate.title.casefold()
+            if not existing_note and any(
+                n.body == candidate.body and (n.title.casefold() == key or n.source == candidate.source)
+                for n in peers
+            ):
+                continue
+            base = re.sub(r"(?:\s*[(（]\d+[)）])+$", "", key).rstrip()
+            if any(n.title.casefold() == base for n in peers) and base != key:
+                issues.append("Numbered continuations are not notes. Revise the original decision or name a distinct one.")
+                continue
+            if (not existing_note or existing_note.title.casefold() != key) and any(
+                n.title.casefold() == key for n in peers
+            ):
+                issues.append("Note title already exists. Revise the editable decision by id or use a distinct title.")
                 continue
             if accepted is not None:
                 accepted["notes"].append(proposal)
@@ -648,8 +652,10 @@ class MemoryProjector:
             else:
                 await self.relationships.write_card(RelationshipCard.from_record(record))
         for record in pending["notes"]:
-            if record["body"] is None:
-                await self.notes.delete(record["id"])
+            if record["body"] is None and "original" in record:
+                await self.notes.retire(NoteStore.normalize(Note(**record["original"])), record["messages"])
+            elif record["body"] is None:
+                await self.notes.delete(record["id"])  # Legacy pending deletion.
             else:
                 await self.notes.write(Note(**record))
         state["cursor"] = pending["cursor"]

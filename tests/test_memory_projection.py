@@ -62,7 +62,7 @@ class ProjectionTests(unittest.IsolatedAsyncioTestCase):
                          {"Offline storage", "Missing claim"})
         self.assertFalse(self.handler.projector._load().get("deferred"))
 
-    async def test_oversized_merge_preserves_original_and_splits_cited_additions(self):
+    async def test_oversized_merge_preserves_original_and_defers_without_continuation(self):
         await self.message()
         old = await self.handler.note_store.create(Note(
             id="", title="Offline storage", body="x" * 1990, keys=("SQLite", "offline"),
@@ -71,11 +71,8 @@ class ProjectionTests(unittest.IsolatedAsyncioTestCase):
         await self.handler.run_maintenance(force=True)
         self.assertEqual(self.llm.update_memory_projections.await_count, 2)
         self.assertEqual((await self.handler.note_store.read(old.id)).body, old.body)
-        other, = [n for n in await self.handler.note_store.list_notes() if n.id != old.id]
-        self.assertEqual(other.source["claims"], {other.body: [1]})
-        self.assertNotIn("diary", other.source)
-        self.assertIn(old.id, other.links)
-        self.assertFalse(self.handler.projector._load().get("deferred"))
+        self.assertEqual(await self.handler.note_store.count(), 1)
+        self.assertTrue(self.handler.projector._load()["deferred"])
 
     async def test_persistent_repair_resumes_once_after_restart(self):
         await self.message()
@@ -408,6 +405,39 @@ class ProjectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([(p.read_bytes(), p.stat().st_mtime_ns) for p in (note_path, card_path)], before)
         self.assertEqual(await self.handler.note_store.count(), 1)
 
+    async def test_same_evidence_and_text_under_two_titles_writes_once(self):
+        await self.message()
+        self.llm.update_memory_projections.return_value = {"notes": [
+            self.note(), self.note(title="Use a local SQLite file"),
+        ]}
+        await self.handler.run_maintenance(force=True)
+        self.assertEqual(await self.handler.note_store.count(), 1)
+        self.assertEqual(self.llm.update_memory_projections.await_count, 1)
+
+    async def test_numbered_continuation_gets_a_distinct_decision_on_repair(self):
+        await self.message()
+        original = await self.handler.note_store.create(Note(
+            id="", title="Offline storage", body="Use SQLite.", keys=("SQLite",)))
+        self.llm.update_memory_projections.side_effect = [
+            {"notes": [self.note(title="Offline storage (2)（3）", body="Back up daily.")]},
+            {"notes": [self.note(title="Back up SQLite daily", body="Back up daily.")]},
+        ]
+        await self.handler.run_maintenance(force=True)
+        self.assertIn("Numbered continuations", self.llm.update_memory_projections.call_args.kwargs["correction"])
+        self.assertEqual(await self.handler.note_store.read(original.id), original)
+        self.assertEqual({n.title for n in await self.handler.note_store.list_notes()},
+                         {"Offline storage", "Back up SQLite daily"})
+
+    async def test_conflicting_creation_requires_explicit_edit_not_overwrite(self):
+        await self.message()
+        old = await self.handler.note_store.create(Note(
+            id="", title="Offline storage", body="Use SQLite.", keys=("SQLite",)))
+        self.llm.update_memory_projections.return_value = {"notes": [
+            self.note(title="OFFLINE STORAGE", body="Use a new database.")]}
+        await self.handler.run_maintenance(force=True)
+        self.assertEqual(await self.handler.note_store.list_notes(), [old])
+        self.assertIn("title already exists", self.handler._last_maintenance["projection_error"])
+
     async def test_topic_candidates_keep_different_conclusions_and_include_one_hop(self):
         original = await self.handler.note_store.create(Note(
             id="", title="Offline storage", body="SQLite needs no server.", keys=("SQLite",)))
@@ -615,6 +645,62 @@ class ProjectionTests(unittest.IsolatedAsyncioTestCase):
         current = (await self.handler.note_store.list_notes())[0]
         self.assertEqual(current.links, ())
         self.assertNotIn("[[", current.body)
+
+    async def test_retirement_archives_original_and_exits_all_active_views(self):
+        store = self.handler.note_store
+        target = await store.create(Note(
+            id="", title="Old gallery", body="Use the gallery.", keys=("gallery",),
+            updated="2010-01-01", source={"claims": {"Use the gallery.": [17]}}))
+        peer = await store.create(Note(id="", title="Other", body="Independent.", links=(target.id,)))
+        await self.message(f"Retire notes:{target.id}. The project is permanently closed.")
+        self.llm.update_memory_projections.return_value = {
+            "notes": [{"id": target.id, "body": None, "messages": [1]}]}
+        await self.handler.run_maintenance(force=True)
+        self.assertEqual(self.llm.update_memory_projections.await_count, 1)
+        self.assertEqual(self.llm.update_memory_projections.call_args.kwargs["existing_notes"][0]["id"], target.id)
+        store = self.make_handler().note_store
+        self.assertIsNone(await store.read(target.id))
+        self.assertEqual(await store.search(["gallery"]), [])
+        self.assertEqual(await store.recall("gallery"), [])
+        self.assertEqual((await store.read(peer.id)).links, ())
+        saved = json.loads((store.root / ".archive" / f"{target.id}.json").read_text())
+        self.assertEqual(saved, {"note": target.to_dict(), "retired_by": [1]})
+
+    async def test_retirement_cannot_use_only_assistant_speculation(self):
+        store = self.handler.note_store
+        target = await store.create(Note(id="", title="SQLite", body="Keep it.", updated="2000-01-01"))
+        await self.storage.add_messages(Message(
+            content="Maybe SQLite is no longer needed.", role=RoleType.ASSISTANT, channel="api"))
+        self.llm.update_memory_projections.return_value = {
+            "notes": [{"id": target.id, "body": None, "messages": [1]}]}
+        await self.handler.run_maintenance(force=True)
+        self.assertEqual(await store.read(target.id), target)
+        self.assertFalse((store.root / ".archive").exists())
+        self.assertIn("participant or device evidence", self.handler._last_maintenance["projection_error"])
+
+    async def test_failed_archive_preserves_active_note_and_replays_once(self):
+        store = self.handler.note_store
+        target = await store.create(Note(id="", title="SQLite", body="Use SQLite."))
+        await self.message("The SQLite project is closed.")
+        self.llm.update_memory_projections.return_value = {
+            "notes": [{"id": target.id, "body": None, "messages": [1]}]}
+        with patch("xagent.components.memory.note_memory.atomic_write_bytes", side_effect=OSError("disk")):
+            await self.handler.run_maintenance(force=True)
+        pending = self.handler.projector._load()
+        self.assertIsNotNone(pending["pending"])
+        self.assertEqual(await store.read(target.id), target)
+        await self.make_handler().projector._apply_pending(pending)
+        self.assertIsNone(await store.read(target.id))
+        self.assertEqual(self.llm.update_memory_projections.await_count, 1)
+
+    async def test_revised_note_survives_stale_retirement(self):
+        store = self.handler.note_store
+        note = await store.create(Note(id="", title="SQLite", body="Original."))
+        revised = Note(id=note.id, title=note.title, body="Revised.")
+        await store.write(revised)
+        await store.retire(note, [1])
+        self.assertEqual((await store.read(note.id)).body, revised.body)
+        self.assertFalse((store.root / ".archive").exists())
 
     async def test_missing_projection_state_with_existing_memory_does_not_rebuild(self):
         """Copied historical memory without operational cursors must not rebuild."""

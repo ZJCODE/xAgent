@@ -307,7 +307,10 @@ class AgentConfig:
     WORKSPACE_CONTEXT_TEMPLATE = (
         "<workspace_context>\n"
         "directory: {workspace_dir}\n"
-        "scope: your own local workspace for notes, project files, scripts, images, and artifacts (default_cwd: run_command)\n"
+        "scope: your own local workspace for project files, scripts, images, and artifacts (default_cwd: run_command)\n"
+        "Keep project documentation in docs/, outputs in reports/ and script state in var/. "
+        "Use search_memory and read_memory for lasting knowledge. Never create a parallel notebook "
+        "under workspace/notes or edit managed memory files directly.\n"
         "</workspace_context>"
     )
 
