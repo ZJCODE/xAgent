@@ -14,7 +14,6 @@ from datetime import datetime
 from pathlib import Path
 
 from xagent.components.memory import Note, NoteStore, RelationshipCard, RelationshipStore
-from xagent.components.memory.markdown_files import claim_paragraphs, paragraph_citations, read_source
 from xagent.components.memory.note_memory import MAX_BODY_CHARS, MIN_KEY_CHARS
 from xagent.utils.file_lock import finish_write
 from xagent.core.journal import ProjectionRejected
@@ -49,6 +48,23 @@ _CONTEXT_CHARS = 6000
 _MAX_SEARCH_TERMS = 24
 _SEARCH_NOTE_LIMIT = 8
 _RECENT_RELATED_LIMIT = 8
+
+
+def _note_for_prompt(note: Note) -> dict:
+    """Expose one complete, editable conclusion to the projection model."""
+    return {"id": note.id, "title": note.title, "keys": list(note.keys), "body": note.body}
+
+
+def _validate_refs(refs: object, current_ids: set[int], prior_ids=(), person_ids=None) -> list[int]:
+    """Validate relationship citations. Notebook notes intentionally have none."""
+    if not isinstance(refs, list) or not refs or any(type(i) is not int for i in refs):
+        raise ValueError("References must be a list of integer message IDs.")
+    cited = set(refs)
+    if cited - current_ids - set(prior_ids):
+        raise ValueError("References must point to current records.")
+    if person_ids is not None and cited.isdisjoint(person_ids):
+        raise ValueError("References must include a record from that person.")
+    return sorted(cited)
 
 
 def _extract_search_terms(text: str) -> list[str]:
@@ -95,79 +111,6 @@ def _fallback_keys_from_title(title: str) -> list[str]:
     return [cleaned[:24]] if len(cleaned) >= MIN_KEY_CHARS else []
 
 
-def _claims_for_prompt(item: Note) -> list[dict]:
-    citations = paragraph_citations(item.body, item.source)
-    return [{"body": text, "messages": citations.get(text, [])} for text in claim_paragraphs(item.body)]
-
-
-def _note_for_prompt(note: Note) -> dict:
-    return {
-        "id": note.id, "title": note.title, "keys": list(note.keys), "links": list(note.links),
-        "claims": _claims_for_prompt(note),
-    }
-
-
-def _validate_refs(refs: object, current_ids: set[int], prior_ids=(), person_ids=None) -> list[int]:
-    if not isinstance(refs, list) or not refs or any(type(i) is not int for i in refs):
-        raise ValueError("Each judgment needs a non-empty list of integer message IDs.")
-    cited = set(refs)
-    if cited - current_ids - set(prior_ids) or cited.isdisjoint(current_ids):
-        raise ValueError("Cite current records and only relevant prior evidence of this same judgment.")
-    if person_ids is not None and cited.isdisjoint(person_ids):
-        raise ValueError("Each portrait update must cite a current record from that person.")
-    return sorted(cited)
-
-
-def _apply_note_claim_edits(
-    existing: Note | None, edits: object, current_ids: set[int], *, link_targets: set[str],
-) -> tuple[str, dict]:
-    """Apply one atomic batch against the original paragraphs and their citations."""
-    if not isinstance(edits, list) or not edits:
-        raise ValueError("Supply a non-empty claims array.")
-    original = claim_paragraphs(existing.body) if existing else []
-    source = existing.source if existing else {}
-    prior_citations = paragraph_citations(existing.body, source) if existing else {}
-    citations = dict(prior_citations)
-    replacements = {}
-    additions = []
-    for edit in edits:
-        if not isinstance(edit, dict) or not {"body", "messages"} <= edit.keys() <= {"body", "messages", "previous"}:
-            raise ValueError("Each claim edit requires body and messages, with an optional previous paragraph.")
-        previous = edit.get("previous")
-        if "previous" in edit and (not isinstance(previous, str) or original.count(previous) != 1):
-            raise ValueError("previous must match exactly one existing paragraph.")
-        body = edit["body"]
-        if body is None and previous is None:
-            raise ValueError("Removing a claim requires its previous paragraph.")
-        if body is not None:
-            if not isinstance(body, str) or not body.strip() or len(body.strip().splitlines()) != 1:
-                raise ValueError("Each judgment must be one non-empty line.")
-            body = body.strip()
-            body = _WIKI.sub(lambda m: m.group(0) if m[1] in link_targets else m[1], body)
-            if previous is None and body in original:
-                previous = body  # Reconfirming a known paragraph without rewriting the document.
-            if body != previous and (body in original or body in citations):
-                raise ValueError("Duplicate judgment text.")
-        if previous in replacements:
-            raise ValueError("An existing paragraph may be edited only once per batch.")
-        refs = _validate_refs(edit["messages"], current_ids, prior_citations.get(previous, ()))
-        if previous is None:
-            additions.append(body)
-        else:
-            replacements[previous] = body
-            citations.pop(previous, None)
-        if body is not None:
-            citations[body] = prior_citations.get(body, refs) if body == previous else refs
-
-    kept = [replacements.get(paragraph, paragraph) for paragraph in original]
-    body = "\n\n".join(p for p in kept + additions if p)
-    if len(body) > MAX_BODY_CHARS:
-        raise ValueError(f"Body exceeds {MAX_BODY_CHARS} chars. Condense or propose a distinct topic.")
-    provenance = {"claims": citations}
-    if any(paragraph not in citations for paragraph in claim_paragraphs(body)):
-        legacy_key = "legacy_messages" if "claims" in source else "messages"
-        provenance.update(legacy_messages=source.get(legacy_key, []), diary=source.get("diary", []))
-    return body, read_source(provenance, body)
 
 
 class MemoryProjector:
@@ -519,72 +462,38 @@ class MemoryProjector:
         all_notes = {note.id: note for note in await self.notes.list_notes()}
         reserved = set(all_notes)
         seen: set[str] = set()
-        deleted = set()
-        # An assistant's speculation or a scheduled reminder cannot retire a note on its own.
-        external_ids = {r["id"] for r in records if r.get("person") or
-                        (r["type"] == "context_event" and r.get("source") == "device")}
-        validated_removals = {}
-        for index, proposal in enumerate(proposals):
-            if not isinstance(proposal, dict) or set(proposal) != {"id", "body", "messages"} or proposal["body"] is not None:
-                continue
-            note_id = proposal["id"]
-            if isinstance(note_id, str) and note_id in editable:
-                try:
-                    refs = _validate_refs(proposal["messages"], all_record_ids)
-                except ValueError:
-                    continue
-                current = all_notes.get(note_id)
-                if not current or _note_for_prompt(current) != editable[note_id] or external_ids.isdisjoint(refs):
-                    continue
-                deleted.add(note_id)
-                validated_removals[index] = refs
-
-        for index, proposal in enumerate(proposals):
+        for proposal in proposals:
             if not isinstance(proposal, dict):
                 issues.append("Each note must be an object.")
                 continue
             note_id = proposal.get("id")
             if note_id is not None and (not isinstance(note_id, str) or note_id not in editable or note_id in seen):
-                issues.append(
-                    f"Unknown, non-editable, or repeated note id `{note_id}` (editable: {sorted(editable)})."
-                )
+                issues.append(f"Unknown, non-editable, or repeated note id `{note_id}` (editable: {sorted(editable)}).")
                 continue
             existing_note = all_notes.get(note_id) if note_id else None
-            if proposal.get("body", "") is None:
-                if index not in validated_removals:
-                    issues.append("Retirement requires an unchanged editable note and current participant or device evidence.")
+            body = proposal.get("body")
+            if body is None:
+                if not existing_note or (note_id and _note_for_prompt(existing_note) != editable.get(note_id)):
+                    issues.append("Retirement requires an unchanged editable note.")
                     continue
                 seen.add(note_id)
                 if accepted is not None:
                     accepted["notes"].append(proposal)
-                writes["notes"].append({"id": note_id, "body": None, "messages": validated_removals[index],
-                                        "original": existing_note.to_dict()})
+                writes["notes"].append({"id": note_id, "body": None, "original": existing_note.to_dict()})
                 continue
-            if set(proposal) - {"id", "title", "claims", "keys", "links"}:
-                issues.append("Note changes require title and claim edits, with optional id, keys and links.")
-                continue
-            targets = (allowed | (set(existing_note.links) if existing_note else set())) - deleted - {note_id}
-            try:
-                body, source = _apply_note_claim_edits(
-                    existing_note, proposal.get("claims"), all_record_ids, link_targets=targets,
-                )
-            except ValueError as exc:
-                issues.append(f"Note: {exc}")
+            if set(proposal) - {"id", "title", "body", "keys"}:
+                issues.append("Note changes require title and body, with optional id and keys.")
                 continue
             title = proposal.get("title")
-            raw_keys = proposal.get("keys", list(existing_note.keys) if existing_note else [])
-            links = proposal.get("links", list(existing_note.links) if existing_note else [])
             if not isinstance(title, str) or not title.strip():
                 issues.append("Note `title` must be non-empty text.")
                 continue
-            if not body:
-                issues.append("To retire an entire note, supply id, null body and current evidence.")
+            if not isinstance(body, str) or not body.strip() or len(body.strip()) > MAX_BODY_CHARS:
+                issues.append(f"Note `{title}` needs one non-empty body within {MAX_BODY_CHARS} characters.")
                 continue
+            raw_keys = proposal.get("keys", list(existing_note.keys) if existing_note else [])
             if not isinstance(raw_keys, list) or not all(isinstance(k, str) for k in raw_keys):
                 issues.append("Note `keys` must be an array of strings.")
-                continue
-            if not isinstance(links, list) or not all(isinstance(link, str) for link in links):
-                issues.append("Note `links` must be an array of note ID strings.")
                 continue
             cleaned_keys = [k.strip() for k in raw_keys if len(k.strip()) >= MIN_KEY_CHARS]
             if not cleaned_keys:
@@ -592,50 +501,25 @@ class MemoryProjector:
             if not cleaned_keys:
                 issues.append(f"Note `{title}` needs at least one trigger key of >= {MIN_KEY_CHARS} chars.")
                 continue
-
             if note_id:
                 seen.add(note_id)
             else:
                 note_id = self.notes.next_id(reserved=reserved)
                 reserved.add(note_id)
-
-            candidate = NoteStore.normalize(Note(
-                id=note_id,
-                title=title,
-                body=body,
-                keys=tuple(cleaned_keys),
-                links=tuple(link for link in [*links, *_WIKI.findall(body)] if link in targets),
-                source=source,
-                updated=journal_date,
-            ))
-
-            def content(note: Note):
-                return (
-                    note.title,
-                    note.body,
-                    frozenset(key.casefold() for key in note.keys),
-                    frozenset(note.links),
-                )
-
-            if existing_note and content(existing_note) == content(candidate) and existing_note.source == source:
+            candidate = NoteStore.normalize(Note(id=note_id, title=title, body=body,
+                                                 keys=tuple(cleaned_keys), updated=journal_date))
+            if existing_note and (existing_note.title, existing_note.body, existing_note.keys) == (candidate.title, candidate.body, candidate.keys):
                 continue
-
-            # Similar wording or shared keywords alone never authorize a merge.
-            peers = [n for n in all_notes.values() if n.id != note_id and n.id not in deleted]
+            peers = [n for n in all_notes.values() if n.id != note_id]
             key = candidate.title.casefold()
-            if not existing_note and any(
-                n.body == candidate.body and (n.title.casefold() == key or n.source == candidate.source)
-                for n in peers
-            ):
+            if not existing_note and any(n.body == candidate.body and n.title.casefold() == key for n in peers):
                 continue
             base = re.sub(r"(?:\s*[(（]\d+[)）])+$", "", key).rstrip()
             if any(n.title.casefold() == base for n in peers) and base != key:
-                issues.append("Numbered continuations are not notes. Revise the original decision or name a distinct one.")
+                issues.append("Numbered continuations are not notes. Revise the original conclusion or use a distinct title.")
                 continue
-            if (not existing_note or existing_note.title.casefold() != key) and any(
-                n.title.casefold() == key for n in peers
-            ):
-                issues.append("Note title already exists. Revise the editable decision by id or use a distinct title.")
+            if (not existing_note or existing_note.title.casefold() != key) and any(n.title.casefold() == key for n in peers):
+                issues.append("Note title already exists. Revise the editable note by id or use a distinct title.")
                 continue
             if accepted is not None:
                 accepted["notes"].append(proposal)
@@ -653,7 +537,7 @@ class MemoryProjector:
                 await self.relationships.write_card(RelationshipCard.from_record(record))
         for record in pending["notes"]:
             if record["body"] is None and "original" in record:
-                await self.notes.retire(NoteStore.normalize(Note(**record["original"])), record["messages"])
+                await self.notes.retire(NoteStore.normalize(Note(**record["original"])), [])
             elif record["body"] is None:
                 await self.notes.delete(record["id"])  # Legacy pending deletion.
             else:

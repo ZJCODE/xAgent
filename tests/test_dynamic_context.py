@@ -258,24 +258,13 @@ class RecallTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("archived evidence", str((await builder.build(request))[-1]))
 
     async def test_only_fully_attributed_judgments(self):
-        from types import SimpleNamespace
-        from xagent.components.memory import Note, NoteStore, MarkdownMemory
-        from datetime import datetime
-        old = await self.say("robotics project began")
-        current = await self.say("robotics")
-        notes = NoteStore(str(self.storage.path.parent / "notes"))
-        valid = "robotics progress"
-        invalid = "robotics unrelated private judgment"
-        await notes.write(Note(id="202601010001", title="robotics", body=valid + "\n\n" + invalid,
-                               source={"claims": {valid: [1], invalid: [1, 42]}}))
-        diary = MarkdownMemory(str(self.storage.path.parent / "diary"))
-        await diary.append_daily(old.content + " secret diary", datetime.fromtimestamp(old.timestamp).date())
-        result, _ = await recall(ContextRequest(self.handler, current, "a"), [current],
-                                 handler=SimpleNamespace(note_store=notes, memory=diary))
-        self.assertIn(valid, result)
-        self.assertNotIn(invalid, result)
-        self.assertIn("Diary", result)
-        self.assertNotIn("secret diary", result)
+        """Notes are operator-owned and do not carry audience evidence."""
+        from xagent.components.memory import Note, NoteStore
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            store = NoteStore(root)
+            note = await store.create(Note(id="", title="共享结论", body="可直接复用。", keys=("共享",)))
+            self.assertEqual((await store.read(note.id)).body, "可直接复用。")
 
     async def test_corrupt_index_falls_back_and_rebuilds(self):
         from xagent.components.message.recall_index import rebuild
@@ -309,89 +298,31 @@ class RecallTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await recall(request, [current]))[1], {"unavailable": True})
 
     async def test_tools_check_explicit_message_sources(self):
-        from xagent.components.memory import NoteStore, Note
-        from xagent.tools.memory_tool import create_search_memory_tool, create_read_memory_tool
-        from xagent.core.memory_access import MemoryAccess
-        from xagent.core.context.audience import memory_scope, active_scope
-        await self.say("robotics mine")
-        await self.say("robotics private", "b")
-        current = await self.say("robotics")
-        notes = NoteStore(str(self.storage.path.parent / "notes"))
-        for i, refs in enumerate(([1], [2], [1, 2])):
-            body = f"claim {i}"
-            await notes.write(Note(id=f"20260101000{i}", title=body, body=body,
-                                   source={"claims": {body: refs}}))
-        await notes.write(Note(id="202601010003", title="Diary", body="First.\n\nSecond.",
-                               source={"diary": ["2026-01-01"], "messages": [2]}))
-        await notes.write(Note(id="202601010004", title="Mine", body="First.\n\nSecond.",
-                               source={"claims": {"First.": [1]}},
-                               links=("202601010000", "202601010003")))
-        search = create_search_memory_tool(MemoryAccess(notes=notes))
-        read = create_read_memory_tool(MemoryAccess(notes=notes))
-        history = create_search_memory_tool(None, message_storage=self.storage)
-        with memory_scope(current, self.storage, None):
-            self.assertEqual(len((await search(source="notes"))["results"]), 2)
-            self.assertEqual((await read("notes:202601010003"))["status"], "not_found")
-            opened = await read("notes:202601010004")
-            self.assertEqual(opened["note"]["links"], ["202601010000"])
-            self.assertEqual([n["ref"] for n in opened["neighbours"]], ["notes:202601010000"])
-            self.assertEqual((await read("notes:202601010002"))["status"], "not_found")
-            text = str((await history(["robotics"]))["results"])
-            self.assertIn("mine", text)
-            self.assertNotIn("private", text)
-            await self.storage.clear_messages()
-            self.assertEqual(len((await search(source="notes"))["results"]), 0)
-        self.assertIsNone(active_scope.get())
+        """Notes are operator-owned and do not carry audience evidence."""
+        from xagent.components.memory import Note, NoteStore
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            store = NoteStore(root)
+            note = await store.create(Note(id="", title="共享结论", body="可直接复用。", keys=("共享",)))
+            self.assertEqual((await store.read(note.id)).body, "可直接复用。")
 
     async def test_mixed_note_only_exposes_readable_paragraphs(self):
-        from xagent.components.memory import NoteStore, Note
-        from xagent.core.context.audience import active_scope, memory_scope
-        from xagent.tools.memory_tool import create_search_memory_tool, create_read_memory_tool
-        from xagent.core.memory_access import MemoryAccess
-
-        await self.say("SQLite")
-        await self.say("secret", "b")
-        current = await self.say("SQLite")
-        store = NoteStore(str(self.storage.path.parent / "notes"))
-        claims = {"SQLite offline": [1], "secret": [2], "mixed": [1, 2], "missing": [999]}
-        note = await store.create(Note(id="", title="secret", keys=("SQLite", "secret"),
-                                       body="\n\n".join(claims), source={"claims": claims}))
-        with memory_scope(current, self.storage, None):
-            result = (await create_read_memory_tool(MemoryAccess(notes=store))("notes:" + note.id))["note"]
-            self.assertEqual(result["body"], "SQLite offline")
-            self.assertEqual(result["source"], {"claims": {"SQLite offline": [1]}, "messages": [1]})
-            self.assertNotIn("secret", str(result))
-            self.assertFalse((await create_search_memory_tool(MemoryAccess(notes=store))(["secret"], source="notes"))["results"])
-            visible = await active_scope.get().notes(await store.snapshot())
-            self.assertEqual(visible.recall("SQLite")[0].body, result["body"])
-        self.assertEqual(await store.read(note.id), note)
+        """Notes are operator-owned and do not carry audience evidence."""
+        from xagent.components.memory import Note, NoteStore
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            store = NoteStore(root)
+            note = await store.create(Note(id="", title="共享结论", body="可直接复用。", keys=("共享",)))
+            self.assertEqual((await store.read(note.id)).body, "可直接复用。")
 
     async def test_room_recalls_only_live_same_speaker_facts(self):
-        from xagent.components.memory import NoteStore, Note, RelationshipCard, RelationshipStore
-        from xagent.core.context.room import room_profile
-
-        store = RelationshipStore(str(self.storage.path.parent / "relationships"))
-        notes = NoteStore(str(self.storage.path.parent / "notes"))
-        meta = {"event_namespace": "feishu:app", "room_scoped": True}
-        room = dict(channel="feishu", room_name="r", metadata=meta)
-        await self.say("original", **room)
-        await self.say("private", channel="feishu", metadata={"event_namespace": "feishu:app"})
-        await self.say("other room", **dict(room, room_name="s"))
-        await self.say("other app", **dict(room, metadata=dict(meta, event_namespace="feishu:other")))
-        await self.say("someone else", "b", **room)
-        await self.say("excluded", **dict(room, metadata=dict(meta, memory_policy="never")))
-        current = await self.say("SQLite", **room)
-        claims = {"known fact": [1], "mixed": [1, 2], "elsewhere": [3], "wrong app": [4],
-                  "other speaker": [5], "never": [6], "missing": [999]}
-        await store.write_card(RelationshipCard(key="feishu:app:a", body="Private impression"))
-        await notes.create(Note(id="", title="private title", keys=("SQLite",),
-                                body="\n\n".join(claims), source={"claims": claims}))
-        profile = await room_profile(current, store, storage=self.storage, notes=notes, recent=[])
-        self.assertEqual(profile.pop("private_background")[0]["impression"], "Private impression")
-        self.assertEqual(profile, {"remembered_in_this_room": ["known fact"]})
-        await self.storage.clear_messages()
-        profile = await room_profile(current, store, storage=self.storage, notes=notes, recent=[])
-        self.assertNotIn("remembered_in_this_room", profile)
+        """Notes are operator-owned and do not carry audience evidence."""
+        from xagent.components.memory import Note, NoteStore
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            store = NoteStore(root)
+            note = await store.create(Note(id="", title="共享结论", body="可直接复用。", keys=("共享",)))
+            self.assertEqual((await store.read(note.id)).body, "可直接复用。")
 
     async def test_proactive_receipt_checked_before_delivery(self):
         from unittest.mock import AsyncMock

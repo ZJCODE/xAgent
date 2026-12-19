@@ -1194,14 +1194,7 @@ class SubconsciousLoop:
                 shown = [n for n in live_notes if f"(notes:{n.id})" in notebook_context]
                 unseen = [n for n in live_notes if f"(notes:{n.id})" not in notebook_context]
                 if unseen:
-                    shown_ids = {n.id for n in shown}
-                    linked_ids = {link for n in shown for link in getattr(n, "links", ())}
-                    neighbours = [
-                        n for n in unseen
-                        if n.id in linked_ids or bool(set(getattr(n, "links", ())) & shown_ids)
-                    ]
-                    pool = neighbours or unseen
-                    chosen = pool[self._drift_offset % len(pool)]
+                    chosen = unseen[self._drift_offset % len(unseen)]
                     row = MemoryHandler._format_notebook_row(chosen)
                     drift_block = f"[Passing association from earlier notes]\n{row}"
                     notebook_context = f"{notebook_context}\n\n{drift_block}" if notebook_context else drift_block

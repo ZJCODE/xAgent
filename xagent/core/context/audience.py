@@ -3,7 +3,6 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 
-from ...components.memory.markdown_files import claim_paragraphs, paragraph_citations, read_source
 from ...components.memory.note_memory import NoteSnapshot
 from ..experience import relationship_key, storage_cursor
 from .sharing import eligible, linked_audiences, room_evidence, same_audience
@@ -51,59 +50,9 @@ class MemoryScope:
         return []
 
     async def notes(self, snapshot, *, participants=()):
-        """Diary-only cards belong to the notebook. Check explicit message audiences."""
-        if not self.peers and not (self.room and participants):
-            return NoteSnapshot(())
+        """The operator owns notebook sharing decisions.
 
-        # NoteStore already combines paragraph and document references.
-        reader = getattr(self.storage, "evidence_by_ids", None)
-        valid = set()
-        if callable(reader):
-            ids = list({ref for note in snapshot.notes for ref in note.source.get("messages", ())})
-            for start in range(0, len(ids), 800):
-                rows = await reader(ids[start:start + 800])
-                if self.room:
-                    valid.update(storage_cursor(m.metadata) for m in rows
-                                 if room_evidence(self.room, m, participants))
-                else:
-                    valid.update(storage_cursor(m.metadata) for m in rows if self.permits(m))
-
-        visible = []
-        for note in snapshot.notes:
-            source = note.source
-            if self.room and "claims" not in source:
-                continue
-            if "claims" not in source:
-                refs = source.get("messages")
-                if (refs and valid.issuperset(refs)) or (not refs and source.get("diary")):
-                    visible.append(note)
-                continue
-
-            claims = paragraph_citations(note.body, source)
-            legacy = source.get("legacy_messages")
-            allow_legacy = valid.issuperset(legacy) if legacy else bool(source.get("diary"))
-            if self.room:
-                allow_legacy = False
-            parts = claim_paragraphs(note.body)
-            kept = [part for part in parts
-                    if (valid.issuperset(claims[part]) if part in claims else allow_legacy)]
-            if not kept:
-                continue
-            if len(kept) == len(parts) and not self.room:
-                visible.append(note)
-                continue
-
-            body = "\n\n".join(kept)
-            provenance = {"claims": {part: claims[part] for part in kept if part in claims}}
-            if any(part not in claims for part in kept):
-                provenance.update(legacy_messages=legacy, diary=source.get("diary"))
-            # A mixed card's title and trigger keys may describe a hidden paragraph.
-            keys = tuple(key for key in note.keys if key.casefold() in body.casefold())
-            links = tuple(link for link in note.links if f"[[{link}]]" not in note.body or f"[[{link}]]" in body)
-            visible.append(replace(note, body=body, title=kept[0][:80], keys=keys,
-                                   links=links, source=read_source(provenance, body)))
-        visible_ids = {note.id for note in visible}
-        return NoteSnapshot(tuple(
-            replace(note, links=tuple(link for link in note.links if link in visible_ids))
-            for note in visible
-        ))
+        Notes are reusable operator-authored conclusions. They are not
+        automatically filtered by the provenance of an old conversation.
+        """
+        return snapshot

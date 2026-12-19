@@ -26,6 +26,12 @@ Use matching Agent and Node builds for this protocol. See the
 [Linux guide](https://github.com/ZJCODE/xAgent/blob/main/docs/linux-node.md)
 and [file transfer examples](https://github.com/ZJCODE/xAgent/blob/main/docs/device-execution.md#return-files-from-a-mac-or-linux-node).
 
+## What changed in 0.5.36
+
+- Notes are self-contained Markdown files. Each file stores only its stable ID, title, search keys, date and one conclusion.
+- Removed the `.metadata` directory, evidence sidecars, permission filtering and note-link graph. The operator decides where a note is reused.
+- Projection updates replace one complete atomic note at a time. Existing notes remain readable and hand-editable.
+
 ## What changed in 0.5.35
 
 - Each long-term note covers one reusable conclusion. Its title becomes the filename, and existing notes keep their IDs when rewritten.

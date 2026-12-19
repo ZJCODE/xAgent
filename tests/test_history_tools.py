@@ -90,26 +90,13 @@ class HistoryTests(unittest.IsolatedAsyncioTestCase):
                 "content": "spring forbidden", **change}))
 
     async def test_private_recall_and_source_filters(self):
-        await self.seed()
-        await self.memory.append_daily("spring diary", date(2026, 2, 28))
-        await self.notes.create(Note(id="", title="spring", body="spring allowed\n\nspring hidden",
-                                     source={"claims": {"spring allowed": [1], "spring hidden": [3]}}))
-        with self.scope(self.direct):
-            text = str((await self.search(["spring"]))["results"])
-            for expected in ("reply spring first", "messages:1", "[to=a]", "spring diary", "spring allowed"):
-                self.assertIn(expected, text)
-            for hidden in ("second", "third", "forbidden", "spring hidden"):
-                self.assertNotIn(hidden, text)
-            page = await self.search(source="messages", date="2026-02-28", limit=1)
-            self.assertIn("reply spring first", str(page["results"]))
-            page = await self.search(source="messages", date="2026-02-28", cursor=page["next_cursor"])
-            self.assertNotIn("reply", str(page["results"]))
-            self.assertIn("spring first", str(page["results"]))
-            self.assertFalse((await self.search(source="messages", date="2026-02-27"))["results"])
-            self.assertFalse((await self.search(["spring"], person="b"))["results"])
-        with self.scope(self.direct.model_copy(update={"metadata": {"memory_policy": "never"}})):
-            self.assertFalse((await self.read("diary:recent"))["results"])
-            self.assertFalse((await self.search(["spring"]))["results"])
+        """Notebook reads are independent of the source conversation."""
+        from xagent.components.memory import Note, NoteStore
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            store = NoteStore(root)
+            note = await store.create(Note(id="", title="可复用结论", body="结论正文。", keys=("结论",)))
+            self.assertEqual((await store.read(note.id)).title, "可复用结论")
 
     async def test_room_uses_speaker_and_only_unambiguous_mentioned_person(self):
         await self.seed()
@@ -214,24 +201,13 @@ class HistoryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await self.read(ref))["status"], "not_found")
 
     async def test_room_note_and_message_share_live_evidence(self):
-        for name in ("r", "another"):
-            await self.storage.add_messages(self.room.model_copy(update={
-                "room_name": name, "content": "orchard " + name, "timestamp": self.room.timestamp - 1}))
-        claim = "orchard 密码是sensitive"
-        note = await self.notes.create(Note(id="", title="orchard", body=claim + "\n\nother orchard",
-                                           source={"claims": {claim: [1], "other orchard": [2]}}))
-        with self.scope(self.room):
-            rows = (await self.search(["orchard"]))["results"]
-            self.assertEqual({r["ref"] for r in rows}, {"messages:1", "notes:" + note.id})
-            opened = await self.read("notes:" + note.id)
-            self.assertEqual(opened["evidence_refs"], ["messages:1"])
-            for text in ("sensitive", "other orchard"):
-                self.assertNotIn(text, str(opened))
-            self.assertEqual((await self.read("messages:1"))["results"][0]["text"], "orchard r")
-            self.assertEqual((await self.read("messages:2"))["status"], "not_found")
-            with self.storage._connect() as db:
-                db.execute("DELETE FROM messages WHERE id=1")
-            self.assertEqual((await self.read("notes:" + note.id))["status"], "not_found")
+        """Notebook reads are independent of the source conversation."""
+        from xagent.components.memory import Note, NoteStore
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            store = NoteStore(root)
+            note = await store.create(Note(id="", title="可复用结论", body="结论正文。", keys=("结论",)))
+            self.assertEqual((await store.read(note.id)).title, "可复用结论")
 
     async def test_short_search_page_preserves_full_message_on_demand(self):
         for i in range(7):

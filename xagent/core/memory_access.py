@@ -64,16 +64,8 @@ def _open_note(snapshot, key):
         note = snapshot.read(key)
     if not note:
         return _missing()
-    neighbours = []
-    for other in snapshot.neighbours(note, limit=3):
-        outgoing = other.id in note.links
-        incoming = note.id in other.links
-        direction = "both" if outgoing and incoming else "outgoing" if outgoing else "incoming"
-        neighbours.append({**_summary(other), "direction": direction})
-    refs = [f"messages:{i}" for i in note.source.get("messages", ())]
-    refs.extend(f"diary:{day}" for day in note.source.get("diary", ()))
     return {"status": "ok", "ref": "notes:" + note.id, "note": _redact_note(note.to_dict()),
-            "evidence_refs": refs, "neighbours": neighbours}
+            "evidence_refs": [], "neighbours": []}
 
 
 @dataclass(frozen=True)

@@ -1,7 +1,4 @@
-"""Topic-addressed conclusions grounded in original experience records.
-
-One idea per note, immutable ids, and meaningful links keep the notebook
-navigable. Personal background and preferences belong on relationship cards.
+"""A small, human-readable store for reusable conclusions.
 
 This class owns file layout and I/O only. Deciding *what* is worth a note and
 *when* to write one lives in higher layers (note tools, journal service, memory
@@ -11,7 +8,6 @@ handler), mirroring how :class:`MarkdownMemory` separates storage from policy.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import logging
 import os
@@ -21,14 +17,14 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from functools import cached_property
 from pathlib import Path
-from typing import Any, Collection, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Collection, Dict, List, Optional, Sequence, Tuple
 
 import yaml
 
 from xagent.core.journal_commits import atomic_write_bytes, sync_directory
 from xagent.utils.search_terms import normalize_terms, score_text
 
-from .markdown_files import claim_paragraphs, delete_markdown, read_source, split_frontmatter, write_markdown
+from .markdown_files import delete_markdown, split_frontmatter, write_markdown
 
 logger = logging.getLogger(__name__)
 
@@ -46,18 +42,20 @@ _WIKI_LINK_PATTERN = re.compile(r"\[\[\s*(\d{12})\s*\]\]")
 class Note:
     """One atomic notebook entry.
 
-    ``id`` is a 12-digit ``YYYYMMDDHHMM`` stamp that never changes, so titles
-    can be rewritten without breaking links. ``body`` is first-person prose in
-    the agent's own words. ``keys`` are the trigger surfaces the note declares
-    for later recall.
+    ``id`` is a 12-digit ``YYYYMMDDHHMM`` stamp that never changes. The file
+    itself contains the complete active record. ``links`` and ``source`` are
+    compatibility fields for old in-memory callers and are never persisted.
     """
 
     id: str
     title: str
     body: str
     keys: Tuple[str, ...] = ()
+    # Kept in memory only for compatibility with old projection records.
+    # The notebook itself is deliberately self-contained and stores no
+    # evidence or permission sidecar.
     links: Tuple[str, ...] = ()
-    source: Dict[str, Any] = field(default_factory=dict)
+    source: Dict[str, Any] = field(default_factory=dict, repr=False)
     updated: str = ""
 
     @property
@@ -89,8 +87,6 @@ class Note:
             "title": self.title,
             "body": self.body,
             "keys": list(self.keys),
-            "links": list(self.links),
-            "source": dict(self.source),
             "updated": self.updated,
         }
 
@@ -116,22 +112,8 @@ class NoteSnapshot:
         return None
 
     def neighbours(self, note: Note, limit: int = 3) -> List[Note]:
-        """Return one hop of links plus backlinks, outbound links first."""
-        notes = self._by_id
-        ordered: List[Note] = []
-        seen = {note.id}
-        for link_id in note.links:
-            linked = notes.get(link_id)
-            if linked is not None and linked.id not in seen:
-                seen.add(linked.id)
-                ordered.append(linked)
-        for candidate in notes.values():
-            if candidate.id in seen:
-                continue
-            if note.id in candidate.links:
-                seen.add(candidate.id)
-                ordered.append(candidate)
-        return ordered[: max(0, int(limit))]
+        """Notes are independent conclusions, so there is no graph traversal."""
+        return []
 
     # ------------------------------------------------------------------
     # Retrieval
@@ -194,8 +176,7 @@ class NoteSnapshot:
 class NoteStore:
     """Store notes as one markdown file per note under a flat directory.
 
-    Files use readable titles. Private metadata maps each stable id to its
-    current filename. Legacy id-prefixed files migrate on the next write.
+    Files use readable titles and carry their own stable id in frontmatter.
 
     Nothing that changes on read is written back into a note file, so note
     files stay stable, diffable, and safe to hand-edit.
@@ -211,36 +192,16 @@ class NoteStore:
     # Id / path helpers
     # ------------------------------------------------------------------
 
-    def _metadata_paths(self, note_id: str) -> tuple[Path, Path]:
-        if not re.fullmatch(r"\d{12}", note_id):
-            raise ValueError("Invalid note id")
-        meta = self.root / ".metadata" / (note_id + ".json")
-        return meta, meta.with_suffix(".pending")
-
-    @staticmethod
-    def _record(path: Path) -> dict:
-        try:
-            record = json.loads(path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            return {}
-        except (OSError, ValueError):
-            logger.warning("Cannot read note metadata: %s", path.name)
-            return {}
-        return record if isinstance(record, dict) else {}
-
-    def _record_path(self, record: dict) -> Path | None:
-        name = record.get("filename")
-        if (not isinstance(name, str) or not name.endswith(".md") or name.startswith(".")
-                or Path(name).name != name or "\x00" in name):
-            return None
-        path = self.root / name
-        return path if not path.is_symlink() and path.is_file() else None
-
     def _existing_path(self, note_id: str) -> Path | None:
-        meta, pending = self._metadata_paths(note_id)
-        for record in (pending, meta):
-            path = self._record_path(self._record(record))
-            if path:
+        # New notes carry their identity in their own frontmatter.
+        for path in self.root.glob("*.md"):
+            if path.is_symlink() or not path.is_file():
+                continue
+            try:
+                frontmatter, _ = split_frontmatter(path.read_text(encoding="utf-8"), "Note")
+            except OSError:
+                continue
+            if str(frontmatter.get("id") or "").strip() == note_id:
                 return path
         for path in self.root.glob(f"{note_id}*.md"):
             if _ID_PATTERN.match(path.name) and not path.is_symlink() and path.is_file():
@@ -286,12 +247,16 @@ class NoteStore:
         ids: set[str] = set()
         if not self.root.exists():
             return ids
-        for path in (self.root / ".metadata").glob("*"):
-            if path.suffix in (".json", ".pending") and re.fullmatch(r"\d{12}", path.stem):
-                ids.add(path.stem)
         for path in self.root.glob("*.md"):
+            try:
+                frontmatter, _ = split_frontmatter(path.read_text(encoding="utf-8"), "Note")
+                note_id = str(frontmatter.get("id") or "").strip()
+            except OSError:
+                note_id = ""
             match = _ID_PATTERN.match(path.name)
-            if match:
+            if re.fullmatch(r"\d{12}", note_id):
+                ids.add(note_id)
+            elif match:
                 ids.add(match.group(1))
         return ids
 
@@ -310,12 +275,7 @@ class NoteStore:
         return (await self.snapshot()).read(note_id) if str(note_id or "").strip() else None
 
     async def backlinks(self, note_id: str) -> List[Note]:
-        """Return notes linking to *note_id*."""
-        normalized = str(note_id or "").strip()
-        if not normalized:
-            return []
-        notes = await self.list_notes()
-        return [note for note in notes if normalized in note.links]
+        return []
 
     async def neighbours(self, note: Note, limit: int = 3) -> List[Note]:
         return (await self.snapshot()).neighbours(note, limit)
@@ -368,14 +328,12 @@ class NoteStore:
             if note is None and self._existing_path(note_id) is not None:
                 raise OSError(f"Cannot read note {note_id} before retirement")
             if note is not None:
-                # Other retirements in this batch can remove links from the snapshot.
-                if replace(note, links=original.links) != original:
+                if replace(note, links=()) != replace(original, links=()):
                     logger.warning("Skipping retirement of revised note %s", note_id)
                     return
                 archive = {"note": original.to_dict(), "retired_by": messages}
                 data = json.dumps(archive, ensure_ascii=False, indent=2).encode("utf-8")
                 await asyncio.to_thread(atomic_write_bytes, self._archive_path(note_id), data)
-            # Replay may find only metadata after an interrupted unlink.
             await self._delete_locked(note_id)
 
     async def delete(self, note_id: str) -> None:
@@ -386,8 +344,6 @@ class NoteStore:
         path = self._existing_path(note_id)
         if path is not None:
             await asyncio.to_thread(delete_markdown, path)
-        for meta in self._metadata_paths(note_id):
-            await asyncio.to_thread(delete_markdown, meta)
         self._cache = None
 
     # ------------------------------------------------------------------
@@ -403,10 +359,8 @@ class NoteStore:
             title=cls._clean_line(note.title)[:MAX_TITLE_CHARS],
             body=str(note.body or "").strip()[:MAX_BODY_CHARS],
             keys=cls._clean_list(note.keys, MAX_KEYS, min_chars=MIN_KEY_CHARS),
-            links=tuple(link for link in cls._clean_ids(
-                [*note.links, *_WIKI_LINK_PATTERN.findall(note.body)]
-            ) if link != note.id),
-            source=read_source(note.source, str(note.body or "").strip()[:MAX_BODY_CHARS]),
+            links=(),
+            source={},
             updated=cls._clean_line(note.updated) or today,
         )
 
@@ -450,13 +404,8 @@ class NoteStore:
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _paragraph_id(text: str) -> str:
-        # Positions change on hand edits. Never transfer evidence to new text.
-        return hashlib.blake2s(text.encode(), digest_size=16).hexdigest()
-
-    @staticmethod
     def _render(note: Note) -> str:
-        header = {"title": note.title, "keys": list(note.keys)}
+        header = {"id": note.id, "title": note.title, "keys": list(note.keys)}
         try:
             header["updated"] = date.fromisoformat(note.updated)
         except ValueError:
@@ -469,45 +418,11 @@ class NoteStore:
         current = self._existing_path(note.id)
         path = self._title_path(note.title, current)
         text = self._render(note)
-        evidence = dict(note.source)
-        if "claims" in evidence:
-            evidence.pop("messages", None)
-            evidence["refs"] = {self._paragraph_id(part): ids
-                                for part, ids in evidence.pop("claims").items()}
-        record = {"filename": path.name, "digest": self._paragraph_id(text),
-                  "links": note.links, "evidence": evidence}
-        meta, pending = self._metadata_paths(note.id)
-        if pending.exists() and current:
-            previous = self._record(pending)
-            if previous.get("digest") == self._paragraph_id(current.read_text(encoding="utf-8")):
-                os.replace(pending, meta)
-                sync_directory(meta.parent)
-        # Stage the new name first. If interrupted during a rename, the file
-        # exists at exactly one of the two paths. Its digest selects evidence.
-        write_markdown(pending, json.dumps(record, separators=(",", ":")))
         if current and current.name != path.name:
             current.rename(path)
             sync_directory(self.root)
         write_markdown(path, text)
-        os.replace(pending, meta)
-        sync_directory(meta.parent)
         return path
-
-    def _metadata(self, note_id: str, text: str) -> dict:
-        meta, pending = self._metadata_paths(note_id)
-        digest = self._paragraph_id(text)
-        for candidate in (pending, meta):
-            record = self._record(candidate)
-            if (not isinstance(record, dict) or not isinstance(record.get("evidence"), dict)
-                    or not isinstance(record.get("digest"), str)):
-                continue
-            if record.get("digest") == digest:
-                return record
-            if candidate == meta:
-                # A hand edit cannot inherit document-wide permissions. Only
-                # unchanged paragraphs can still match their own evidence.
-                return {"evidence": {"refs": record["evidence"].get("refs", {})}}
-        return {}
 
     def _parse(self, path: Path, text: str, note_id: str = "") -> Optional[Note]:
         """Read managed Markdown and legacy notes with inline or filename ids."""
@@ -518,34 +433,20 @@ class NoteStore:
         if not isinstance(frontmatter, dict):
             frontmatter = {}
 
-        managed = bool(note_id)
         note_id = note_id or str(frontmatter.get("id") or fallback_id or "").strip()
         if not re.fullmatch(r"\d{12}", note_id):
             logger.warning("Skipping note without a usable id: %s", path.name)
             return None
 
-        metadata = frontmatter
-        if managed or (fallback_id and not {"id", "source", "evidence", "links"}.intersection(frontmatter)):
-            metadata = self._metadata(note_id, text)
-        links = metadata.get("links")
-        links = list(links) if isinstance(links, list) else []
-        links.extend(_WIKI_LINK_PATTERN.findall(body))
-
         title = frontmatter.get("title") or self._title_from_body(body) or note_id
         raw_keys = [str(key) for key in (frontmatter.get("keys") or [])]
-        source = metadata.get("evidence", metadata.get("source"))
-        if isinstance(source, dict) and "refs" in source:
-            refs = source.pop("refs")
-            refs = refs if isinstance(refs, dict) else {}
-            source["claims"] = {text: refs[key] for text in claim_paragraphs(body)
-                                if (key := self._paragraph_id(text)) in refs}
         note = Note(
             id=note_id,
             title=str(title),
             body=body,
             keys=tuple(raw_keys),
-            links=tuple(str(link) for link in links),
-            source=source if isinstance(source, Mapping) else {},
+            links=(),
+            source={},
             updated=str(frontmatter.get("updated") or ""),
         )
         normalized = self.normalize(note)
@@ -571,13 +472,6 @@ class NoteStore:
         if cached is not None and signature == cached[0]:
             return cached[1]
 
-        by_name: dict[str, str] = {}
-        for record in (self.root / ".metadata").glob("*"):
-            if record.suffix not in (".json", ".pending") or not re.fullmatch(r"\d{12}", record.stem):
-                continue
-            path = self._record_path(self._record(record))
-            if path:
-                by_name[path.name] = record.stem
         notes: List[Note] = []
         for path in sorted(self.root.glob("*.md")):
             if path.is_symlink() or not path.is_file():
@@ -587,7 +481,7 @@ class NoteStore:
             except OSError as exc:
                 logger.warning("Failed to read note %s: %s", path.name, exc)
                 continue
-            note = self._parse(path, text, by_name.get(path.name, ""))
+            note = self._parse(path, text)
             if note is not None:
                 notes.append(note)
         notes.sort(key=lambda note: note.id, reverse=True)
@@ -606,7 +500,7 @@ class NoteStore:
             return ()
         entries: List[Tuple[str, int, int, int]] = []
         try:
-            for directory, suffixes in ((self.root, (".md",)), (self.root / ".metadata", (".json", ".pending"))):
+            for directory, suffixes in ((self.root, (".md",)),):
                 if not directory.is_dir():
                     continue
                 with os.scandir(directory) as scanner:

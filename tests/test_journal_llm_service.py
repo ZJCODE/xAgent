@@ -37,8 +37,7 @@ class JournalLLMServicePromptTests(unittest.IsolatedAsyncioTestCase):
         prompt = JournalLLMService.build_projection_system_prompt()
         for phrase in ("Leave passing events to the diary", "Save each insight once",
                        "One occasion does not establish a trait", "when it applies",
-                       "Revise the matching claim in place", "current record from that person",
-                       "Copy the exact paragraph", '{"relationships": {}, "notes": []}'):
+                       "Replace the whole conclusion", '{"relationships": {}, "notes": []}'):
             self.assertIn(phrase, prompt)
 
     def test_format_transcript_distinguishes_context_events(self):
