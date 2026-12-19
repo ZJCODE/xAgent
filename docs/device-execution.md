@@ -582,12 +582,12 @@ Late results and replaced sessions are ignored before looking up attachments.
 The `device` tool resolves references into the shared `WorkspaceAttachment`
 format, with `path`, `blob_url`, MIME, filename, size, SHA-256, and device source.
 Files reside in `assets/inbound/devices/` within the Agent workspace. Original
-files are preserved. The Agent can use `see_image(path=...)` to inspect a stored
-photo on its current turn, and `attach_artifact(path=...)` when it chooses to
+files are preserved. The Agent can use `view_image(path=...)` to inspect a stored
+photo on its current turn, and `send_file(path=...)` when it chooses to
 deliver a file through Web, Weixin, or another supported channel.
 For `shell` results the Agent opens PNG, JPEG and WebP images automatically
 for vision models within the normal image budget. Other files stay in the
-workspace. Delivery to a user requires an explicit `attach_artifact` call.
+workspace. Delivery to a user requires an explicit `send_file` call.
 Audio/video are stored attachments. Transcription and video
 understanding are separate capabilities. Events still only update shared
 environmental context, without starting a conversation or sending a reply.

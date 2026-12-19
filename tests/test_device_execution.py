@@ -482,7 +482,7 @@ class DeviceConfigurationTests(unittest.TestCase):
                 names = [spec["function"]["name"] for spec in specs]
                 self.assertEqual(names, manager.select_tool_names(channel="voice"))
                 self.assertEqual("device" in names, paired)
-                self.assertNotIn("attach_artifact", names)
+                self.assertNotIn("send_file", names)
             self.assertNotIn("device_list", runner.agent.tools)
             self.assertFalse(runner.device_service.accepting)
             self.assertTrue(runner.device_service.resources_closed)

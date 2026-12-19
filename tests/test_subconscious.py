@@ -175,7 +175,7 @@ class SubconsciousLoopTests(unittest.TestCase):
         tool_manager = MagicMock()
         tool_manager._tools = {
             "web_search": MagicMock(),
-            "attach_artifact": MagicMock(),
+            "send_file": MagicMock(),
         }
         tool_manager.cached_tool_specs = [{"type": "function", "function": {"name": "web_search"}}]
         agent.tool_manager = tool_manager

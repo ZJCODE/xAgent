@@ -16,7 +16,7 @@ from xagent.integrations.api.config import ChatLimits
 from xagent.integrations.api.task_dispatch import TaskDispatchService
 from xagent.integrations.weixin.adapter import WeixinAdapter
 from xagent.interfaces.web.proxy import register_api_proxy
-from xagent.tools.artifact_tool import create_attach_artifact_tool
+from xagent.tools.artifact_tool import create_send_file_tool
 
 
 class ArtifactContinuationDeliveryTests(unittest.IsolatedAsyncioTestCase):
@@ -76,11 +76,11 @@ class ArtifactContinuationDeliveryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_http_and_local_web_replay_silence_and_attachment_only(self):
         finish = (chat_test.ReplyType.TOOL_CALL, [chat_test.FakeToolCall(name="finish_without_reply", arguments="{}")])
-        send_file = (chat_test.ReplyType.TOOL_CALL, [chat_test.FakeToolCall(name="attach_artifact", arguments='{"path":"first.txt"}')])
+        send_file = (chat_test.ReplyType.TOOL_CALL, [chat_test.FakeToolCall(name="send_file", arguments='{"path":"first.txt"}')])
         model = chat_test.SnapshotModelClient([finish, send_file, finish])
         storage = chat_test.InMemoryMessageStorage()
         agent = chat_test.AgentChatFlowTests()._vision_agent(
-            self.root, storage, model, [create_attach_artifact_tool(workspace_dir=str(self.root))]
+            self.root, storage, model, [create_send_file_tool(workspace_dir=str(self.root))]
         )
         api, web = FastAPI(), FastAPI()
         ApiChannelAdapter(agent, contacts_file=self.root / "contacts.json", tasks_dir=self.root / "tasks").register_routes(api)

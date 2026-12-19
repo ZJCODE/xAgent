@@ -347,26 +347,22 @@ def create_web_search_tool(
         exposed_parameters=SEARCH_TOOL_PARAMETERS[provider],
         retry_safety="read_only",
         name="web_search",
-        description=(
-            "Search current or external web information and return concise source-backed results. "
-            "Cite only returned URLs. If results are weak or empty, say so and answer only from reliable context."
-        ),
+        description="Search the web and return results with source URLs.",
         param_descriptions={
             "query": (
-                "Search query with key entities, dates, and constraints. "
-                "Supports operators such as site:, -site:, \"exact phrase\", lang:zh,en, after:YYYY-MM-DD, before:YYYY-MM-DD."
+                f"First {DEEPSEEK_MAX_QUERY_LENGTH} characters."
+                if provider == SEARCH_PROVIDER_DEEPSEEK else "Search terms."
             ),
-            "max_results": "Number of normalized source results, 1-20.",
-            "search_context_size": "OpenAI only. Web search context size: low, medium, or high.",
-            "country": "OpenAI only. Approximate two-letter country code such as US, CN, GB, or DE.",
-            "city": "OpenAI only. Approximate user city for local search results.",
-            "region": "OpenAI only. Approximate state, province, or region for local search results.",
-            "timezone": "OpenAI only. IANA timezone such as America/Chicago or Asia/Shanghai.",
-            "allowed_domains": "OpenAI only. Domains to allow, without http:// or https:// prefixes.",
-            "blocked_domains": "OpenAI only. Domains to block, without http:// or https:// prefixes.",
-            "external_web_access": "OpenAI only. Set false to use cached/indexed web content without live access.",
-            "return_token_budget": "OpenAI only. Returned-token budget for GPT-5+ reasoning search: default or unlimited.",
-            "force_search": "OpenAI only. Require the web search tool instead of leaving it to auto tool choice.",
+            "max_results": "1–20 results. Default 5.",
+            "country": "Two-letter country code.",
+            "city": "Approximate city.",
+            "region": "State, province or region.",
+            "timezone": "IANA time zone.",
+            "allowed_domains": "Allowed domains without URL schemes.",
+            "blocked_domains": "Excluded domains without URL schemes.",
+            "external_web_access": "False limits results to indexed content.",
+            "return_token_budget": "Reasoning search result token budget.",
+            "force_search": "True requires a web search.",
         },
     )(search_provider.search)
 

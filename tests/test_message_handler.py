@@ -144,7 +144,7 @@ class MessageHandlerMemoryContextTests(unittest.TestCase):
         )
 
         messages = handler.build_instruction_messages(
-            tool_names=["run_command", "attach_artifact"],
+            tool_names=["run_command", "send_file"],
         )
         self.assertEqual(AgentConfig.TOOL_POLICY_BASELINE, "")
         self.assertEqual([msg["name"] for msg in messages], [AgentConfig.CORE_INTERACTION_RULES_NAME])

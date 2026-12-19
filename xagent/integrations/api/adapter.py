@@ -93,7 +93,7 @@ class ApiChannelAdapter:
                 room_name = str(profile.get("location") or profile.get("name") or "").strip() or None
         if attachments:
             # Observation context is text-only. Expose the trusted stored paths
-            # so a later turn can choose see_image without injecting vision now.
+            # so a later turn can choose view_image without injecting vision now.
             context += "\n\n" + attachment_manifest_markdown(attachments, title="Device attachments")
         await self.agent.observe(
             context=context,

@@ -137,8 +137,8 @@ class DeviceRuntimeTests(unittest.IsolatedAsyncioTestCase):
             (ReplyType.TOOL_CALL, [chat_test.FakeToolCall(name="device", call_id="capture", arguments=json.dumps({
                 "action": "call", "device_id": "desk", "capability": "camera.capture", "params": {}, "timeout_seconds": 90,
             }))]),
-            (ReplyType.TOOL_CALL, [chat_test.FakeToolCall(name="see_image", call_id="view", arguments=json.dumps({"path": path}))]),
-            (ReplyType.TOOL_CALL, [chat_test.FakeToolCall(name="attach_artifact", call_id="deliver", arguments=json.dumps({"path": path, "caption": "Device photo"}))]),
+            (ReplyType.TOOL_CALL, [chat_test.FakeToolCall(name="view_image", call_id="view", arguments=json.dumps({"path": path}))]),
+            (ReplyType.TOOL_CALL, [chat_test.FakeToolCall(name="send_file", call_id="deliver", arguments=json.dumps({"path": path, "caption": "Device photo"}))]),
             (ReplyType.SIMPLE_REPLY, "The photo shows the desk."),
         ]
         host, _, root, _ = await self.start_host([])
@@ -456,7 +456,7 @@ class DeviceRuntimeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result["status"], "success")
             attachment, = result["attachments"]
             self.assertEqual((root / "workspace" / attachment["path"]).read_bytes(), photo.read_bytes())
-            self.assertEqual((await host.agent.tools["see_image"](path=attachment["path"]))["status"], "ok")
+            self.assertEqual((await host.agent.tools["view_image"](path=attachment["path"]))["status"], "ok")
         finally:
             if process.returncode is None:
                 process.terminate()

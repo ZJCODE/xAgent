@@ -1,6 +1,8 @@
 # Seeing stored images by path
 
-Status: implemented. This document describes what the code does.
+The model uses `view_image` to inspect a workspace image and `send_file` to share a file.
+Update custom skills that refer to the previous names `see_image` and `attach_artifact`.
+The old Python factory imports still work and return tools with the new names.
 
 ## 1. First principle
 
@@ -13,7 +15,7 @@ An image is one fact that can be used in several ways. Those ways are different 
 | Keep the file | Workspace path | Disk |
 | See it | Same path, opened onto the model's eyes | Vision input on `current_task` |
 | Remember that it happened | Diary | First-person narrative |
-| Show it to someone | Same path | `attach_artifact` (outbound) |
+| Show it to someone | Same path | `send_file` (outbound) |
 
 The file is the handle. Seeing is a channel. The diary is the story. Do not invent a fourth store of "what the picture contained" in prose, and do not wrap seeing in a skill or an "understand image" tool.
 
@@ -35,7 +37,7 @@ Dropped alternatives, and why:
 - **Skill (`SKILL.md`).** A skill is a procedure loaded as text via `read_skill`. It cannot open the vision channel. Domain methods ("how to read this kind of gel") may become skills later; *whether the agent can look* is not a skill.
 - **`understand_image` / caption / OCR tool.** That is a second pair of eyes that returns words. The main model already sees. Tool results are observations; current image tool results are specifically *not* shown to the model. Understanding is what happens after the pixels are on `current_task`.
 - **Re-inject every historical image every turn.** Looking is on demand. Cost and context are the reason path exists.
-- **`attach_artifact`.** Outbound: show or send a file to a person. Inbound seeing is the opposite direction.
+- **`send_file`.** Outbound: show or send a file to a person. Inbound seeing is the opposite direction.
 
 ## 4. Mechanism
 
@@ -57,33 +59,33 @@ This covers "look at `assets/inbound/.../shot.png`" without a tool call.
 
 Mid-turn, the only way the agent asks the runtime for anything is a tool call. The tool is a **channel request**, not an understanding API.
 
-Bind it only when `supports_vision` is true (same pattern as `web_search` only when a search provider is on). Name it by the job, for example `see_image`.
+The agent exposes `view_image` only when `supports_vision` is true.
 
 Contract:
 
-- **In:** one workspace path (workspace-relative, blob URL, or absolute path inside the workspace — same resolver family as `attach_artifact`).
+- **In:** one workspace path (workspace-relative, blob URL, or absolute path inside the workspace — same resolver family as `send_file`).
 - **Effect:** the path is queued for the **next model iteration** of this turn as `current_task` vision input.
 - **Observation text:** a short ack (`path`, size, mime). Not a caption. Not "I see a login form". The pixels are the payload; the text only confirms the channel opened.
-- **Not:** user-visible delivery. If the person should receive the file, that remains `attach_artifact`.
+- **Not:** user-visible delivery. If the person should receive the file, that remains `send_file`.
 
 If `supports_vision` is false, the tool is absent and `capability_limits` already says image understanding is unavailable.
 
 ### 4.3 Shared inject pipeline
 
-User attachments, paths named in the current user message, and paths requested via `see_image` all go through one helper: resolve inside workspace → read bytes → compress for transport (existing `compress_image_bytes_for_transport`) → data URI → `image_url` on `current_task`.
+User attachments, paths named in the current user message, and paths requested via `view_image` all go through one helper: resolve inside workspace → read bytes → compress for transport (existing `compress_image_bytes_for_transport`) → data URI → `image_url` on `current_task`.
 
-Inbound/outbound validation and total images on `current_task` remain capped at `MAX_IMAGES_PER_MESSAGE` (5). `see_image` uses a sliding window of `MAX_SEE_IMAGE_SLOTS` (3) slots so at least 2 slots remain reserved for user-sent images; when full, the oldest `see_image` image is evicted and replaced with a factual one-line note carrying its path (noting it can be re-opened). A user image is evicted only if the user message itself carries 5 images (local-path images oldest first; external URLs get lowest eviction priority). Within one tool-call step, at most `MAX_SEE_IMAGE_PER_STEP` (3) distinct paths are opened (deduped keeping latest), and additional requests are reported as deferred in the tool result. Calling `see_image` on an already-open path refreshes it from disk in place instead of keeping a stale duplicate.
+Inbound/outbound validation and total images on `current_task` remain capped at `MAX_IMAGES_PER_MESSAGE` (5). `view_image` uses a sliding window of `MAX_SEE_IMAGE_SLOTS` (3) slots so at least 2 slots remain reserved for user-sent images; when full, the oldest `view_image` image is evicted and replaced with a factual one-line note carrying its path (noting it can be re-opened). A user image is evicted only if the user message itself carries 5 images (local-path images oldest first; external URLs get lowest eviction priority). Within one tool-call step, at most `MAX_SEE_IMAGE_PER_STEP` (3) distinct paths are opened (deduped keeping latest), and additional requests are reported as deferred in the tool result. Calling `view_image` on an already-open path refreshes it from disk in place instead of keeping a stale duplicate.
 
 Workspace-only. No fetch of arbitrary `https://` URLs as a side effect of this job (that is a different, SSRF-shaped problem). Existing remote URL attachments on the *originating* message stay as they are until a later unification.
 
 ### 4.4 What a follow-up actually does
 
 1. Recent experience already lists the path.
-2. The agent calls `see_image` with that path.
+2. The agent calls `view_image` with that path.
 3. The next iteration of the same turn has the pixels on `current_task`.
 4. It answers from what it sees.
 
-If the agent also calls `attach_artifact`, the file is displayed as its own
+If the agent also calls `send_file`, the file is displayed as its own
 completed message and the tool result stays in the same turn's model context.
 Delivery does not end the turn: the model can continue with a description,
 analysis, or further tools before its final text reply. Only the turn's `done`
@@ -112,7 +114,7 @@ No new memory write. No nested vision model. No skill load.
 
 ## 7. Deferred
 
-- Heuristic auto-open of "the last image from this person" without `see_image`.
+- Heuristic auto-open of "the last image from this person" without `view_image`.
 - Giving diary maintenance vision.
 - Marking Anthropic (and any other actually capable provider) in `VISION_CAPABLE_PROVIDERS`. Adjacent, not this job.
 - OpenAI is in `VISION_CAPABLE_PROVIDERS`. Current catalog (`gpt-6-astra`, `gpt-6.1-sol`, `gpt-6-luna`, `gpt-5.6-terra` / `luna` / `sol`, plus older chat IDs) inherits the provider default — all accept images. Do not migrate agent yaml.
@@ -122,9 +124,9 @@ No new memory write. No nested vision model. No skill load.
 
 ## 8. Acceptance
 
-- A follow-up that does not re-attach the picture can still result in `image_url` on `current_task` after `see_image`.
+- A follow-up that does not re-attach the picture can still result in `image_url` on `current_task` after `view_image`.
 - The tool observation is not a description of image contents.
-- `attach_artifact` still does not put pixels on the model.
-- With `supports_vision: false`, `see_image` is not bound.
+- `send_file` still does not put pixels on the model.
+- With `supports_vision: false`, `view_image` is not bound.
 - Paths outside the workspace are rejected.
-- `current_task` stays within 5 images via the 3-slot `see_image` sliding window (evicting oldest `see_image` to a factual path note; deferring beyond 3 opens in one step; refreshing same-path images in place).
+- `current_task` stays within 5 images via the 3-slot `view_image` sliding window (evicting oldest `view_image` to a factual path note; deferring beyond 3 opens in one step; refreshing same-path images in place).

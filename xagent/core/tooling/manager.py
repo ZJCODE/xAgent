@@ -3,7 +3,7 @@ from typing import Dict, FrozenSet, List, Optional
 
 
 CHANNEL_INCOMPATIBLE_TOOLS: Dict[str, FrozenSet[str]] = {
-    "voice": frozenset({"attach_artifact"}),
+    "voice": frozenset({"send_file", "attach_artifact"}),
 }
 
 

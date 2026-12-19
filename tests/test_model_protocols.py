@@ -188,8 +188,8 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("SECRET", str(requests) + str(logs.output))
                 self.assertIn("json_position=11", str(logs.output))
                 self.assertIn("tool=run_command", str(logs.output))
-                if stream:
-                    self.assertEqual(sum(e.get("delta") == "working" for e in events), 2)
+                self.assertFalse(any(e.get("delta") == "working" or e.get("content") == "working" for e in events))
+                self.assertEqual([m.content for m in storage.messages], ["run", "done"])
 
     async def test_repair_exhaustion_is_distinct_and_never_dispatches_siblings(self):
         requests = []
@@ -324,6 +324,46 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
                     events = await self.events(api, response, stream=stream)
                     self.assertEqual(events[-1].error.code, "model_refused")
                     self.assertFalse(any(e.type == "tool_calls" for e in events))
+
+    async def test_update_is_offered_and_returned_to_each_provider(self):
+        for api in (CHAT, RESPONSES, ANTHROPIC):
+            with self.subTest(api=api):
+                requests = []
+                args = {"text": "Checking."}
+
+                def handle(request):
+                    requests.append(json.loads(request.content))
+                    if len(requests) > 1:
+                        return success_response(api, "Done.")
+                    payload = success_response(api, "unpublished").json()
+                    if api == CHAT:
+                        first = payload["choices"][0]
+                        first["finish_reason"] = "tool_calls"
+                        first["message"]["tool_calls"] = [{"type": "function", "id": "note",
+                            "function": {"name": "send_update", "arguments": json.dumps(args)}}]
+                    elif api == RESPONSES:
+                        payload["output"].append(result_item("note", json.dumps(args), "send_update"))
+                    else:
+                        payload["stop_reason"] = "tool_use"
+                        payload["content"].append({"type": "tool_use", "id": "note",
+                                                   "name": "send_update", "input": args})
+                    return httpx.Response(200, json=payload)
+
+                async with sdk_client(api, handle) as client:
+                    storage = chat.InMemoryMessageStorage()
+                    agent = chat.AgentChatFlowTests()._build_agent(storage, ModelClient(client, "test", api))
+                    agent.tool_executor = ToolExecutor(agent.tool_manager, storage, client)
+                    events = [e async for e in agent.chat_events("Check", user_id="alice")]
+                self.assertEqual([e["content"] for e in events if e["type"] == "message_done"],
+                                 ["Checking.", "Done."])
+                self.assertEqual(len(requests), 2)
+                self.assertIn("send_update", [t.get("function", t)["name"] for t in requests[0]["tools"]])
+                if api == CHAT:
+                    self.assertEqual(requests[1]["messages"][-1]["tool_call_id"], "note")
+                elif api == RESPONSES:
+                    self.assertEqual(requests[1]["input"][-1]["call_id"], "note")
+                else:
+                    self.assertEqual(requests[1]["messages"][-1]["content"][0]["tool_use_id"], "note")
 
     async def test_second_request_replays_final_items_and_correlated_tool_outputs(self):
         reasoning = {"type": "reasoning", "id": "r", "summary": [], "encrypted_content": "sealed"}

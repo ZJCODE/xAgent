@@ -19,7 +19,7 @@ from ...tools.artifact_tool import (
     artifact_attachments,
     is_artifact_attachment_result,
 )
-from ...tools.see_image_tool import is_see_image_result, see_image_observation
+from ...tools.see_image_tool import SEE_IMAGE_TYPE, is_see_image_result, see_image_observation
 
 
 logger = logging.getLogger(__name__)
@@ -82,8 +82,8 @@ class ToolExecutor:
             return None
         if len(self._see_image_paths) >= MAX_SEE_IMAGE_PER_STEP:
             return (
-                f"Deferred see_image for {relative}: at most {MAX_SEE_IMAGE_PER_STEP} images "
-                "can be opened per step. Call see_image again on the next step to open it."
+                f"Deferred view_image for {relative}: at most {MAX_SEE_IMAGE_PER_STEP} images "
+                "can be opened per step."
             )
         self._see_image_paths.append(relative)
         return None
@@ -98,6 +98,7 @@ class ToolExecutor:
         channel: Optional[str] = None,
         room_name: Optional[str] = None,
         inbox_kind: str = "",
+        completed_update_id: Optional[str] = None,
     ) -> Optional[ToolDisplayResult]:
         """
         Handle tool calls by executing them concurrently with concurrency limit.
@@ -144,7 +145,11 @@ class ToolExecutor:
 
         async def execute_with_semaphore(tool_call):
             nonlocal failed
-            image_lock = self._see_image_lock if tool_call.name == "see_image" else nullcontext()
+            # Preserve the provider's complete call batch and result ordering.
+            # The agent has already emitted this message before tool dispatch.
+            if tool_call.call_id == completed_update_id and tool_call.name == "send_update":
+                return self._tool_result_message(tool_call.call_id, "Update issued to the current conversation."), None
+            image_lock = self._see_image_lock if tool_call.name == "view_image" else nullcontext()
             async with semaphore, image_lock:
                 # Closing admission here prevents a newly unblocked waiter from
                 # starting another operation before the parent observes failure.
@@ -250,6 +255,11 @@ class ToolExecutor:
             try:
                 result = await func(**args)
                 result = await self._post_execute(call_ctx, result)
+                # Guards and direct callers see the original result. Tools may
+                # omit editor-only metadata from the model's context.
+                render = getattr(func, "model_result", None)
+                if callable(render) and not asyncio.iscoroutinefunction(render):
+                    result = render(result)
             except Exception as e:
                 logger.error("Tool %s failed: %s", name, type(e).__name__)
                 result = f"Tool error: {e}"
@@ -267,8 +277,8 @@ class ToolExecutor:
             if is_see_image_result(result):
                 notice = self._queue_see_image_path(str(result.get("path") or ""))
                 preview = output = notice or see_image_observation(result)
-            elif isinstance(result, dict) and result.get("type") == "see_image" and result.get("status") == "error":
-                preview = output = str(result.get("message") or "see_image failed")
+            elif isinstance(result, dict) and result.get("type") == SEE_IMAGE_TYPE and result.get("status") == "error":
+                preview = output = str(result.get("message") or "view_image failed")
             else:
                 preview = output = (
                     json.dumps(result, ensure_ascii=False, separators=(",", ":"))

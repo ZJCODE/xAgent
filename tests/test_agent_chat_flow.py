@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from xagent.core.agent import Agent
+from xagent.core.context.diagnostics import TurnClock
 from xagent.core.config import AgentConfig, ReplyType
 from xagent.core.handlers.message import MessageHandler
 from xagent.core.handlers.model import (
@@ -32,8 +33,8 @@ from xagent.core.tooling.manager import ToolManager
 from xagent.core.working_context import WorkingContextView
 from xagent.integrations.langfuse import NoopObservabilityRuntime
 from xagent.schemas import Message, MessageType, RoleType
-from xagent.tools.artifact_tool import create_attach_artifact_tool
-from xagent.tools.see_image_tool import create_see_image_tool
+from xagent.tools.artifact_tool import create_send_file_tool
+from xagent.tools.see_image_tool import create_view_image_tool
 
 
 class InMemoryMessageStorage:
@@ -235,6 +236,7 @@ class CapturingStreamingModelClient(CapturingModelClient):
 class PausingStreamingModelClient(CapturingModelClient):
     def __init__(self, release_event):
         super().__init__(responses=[])
+        self.paused = asyncio.Event()
         self.release_event = release_event
         self.stream_calls = []
 
@@ -243,6 +245,7 @@ class PausingStreamingModelClient(CapturingModelClient):
         self.instructions_calls.append(instructions)
         self.stream_calls.append(stream)
         yield ModelStreamEvent(type="delta", delta="Hel")
+        self.paused.set()
         await self.release_event.wait()
         yield ModelStreamEvent(type="delta", delta="lo")
 
@@ -280,7 +283,7 @@ class FakeAttachmentToolExecutor:
                 "tool_calls": [{
                     "id": "call-1",
                     "type": "function",
-                    "function": {"name": "attach_artifact", "arguments": "{}"},
+                    "function": {"name": "send_file", "arguments": "{}"},
                 }],
             },
             {"role": "tool", "tool_call_id": "call-1", "content": self.display_result.description},
@@ -1605,102 +1608,154 @@ class AgentChatFlowTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(attachment["path"].startswith("assets/inbound/local/images/"))
             self.assertTrue((workspace_dir / attachment["path"]).is_file())
 
-    async def test_chat_events_streams_preamble_and_reply_once(self):
+    async def test_explicit_update_precedes_work_and_replays_once(self):
+        for stream in (True, False):
+            with self.subTest(stream=stream), tempfile.TemporaryDirectory() as tmp:
+                storage = InMemoryMessageStorage()
+                model = CapturingStreamingModelClient([
+                    [ModelStreamEvent(type="delta", delta="private"),
+                     ModelStreamEvent(type="tool_calls", tool_calls=[
+                         ChatToolCall("work", "lookup", "{}"),
+                         ChatToolCall("note", "send_update", '{"text":"Checking."}'),
+                     ])],
+                    [ModelStreamEvent(type="delta", delta="Done.")],
+                ])
+                lookup = AsyncMock(return_value="result")
+                lookup.tool_spec = {"type": "function", "function": {"name": "lookup"}}
+                agent = self._vision_agent(Path(tmp), storage, model, [lookup])
+                opts = dict(user_message="Check", user_id="bob", stream=stream, event_id="check")
+                events = agent.chat_events(**opts)
+                self.assertEqual((await anext(events))["type"], "accepted")
+                self.assertEqual((await anext(events))["type"], "message_start")
+                update = await anext(events)
+                self.assertEqual((update["type"], update["phase"], update["content"]),
+                                 ("message_done", "preface", "Checking."))
+                lookup.assert_not_awaited()
+                remaining = [e async for e in events]
+                lookup.assert_awaited_once()
+                self.assertEqual([e["name"] for e in remaining if e["type"] == "tool_call"], ["lookup"])
+                self.assertEqual(remaining[-2]["content"], "Done.")
+                self.assertEqual([m.content for m in storage.messages], ["Check", "Checking.", "Done."])
+                self.assertEqual([m["tool_call_id"] for m in model.calls[1] if m.get("role") == "tool"],
+                                 ["work", "note"])
+                self.assertEqual([e async for e in agent.chat_events(**opts)], [update, *remaining[-2:]])
+                self.assertEqual(len(model.calls), 2)
+
+    async def test_update_can_continue_without_work_then_finish(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            storage = InMemoryMessageStorage()
+            model = CapturingStreamingModelClient([
+                [ModelStreamEvent(type="tool_calls", tool_calls=[
+                    ChatToolCall("note", "send_update", '{"text":"One moment."}')])],
+                [ModelStreamEvent(type="tool_calls", tool_calls=[
+                    ChatToolCall("end", "finish_without_reply", "{}")])],
+            ])
+            agent = self._vision_agent(Path(tmp), storage, model, [])
+            events = [e async for e in agent.chat_events("Check", user_id="alice", stream=True)]
+            self.assertEqual([e["type"] for e in events], ["accepted", "message_start", "message_done", "done"])
+            self.assertEqual(events[-1]["output"], "reply")
+            self.assertEqual([m.content for m in storage.messages], ["Check", "One moment."])
+            self.assertEqual(model.calls[1][-1]["tool_call_id"], "note")
+
+    async def test_turn_clock_refreshes_without_speaking_or_polluting_history(self):
         storage = InMemoryMessageStorage()
-        memory_handler = FakeMemoryHandler()
-        model_client = CapturingStreamingModelClient([
-            [
-                ModelStreamEvent(type="delta", delta="I will check."),
-                ModelStreamEvent(type="tool_calls", tool_calls=[
-                    ChatToolCall(
-                        call_id="call-1",
-                        name="lookup",
-                        arguments="{}",
-                        assistant_content="I will check.",
-                    )
-                ]),
-            ],
-            [
-                ModelStreamEvent(type="delta", delta="We are in /tmp."),
-            ],
-        ])
-        tool_executor = FakeToolExecutor()
-        agent = self._build_agent(
-            storage=storage,
-            model_client=model_client,
-            tool_executor=tool_executor,
-            memory_handler=memory_handler,
-        )
+        snapshots = []
 
-        agent.recent_messages = 10
-        agent.max_agent_loops = 3
-        events = [
-            event async for event in Agent.chat_events(
-                agent,
-                user_message="Where are we?",
-                user_id="bob",
-                stream=True,
+        async def decide(messages, **kwargs):
+            task = next(m for m in messages if m.get("name") == AgentConfig.CURRENT_TASK_NAME)
+            snapshots.append(task["content"])
+            if len(snapshots) == 1:
+                now.return_value = 128.9
+                yield ModelStreamEvent(type="tool_calls", tool_calls=[ChatToolCall("a", "lookup", "{}")])
+            elif len(snapshots) == 2:
+                now.return_value = 130.2
+                yield ModelStreamEvent(type="tool_calls", tool_calls=[
+                    ChatToolCall("b", "send_update", '{"text":"Found it."}')])
+            else:
+                yield ModelStreamEvent(type="text", delta="Done.")
 
-            )
-        ]
+        agent = self._build_agent(storage, SimpleNamespace(model_turn_events=decide))
+        with patch("xagent.core.agent.TurnClock", return_value=TurnClock(100)), \
+                patch("xagent.core.context.diagnostics.monotonic", return_value=102.5) as now:
+            events = []
+            async for event in agent.chat_events("Check", user_id="alice", stream=True):
+                events.append(event)
+                if event.get("content") == "Found it.":
+                    now.return_value = 156.5
+        self.assertEqual(len(snapshots), 3)
+        for text, (elapsed, since) in zip(snapshots, [(2, "none"), (28, "none"), (56, "26")]):
+            self.assertEqual(text.count("<turn_context>"), 1)
+            self.assertIn(f"<elapsed_seconds>{elapsed}</elapsed_seconds>", text)
+            self.assertIn(f"<last_update_seconds_ago>{since}</last_update_seconds_ago>", text)
+            self.assertIn(f"<last_user_message_seconds_ago>{elapsed}</last_user_message_seconds_ago>", text)
+        self.assertEqual([m.content for m in storage.messages], ["Check", "Found it.", "Done."])
+        self.assertNotIn("<turn_context>", repr(events))
 
-        self.assertEqual([e["type"] for e in events], [
-            "accepted", "message_start", "message_delta", "message_done", "tool_call", "tool_result",
-            "message_start", "message_delta", "message_done", "done",
-        ])
-        self.assertEqual(events[2]["delta"], "I will check.")
-        self.assertEqual(events[3]["phase"], "preface")
-        self.assertEqual(events[-2]["content"], "We are in /tmp.")
-        self.assertEqual(events[-1]["output"], "reply")
-        self.assertEqual([m.content for m in storage.messages[1:]], ["I will check.", "We are in /tmp."])
-        self.assertEqual(memory_handler.experience_messages, storage.messages)
-        self.assertEqual(model_client.stream_calls, [True, True])
-
-    async def test_chat_events_non_stream_delivers_preface_before_tools(self):
+    async def test_followup_clock_counts_from_latest_arrival_without_forcing_an_update(self):
         storage = InMemoryMessageStorage()
-        memory_handler = FakeMemoryHandler()
-        model_client = CapturingStreamingModelClient([
-            [
-                ModelStreamEvent(type="delta", delta="I will check."),
-                ModelStreamEvent(type="tool_calls", tool_calls=[
-                    ChatToolCall(
-                        call_id="call-1",
-                        name="lookup",
-                        arguments="{}",
-                        assistant_content="I will check.",
-                    )
-                ]),
-            ],
-            [
-                ModelStreamEvent(type="delta", delta="We are in /tmp."),
-            ],
-        ])
-        agent = self._build_agent(
-            storage=storage,
-            model_client=model_client,
-            tool_executor=FakeToolExecutor(),
-            memory_handler=memory_handler,
-        )
-        agent.recent_messages = 10
-        agent.max_agent_loops = 3
+        snapshots = []
 
-        events = [
-            event async for event in Agent.chat_events(
-                agent,
-                user_message="Where are we?",
-                user_id="bob",
-                stream=False,
-            )
-        ]
+        async def decide(messages, **kwargs):
+            snapshots.append(next(m["content"] for m in messages if m.get("name") == AgentConfig.CURRENT_TASK_NAME))
+            if len(snapshots) == 1:
+                now.return_value = 103
+                yield ModelStreamEvent(type="tool_calls", tool_calls=[
+                    ChatToolCall("note", "send_update", '{"text":"Drawing."}')])
+            elif len(snapshots) == 2:
+                for arrival, text in [(115, "Use blue"), (119, "Pixel style")]:
+                    now.return_value = arrival
+                    self.assertTrue(await agent.steer(agent.inbox.current_turn_id, text, user_id="alice", channel="api"))
+                now.return_value = 131
+                yield ModelStreamEvent(type="tool_calls", tool_calls=[ChatToolCall("a", "lookup", "{}")])
+            else:
+                now.return_value = 135
+                yield ModelStreamEvent(type="text", delta="Done.")
 
-        self.assertEqual([e.get("phase") for e in events if e["type"] == "message_done"],
-                         ["preface", "final"])
-        preface = next(e for e in events if e["type"] == "message_done" and e["phase"] == "preface")
-        self.assertEqual(preface["content"], "I will check.")
-        self.assertEqual(events[-2]["content"], "We are in /tmp.")
-        self.assertEqual(model_client.stream_calls, [False, False])
+        agent = self._build_agent(storage, SimpleNamespace(model_turn_events=decide))
+        with patch("xagent.core.agent.TurnClock", return_value=TurnClock(100)), \
+                patch("xagent.core.context.diagnostics.monotonic", return_value=100) as now, \
+                patch("xagent.core.inbox.time", SimpleNamespace(monotonic=now)):
+            events = [e async for e in agent.chat_events("Draw", user_id="alice", channel="api")]
+        self.assertEqual(len(snapshots), 3)
+        self.assertIn("<elapsed_seconds>31</elapsed_seconds>", snapshots[-1])
+        self.assertIn("<last_update_seconds_ago>28</last_update_seconds_ago>", snapshots[-1])
+        self.assertIn("<last_user_message_seconds_ago>12</last_user_message_seconds_ago>", snapshots[-1])
+        self.assertEqual([e["content"] for e in events if e["type"] == "message_done"], ["Drawing.", "Done."])
+        self.assertEqual([m.content for m in storage.messages], ["Draw", "Drawing.", "Use blue", "Pixel style", "Done."])
 
-    async def test_first_delta_arrives_while_model_is_waiting(self):
+    def test_turn_clock_preserves_original_image_blocks(self):
+        image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,x"}}
+        task = {"name": AgentConfig.CURRENT_TASK_NAME, "content": [{"type": "text", "text": "Task"}, image]}
+        updated = MessageHandler.with_turn_context([task], " clock")
+        self.assertEqual(updated[0]["content"][0]["text"], "Task clock")
+        self.assertEqual(task["content"][0]["text"], "Task")
+        self.assertEqual(updated[0]["content"][1], image)
+
+    async def test_scheduled_turn_does_not_offer_updates(self):
+        async def decide(tool_specs, **kwargs):
+            names = [s["function"]["name"] for s in tool_specs]
+            self.assertNotIn("send_update", names)
+            self.assertNotIn("<turn_context>", repr(kwargs["messages"]))
+            self.assertIn("finish_without_reply", names)
+            yield ModelStreamEvent(type="tool_calls", tool_calls=[ChatToolCall("end", "finish_without_reply", "{}")])
+
+        agent = self._build_agent(InMemoryMessageStorage(), SimpleNamespace(model_turn_events=decide))
+        events = [e async for e in agent.chat_events("Check", user_id="alice", inbox_kind="scheduled_turn")]
+        self.assertEqual(events[-1]["output"], "silent")
+
+    async def test_invalid_update_blocks_siblings(self):
+        note = ChatToolCall("note", "send_update", '{"text":"hello"}')
+        for calls in ([ChatToolCall("n", "send_update", '{"text":"  "}')],
+                      [ChatToolCall("n", "send_update", '{"text":"hi","to":"other"}')],
+                      [note, note], [note, ChatToolCall("end", "finish_without_reply", "{}")]):
+            model = CapturingStreamingModelClient([[ModelStreamEvent(type="tool_calls", tool_calls=[
+                *calls, ChatToolCall("work", "lookup", "{}")])]])
+            agent = self._build_agent(InMemoryMessageStorage(), model)
+            events = [e async for e in agent.chat_events("Check", user_id="alice")]
+            self.assertEqual([e["type"] for e in events], ["accepted", "error", "done"])
+            self.assertFalse(agent.tool_executor.seen_input_messages)
+
+    async def test_deltas_wait_for_tool_decision(self):
         storage = InMemoryMessageStorage()
         release_event = asyncio.Event()
         model_client = PausingStreamingModelClient(release_event)
@@ -1721,20 +1776,21 @@ class AgentChatFlowTests(unittest.IsolatedAsyncioTestCase):
         accepted = await asyncio.wait_for(events.__anext__(), timeout=0.2)
         self.assertEqual(accepted["type"], "accepted")
         self.assertTrue(accepted["turn_id"])
+        first = asyncio.create_task(anext(events))
         try:
-            self.assertEqual((await asyncio.wait_for(anext(events), 1))["type"], "message_start")
-            first = await asyncio.wait_for(anext(events), 1)
-            self.assertEqual((first["type"], first["delta"]), ("message_delta", "Hel"))
+            await asyncio.wait_for(model_client.paused.wait(), 1)
+            self.assertFalse(first.done())
             self.assertEqual([m.role for m in storage.messages], [RoleType.USER])
         finally:
             release_event.set()
+        self.assertEqual((await first)["type"], "message_start")
         remaining = [event async for event in events]
-        self.assertEqual([e["delta"] for e in remaining if e["type"] == "message_delta"], ["lo"])
+        self.assertEqual([e["delta"] for e in remaining if e["type"] == "message_delta"], ["Hel", "lo"])
         self.assertEqual(remaining[-2]["content"], "Hello")
         self.assertEqual(remaining[-1]["output"], "reply")
         self.assertEqual(model_client.stream_calls, [True])
 
-    async def test_chat_stream_true_returns_live_text_generator(self):
+    async def test_chat_stream_true_preserves_reply_chunks(self):
         storage = InMemoryMessageStorage()
         model_client = CapturingStreamingModelClient([
             [
@@ -1800,7 +1856,6 @@ class AgentChatFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             [(event["type"], event.get("phase"), event.get("content")) for event in events if event["type"] == "message_done"],
             [
-                ("message_done", "preface", "I will check."),
                 ("message_done", "final", "We are in /tmp."),
             ],
         )
@@ -1830,19 +1885,19 @@ class AgentChatFlowTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(model.calls), 2)
                 self.assertEqual((await agent.turn_store.list_records())[0]["state"], "completed")
 
-    async def test_finish_preserves_text_already_streamed(self):
+    async def test_finish_suppresses_streamed_tool_text(self):
         finish = ModelStreamEvent(type="tool_calls", tool_calls=[ChatToolCall("end", "finish_without_reply", "{}")])
         model = CapturingStreamingModelClient([[ModelStreamEvent(type="delta", delta="我去查一下"), finish]])
         storage = InMemoryMessageStorage()
         agent = self._build_agent(storage, model)
         options = dict(user_message="查查", user_id="alice", channel="api", event_id="preamble")
         events = [e async for e in agent.chat_events(**options, stream=True)]
-        self.assertEqual([e["type"] for e in events], ["accepted", "message_start", "message_delta", "message_done", "done"])
-        self.assertEqual(events[-1]["output"], "reply")
-        self.assertEqual([m.content for m in storage.messages], ["查查", "我去查一下"])
+        self.assertEqual([e["type"] for e in events], ["accepted", "done"])
+        self.assertEqual(events[-1]["output"], "silent")
+        self.assertEqual([m.content for m in storage.messages], ["查查"])
         from xagent.integrations.api.chat_service import collect_chat_response
         replay = await collect_chat_response(agent.chat_events(**options, stream=False))
-        self.assertEqual(replay["reply"], "我去查一下")
+        self.assertEqual(replay["reply"], "")
         self.assertEqual(len(model.calls), 1)
 
     async def test_non_stream_finish_without_reply_never_emits_text_preamble(self):
@@ -1875,7 +1930,7 @@ class AgentChatFlowTests(unittest.IsolatedAsyncioTestCase):
         with scheduled_delivery_context(context):
             events = [e async for e in agent.chat_events(
                 user_message="Check", user_id="alice", channel="weixin", stream=False)]
-        self.assertEqual([e["phase"] for e in events if e["type"] == "message_done"], ["preface"])
+        self.assertEqual([e["phase"] for e in events if e["type"] == "message_done"], [])
         self.assertEqual(events[-1]["output"], "silent")
 
         async def replay():
@@ -1890,10 +1945,10 @@ class AgentChatFlowTests(unittest.IsolatedAsyncioTestCase):
             (workspace / "report.txt").write_text("result")
             storage = InMemoryMessageStorage()
             model = SnapshotModelClient([
-                (ReplyType.TOOL_CALL, [FakeToolCall(name="attach_artifact", arguments='{"path":"report.txt"}')]),
+                (ReplyType.TOOL_CALL, [FakeToolCall(name="send_file", arguments='{"path":"report.txt"}')]),
                 (ReplyType.TOOL_CALL, [FakeToolCall(name="finish_without_reply", arguments="{}")]),
             ])
-            agent = self._vision_agent(workspace, storage, model, [create_attach_artifact_tool(workspace_dir=tmpdir)])
+            agent = self._vision_agent(workspace, storage, model, [create_send_file_tool(workspace_dir=tmpdir)])
             opts = dict(user_message="Send just the file", user_id="alice", channel="weixin", event_id="report", stream=True)
             events = [e async for e in agent.chat_events(**opts)]
             messages = [e for e in events if e["type"] == "message_done"]
@@ -1982,13 +2037,13 @@ class AgentChatFlowTests(unittest.IsolatedAsyncioTestCase):
         }
         tool_result = ToolDisplayResult(
             content="",
-            description="[Artifact attached by tool `attach_artifact` and displayed to user.]",
+            description="[Artifact attached by tool `send_file` and displayed to user.]",
             attachments=[attachment],
         )
         model_client = CapturingStreamingModelClient([
             [
                 ModelStreamEvent(type="tool_calls", tool_calls=[
-                    ChatToolCall(call_id="call-1", name="attach_artifact", arguments="{}")
+                    ChatToolCall(call_id="call-1", name="send_file", arguments="{}")
                 ]),
             ],
             [ModelStreamEvent(type="text", delta="The processed image is ready.")],
@@ -2483,7 +2538,7 @@ class AgentChatFlowTests(unittest.IsolatedAsyncioTestCase):
                 workspace,
                 storage,
                 model_client,
-                [create_see_image_tool(workspace_dir=str(workspace))],
+                [create_view_image_tool(workspace_dir=str(workspace))],
             )
 
             events = [
@@ -2523,11 +2578,11 @@ class AgentChatFlowTests(unittest.IsolatedAsyncioTestCase):
             args = dict(action="call", device_id="mac-test", capability="shell", params=params)
             client = SnapshotModelClient([
                 (ReplyType.TOOL_CALL, [FakeToolCall("device", json.dumps(args), call_id="files")]),
-                (ReplyType.TOOL_CALL, [FakeToolCall("attach_artifact", '{"path":"report.txt"}', call_id="send")]),
+                (ReplyType.TOOL_CALL, [FakeToolCall("send_file", '{"path":"report.txt"}', call_id="send")]),
                 (ReplyType.SIMPLE_REPLY, "Done"),
             ])
             agent = self._vision_agent(workspace, InMemoryMessageStorage(), client, [
-                create_device_tool(service), create_attach_artifact_tool(workspace_dir=str(workspace)),
+                create_device_tool(service), create_send_file_tool(workspace_dir=str(workspace)),
             ])
             events = [event async for event in agent.chat_events(user_message="Inspect images and send report", user_id="alice")]
             service.call.assert_awaited_once()
@@ -2541,7 +2596,7 @@ class AgentChatFlowTests(unittest.IsolatedAsyncioTestCase):
             sent = [a["path"] for e in events if e.get("type") == "message_done" for a in e.get("attachments", [])]
             self.assertEqual(sent, ["report.txt"])
 
-    async def test_chat_events_see_image_opens_stored_file_on_followup(self):
+    async def test_chat_events_view_image_opens_stored_file_on_followup(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             workspace = Path(tmpdir).resolve()
             self._write_png(workspace / "assets" / "shot.png")
@@ -2555,7 +2610,7 @@ class AgentChatFlowTests(unittest.IsolatedAsyncioTestCase):
             ])
             model_client = SnapshotModelClient([
                 (ReplyType.TOOL_CALL, [FakeToolCall(
-                    name="see_image",
+                    name="view_image",
                     arguments='{"path": "assets/shot.png"}',
                 )]),
                 (ReplyType.SIMPLE_REPLY, "The label says login."),
@@ -2564,7 +2619,7 @@ class AgentChatFlowTests(unittest.IsolatedAsyncioTestCase):
                 workspace,
                 storage,
                 model_client,
-                [create_see_image_tool(workspace_dir=str(workspace))],
+                [create_view_image_tool(workspace_dir=str(workspace))],
             )
 
             events = [
@@ -2581,7 +2636,7 @@ class AgentChatFlowTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(second_urls), 1)
             self.assertTrue(second_urls[0].startswith("data:image/"))
             self.assertTrue(any(
-                event.get("type") == "tool_call" and event.get("name") == "see_image"
+                event.get("type") == "tool_call" and event.get("name") == "view_image"
                 for event in events
             ))
             done_contents = [
@@ -2593,14 +2648,14 @@ class AgentChatFlowTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(any("Image is now visible" in content for content in done_contents))
             self.assertFalse(any("login form" in content for content in done_contents))
 
-    async def test_chat_events_attach_artifact_does_not_put_pixels_on_the_model(self):
+    async def test_chat_events_send_file_does_not_put_pixels_on_the_model(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             workspace = Path(tmpdir).resolve()
             self._write_png(workspace / "assets" / "shot.png")
             storage = InMemoryMessageStorage()
             model_client = SnapshotModelClient([
                 (ReplyType.TOOL_CALL, [FakeToolCall(
-                    name="attach_artifact",
+                    name="send_file",
                     arguments='{"path": "assets/shot.png"}',
                 )]),
                 (ReplyType.SIMPLE_REPLY, "Here is the screenshot."),
@@ -2609,7 +2664,7 @@ class AgentChatFlowTests(unittest.IsolatedAsyncioTestCase):
                 workspace,
                 storage,
                 model_client,
-                [create_attach_artifact_tool(workspace_dir=str(workspace))],
+                [create_send_file_tool(workspace_dir=str(workspace))],
             )
 
             events = [
@@ -2635,17 +2690,17 @@ class AgentChatFlowTests(unittest.IsolatedAsyncioTestCase):
                 storage = InMemoryMessageStorage()
                 model_client = SnapshotModelClient([
                     (ReplyType.TOOL_CALL, [FakeToolCall(
-                        name="see_image", call_id="view", arguments='{"path": "assets/shot.png"}',
+                        name="view_image", call_id="view", arguments='{"path": "assets/shot.png"}',
                     )]),
                     (ReplyType.TOOL_CALL, [FakeToolCall(
-                        name="attach_artifact", call_id="deliver",
+                        name="send_file", call_id="deliver",
                         arguments='{"path": "assets/shot.png", "caption": "刚拍的"}',
                     )]),
                     (ReplyType.SIMPLE_REPLY, "图片中有一张桌子。"),
                 ])
                 agent = self._vision_agent(workspace, storage, model_client, [
-                    create_see_image_tool(workspace_dir=str(workspace)),
-                    create_attach_artifact_tool(workspace_dir=str(workspace)),
+                    create_view_image_tool(workspace_dir=str(workspace)),
+                    create_send_file_tool(workspace_dir=str(workspace)),
                 ])
                 events = [event async for event in Agent.chat_events(
                     agent, user_message="拍张照片并描述画面", user_id="alice",
@@ -2683,16 +2738,16 @@ class AgentChatFlowTests(unittest.IsolatedAsyncioTestCase):
             storage = InMemoryMessageStorage()
             model_client = SnapshotModelClient([
                 (ReplyType.TOOL_CALL, [FakeToolCall(
-                    name="attach_artifact", call_id="first", arguments='{"path": "first.txt"}',
+                    name="send_file", call_id="first", arguments='{"path": "first.txt"}',
                 )]),
                 (ReplyType.TOOL_CALL, [
-                    FakeToolCall(name="attach_artifact", call_id="repeat", arguments='{"path": "first.txt"}'),
-                    FakeToolCall(name="attach_artifact", call_id="second", arguments='{"path": "second.txt"}'),
+                    FakeToolCall(name="send_file", call_id="repeat", arguments='{"path": "first.txt"}'),
+                    FakeToolCall(name="send_file", call_id="second", arguments='{"path": "second.txt"}'),
                 ]),
                 (ReplyType.SIMPLE_REPLY, "Both reports are attached."),
             ])
             agent = self._vision_agent(workspace, storage, model_client, [
-                create_attach_artifact_tool(workspace_dir=str(workspace)),
+                create_send_file_tool(workspace_dir=str(workspace)),
             ])
             events = [event async for event in Agent.chat_events(agent, user_message="Send both reports", user_id="alice")]
 
@@ -2708,7 +2763,7 @@ class AgentChatFlowTests(unittest.IsolatedAsyncioTestCase):
                 workspace = Path(tmpdir).resolve()
                 (workspace / "report.txt").write_text("report")
                 responses = [(ReplyType.TOOL_CALL, [FakeToolCall(
-                    name="attach_artifact", arguments='{"path": "report.txt"}',
+                    name="send_file", arguments='{"path": "report.txt"}',
                 )])]
                 if continuation == "error":
                     responses.append((ReplyType.ERROR, ModelErrorEvent(code="model_call_failed", message="failed")))
@@ -2717,7 +2772,7 @@ class AgentChatFlowTests(unittest.IsolatedAsyncioTestCase):
                 storage = InMemoryMessageStorage()
                 model_client = SnapshotModelClient(responses)
                 agent = self._vision_agent(workspace, storage, model_client, [
-                    create_attach_artifact_tool(workspace_dir=str(workspace)),
+                    create_send_file_tool(workspace_dir=str(workspace)),
                 ])
                 events = []
                 async for event in Agent.chat_events(
@@ -2808,14 +2863,14 @@ class ToolExecutorTransientTests(unittest.IsolatedAsyncioTestCase):
             }
 
         executor = ToolExecutor(
-            tool_manager=FakeToolManager(tools={"attach_artifact": attach}),
+            tool_manager=FakeToolManager(tools={"send_file": attach}),
             message_storage=InMemoryMessageStorage(),
             client=None,
         )
 
-        tool_message, display_result = await executor.execute_single(FakeToolCall(name="attach_artifact"))
+        tool_message, display_result = await executor.execute_single(FakeToolCall(name="send_file"))
 
-        self.assertIn("Artifact attached by tool `attach_artifact`", tool_message["content"])
+        self.assertIn("Artifact attached by tool `send_file`", tool_message["content"])
         self.assertIsNotNone(display_result)
         self.assertEqual(display_result.content, "")
         self.assertEqual(display_result.attachments[0]["kind"], "file")

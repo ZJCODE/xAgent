@@ -22,14 +22,13 @@ def create_search_memory_tool(memory, is_enabled=True, message_storage=None, not
 
     @function_tool(
         name="search_memory", retry_safety="read_only",
-        description="Find unknown references across conversations, diary, notes and portraits. "
-                    "Use sufficient excerpts directly. For a known diary date use read_memory first.",
+        description="Search messages, diaries, notes and relationship profiles.",
         param_descriptions={
-            "query": "Literal content terms (OR). Put time filters in date only.",
-            "limit": "Default 5, maximum 20.",
-            "person": "Name or ID for messages and portraits.",
+            "query": "Up to 32 literal terms, matched with OR.",
+            "limit": "1–20 results. Default 5.",
+            "person": "Name or ID for messages and profiles.",
             "date": "Local YYYY, YYYY-MM, YYYY-MM-DD or inclusive 'start to end'.",
-            "cursor": "Use next_cursor only if more evidence is needed.",
+            "cursor": "Pagination offset from next_cursor.",
         },
     )
     async def search_memory(
@@ -57,11 +56,15 @@ def create_search_memory_tool(memory, is_enabled=True, message_storage=None, not
 def create_read_memory_tool(access: MemoryAccess):
     @function_tool(
         name="read_memory", retry_safety="read_only",
-        description="Open a known ref directly. For a day recap start with its diary alone. "
-                    "Private diary browsing accepts diary:recent, diary:2026-08-09, diary:2026-W32, "
-                    "diary:2026-08, diary:2026 or diary:2026-08-01 to 2026-08-07.",
-        param_descriptions={"ref": "Exact ref from context/search or notes:title:Exact Title.",
-                            "cursor": "Use next_cursor only if more evidence is needed."},
+        description="Read a memory by reference or a diary by date.",
+        param_descriptions={
+            "ref": (
+                "Exact ref, notes:title:TITLE or diary:PERIOD "
+                "(recent, YYYY, YYYY-MM, YYYY-Www, YYYY-MM-DD or start to end)."
+            ),
+            "limit": "1–20 entries. Default 7.",
+            "cursor": "Pagination offset from next_cursor.",
+        },
     )
     async def read_memory(ref: str, limit: int = 7, cursor: int = 0) -> dict:
         if not isinstance(ref, str) or not ref or len(ref) > 512:

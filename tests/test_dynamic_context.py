@@ -187,7 +187,7 @@ class RecallTests(unittest.IsolatedAsyncioTestCase):
             AsyncMock(return_value=""), AsyncMock(return_value="speaker-card"),
             lambda: "", AsyncMock(return_value=WorkingContextView("work-state", 1)), lambda names: "",
             SimpleNamespace(get_recent_context=AsyncMock(return_value="daily-entry")), 12, False,
-            ToolManager(), None, 1024, {})
+            ToolManager(), None, 1024, ())
         request = ContextRequest(self.handler, current, "a", metrics=report)
         result = str((await builder.build(request))[-1])
         for value in ("unique-806", "fresh-123", "daily-entry", "speaker-card", "work-state"):
@@ -250,7 +250,7 @@ class RecallTests(unittest.IsolatedAsyncioTestCase):
             AsyncMock(return_value=""), AsyncMock(return_value=""),
             lambda: "", AsyncMock(return_value=WorkingContextView()), lambda names: "",
             SimpleNamespace(get_recent_context=AsyncMock(return_value="")), 10, False,
-            ToolManager(), None, 1024, {})
+            ToolManager(), None, 1024, ())
         self.handler.get_recent_messages = AsyncMock(return_value=[current])
         result = await builder.build(request)
         self.assertIn("archived evidence", str(result[-1]))
@@ -457,7 +457,7 @@ class RecallTests(unittest.IsolatedAsyncioTestCase):
             AsyncMock(return_value=""), AsyncMock(return_value=""), lambda: "",
             compactor.view_for_turn, lambda names: "",
             SimpleNamespace(get_recent_context=AsyncMock(return_value="daily-entry")), 12, False,
-            ToolManager(), None, 1024, {})
+            ToolManager(), None, 1024, ())
         first = str((await builder.build(ContextRequest(self.handler, current, "a")))[-1])
         await compactor.wait_for_refresh()
         for value in [*gap, "earlier-summary", "room-detail", "[speaker=b]", "[channel=voice]",
@@ -570,7 +570,7 @@ class RecallTests(unittest.IsolatedAsyncioTestCase):
         private = AsyncMock(side_effect=AssertionError("private context accessed"))
         builder = ContextBuilder(private, private, lambda: "", private, lambda names: "",
                                  SimpleNamespace(relationship_store=store, get_recent_context=private),
-                                 12, False, ToolManager(), None, 1024, {})
+                                 12, False, ToolManager(), None, 1024, ())
         request = ContextRequest(self.handler, current, "a", metrics=report)
         output = str((await builder.build(request))[-1])
         for expected in ("Lin", "project lead", "room quote", "private_background", "private-card"):

@@ -38,6 +38,18 @@ class AgentInfoToolsTests(unittest.IsolatedAsyncioTestCase):
     def write_config(self):
         (self.agent_dir / "config.yaml").write_text(yaml.safe_dump(self.config), encoding="utf-8")
 
+    def test_legacy_python_factories_expose_only_current_tool_names(self):
+        from xagent.core.tooling.manager import ToolManager
+        from xagent.tools import (
+            create_attach_artifact_tool, create_see_image_tool,
+            create_send_file_tool, create_view_image_tool,
+        )
+
+        factories = (create_attach_artifact_tool, create_see_image_tool, create_send_file_tool, create_view_image_tool)
+        manager = ToolManager([create(workspace_dir=str(self.agent_dir)) for create in factories])
+        self.assertEqual(manager.select_tool_names(), ["send_file", "view_image"])
+        self.assertEqual(manager.select_tool_names(channel="voice"), ["view_image"])
+
     def web(self):
         return WebClientServer(
             static_dir=WEB_FIXTURE,
@@ -54,7 +66,11 @@ class AgentInfoToolsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 200)
         info = response.json()
         self.assertEqual(info["tools_source"], "configured")
-        self.assertTrue({"run_command", "manage_scheduled_tasks", "read_skill", "search_memory", "read_memory", "see_image"}.issubset(info["tools"]))
+        self.assertTrue({
+            "run_command", "manage_scheduled_tasks", "read_skill", "search_memory",
+            "read_memory", "view_image", "send_file",
+        }.issubset(info["tools"]))
+        self.assertFalse({"attach_artifact", "see_image"}.intersection(info["tools"]))
         self.assertNotIn("web_search", info["tools"])
         self.assertNotIn("generate_image", info["tools"])
         ensure.assert_not_called()

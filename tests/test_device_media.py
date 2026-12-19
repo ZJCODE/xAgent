@@ -23,7 +23,7 @@ from xagent.integrations.devices.service import AttachmentReference, CallRequest
 from xagent.interfaces.server.device_routes import register_device_routes
 from xagent.schemas.attachment import normalize_attachment
 from xagent.tools.device_tool import create_device_tool
-from xagent.tools.see_image_tool import create_see_image_tool
+from xagent.tools.see_image_tool import create_view_image_tool
 from tests.test_device_execution import FakeSocket, manifest
 
 
@@ -83,7 +83,7 @@ class DeviceMediaTests(IsolatedAsyncioTestCase):
             self.assertEqual(normalize_attachment(attachment)["source_device_id"], "desk")
             self.assertEqual(attachment["mime_type"], mime)
             if mime.startswith("image/"):
-                tool = create_see_image_tool(workspace_dir=str(self.root / "workspace"))
+                tool = create_view_image_tool(workspace_dir=str(self.root / "workspace"))
                 self.assertEqual((await tool(path=attachment["path"]))["status"], "ok")
 
     async def test_replay_and_conflicts_do_not_overwrite(self):

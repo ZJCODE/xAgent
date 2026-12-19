@@ -113,7 +113,7 @@ Then include the completed reference in a result or event:
 
 Defaults: PNG/JPEG/WebP images up to 10 MiB, other files up to 50 MiB; at most 8 attachments and 200 MiB per result/event; one upload per device, four per Agent. Uploads have a 60-second total deadline and 15-second idle deadline. Limits can be configured in \`devices.media\`. References must belong to this device's current pairing. Devices cannot choose a workspace path or arbitrary attachment URL.
 
-The Agent receives stored attachment metadata and can choose to inspect images with \`see_image\` or deliver files with \`attach_artifact\`. Uploading and reporting an environmental event do not start a chat turn or automatically send anything to users. Ask the Agent to use \`timeout_seconds=90\` when calling a capture capability so its deadline covers capture, upload, and the final result.
+The Agent receives stored attachment metadata and can choose to inspect images with \`view_image\` or deliver files with \`send_file\`. Uploading and reporting an environmental event do not start a chat turn or automatically send anything to users. Ask the Agent to use \`timeout_seconds=90\` when calling a capture capability so its deadline covers capture, upload, and the final result.
 
 ### 6. Device voice: microphone and speaker (optional)
 

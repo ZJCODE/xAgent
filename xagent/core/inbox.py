@@ -116,6 +116,7 @@ class InboxItem:
 class PendingSteer:
     content: str
     metadata: Dict[str, Any]
+    received_at: float  # Monotonic queue time, never persisted.
 
 
 class AgentInbox:
@@ -261,7 +262,7 @@ class AgentInbox:
         if channel == "weixin" and self._current.account_id != (metadata or {}).get("account_id"):
             return False
         self.request_version += 1
-        self._steering.append(PendingSteer(text, metadata or {}))
+        self._steering.append(PendingSteer(text, metadata or {}, received_at=time.monotonic()))
         return True
 
     def close_steering(self) -> bool:

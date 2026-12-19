@@ -27,7 +27,7 @@ from ..integrations.langfuse import ObservabilityRuntime, create_observability_r
 from ..integrations.devices.config import DeviceConfig
 from ..integrations.devices.service import DeviceService
 from ..tools import (
-    create_attach_artifact_tool,
+    create_send_file_tool,
     create_device_tool,
     create_read_skill_tool,
     create_schedule_task_tool,
@@ -269,7 +269,7 @@ class BaseAgentRunner:
         factories = {
             "run_command": lambda: create_workspace_run_command_tool(default_working_directory=workspace),
             "manage_scheduled_tasks": lambda: create_schedule_task_tool(tasks_dir=str(self.tasks_dir)),
-            "attach_artifact": lambda: create_attach_artifact_tool(workspace_dir=workspace),
+            "send_file": lambda: create_send_file_tool(workspace_dir=workspace),
             "web_fetch": create_web_fetch_tool,
         }
         search = agent_cfg.get("search") or {}

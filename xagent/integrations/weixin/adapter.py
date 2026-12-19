@@ -674,6 +674,13 @@ class WeixinAdapter:
                                 attachments = self._outbound_attachments_from_event(event)
                                 if not text and not attachments:
                                     continue
+                                if event.get("phase") == "preface":
+                                    await self._send_text(
+                                        user_id=user_id, context_token=context_token, text=text,
+                                        stable_key=f"{source_message_id or 'message'}:{sent_count}", receipt=receipt,
+                                    )
+                                    delivered_reply = True
+                                    continue
                                 await self._send_text_and_attachments(
                                     user_id=user_id, context_token=context_token,
                                     content=text, attachments=attachments,

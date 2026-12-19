@@ -17,26 +17,19 @@ from xagent.utils.tool_decorator import function_tool
 SEE_IMAGE_TYPE = "see_image"
 
 
-def create_see_image_tool(*, workspace_dir: str):
+def create_view_image_tool(*, workspace_dir: str):
     """Create a tool that requests vision input for a workspace image."""
     workspace_root = Path(workspace_dir).expanduser().resolve()
 
     @function_tool(
         retry_safety="read_only",
-        name="see_image",
-        description=(
-            "Open an existing workspace image so you can see it on this turn. "
-            "Skip if already visible and unchanged. "
-            "This does not describe the image and does not send it to the user; "
-            "use attach_artifact to deliver a file."
-        ),
+        name="view_image",
+        description="View a workspace image without sending it.",
         param_descriptions={
-            "path": (
-                "Workspace-relative path, workspace blob URL, or absolute path inside the workspace."
-            ),
+            "path": "Workspace path (relative or absolute) or workspace blob URL.",
         },
     )
-    async def see_image(path: str) -> dict:
+    async def view_image(path: str) -> dict:
         resolved_path = resolve_workspace_file_path(path, workspace_root)
         if resolved_path is None:
             return _see_image_error("Image path must stay inside the workspace")
@@ -61,7 +54,11 @@ def create_see_image_tool(*, workspace_dir: str):
             "size_bytes": len(image_bytes),
         }
 
-    return see_image
+    return view_image
+
+
+# Keep existing Python imports working without advertising a second tool.
+create_see_image_tool = create_view_image_tool
 
 
 def is_see_image_result(result: Any) -> bool:

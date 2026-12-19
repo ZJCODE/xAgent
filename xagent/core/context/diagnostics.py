@@ -4,7 +4,7 @@ import json
 import logging
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from time import perf_counter, time
+from time import monotonic, perf_counter, time
 
 logger = logging.getLogger(__name__)
 _active = ContextVar("xagent_usage", default=None)
@@ -39,14 +39,19 @@ def provider_request():
             state.timing.add_usage(state.target)
         for key in _TOTALS:
             state.target.pop(key, None)
+        state.target.pop("provider_reasoning", None)
         state.counts.clear()
     state.started = True
+    if state.timing is not None:
+        state.timing.current["attempts"] += 1
 
 
 async def measured(events, target, timing=None):
     """Scope usage to one iterator step, even when the caller switches tasks."""
     iterator = aiter(events)
     state = _Usage(target, timing)
+    if timing is not None:
+        timing.start_round()
     try:
         while True:
             token = _active.set(state)
@@ -59,6 +64,8 @@ async def measured(events, target, timing=None):
                 _active.reset(token)
                 if timing is not None:
                     timing.model_seconds += perf_counter() - start
+            if timing is not None and getattr(event, "delta", None):
+                timing.current.setdefault("first_text_ms", round(timing.model_seconds * 1000, 2))
             yield event
     finally:
         close = getattr(iterator, "aclose", None)
@@ -71,10 +78,23 @@ def _count(obj, name):
     return value if type(value) is int and value >= 0 else None
 
 
+def provider_tool_delta():
+    """First tool fragment, without retaining provider IDs or arguments."""
+    state = _active.get()
+    if state is not None and state.timing is not None:
+        timing = state.timing
+        if "first_tool_ms" not in timing.current:
+            timing.current["first_tool_ms"] = round((perf_counter() - timing.round_start) * 1000, 2)
+
+
 def provider_usage(usage):
     """Merge cumulative snapshots, retaining fields omitted by later stream events."""
     state = _active.get()
-    if state is None or usage is None:
+    if state is None:
+        return
+    if state.timing is not None and "first_event_ms" not in state.timing.current:
+        state.timing.current["first_event_ms"] = round((perf_counter() - state.timing.round_start) * 1000, 2)
+    if usage is None:
         return
     counts, target = state.counts, state.target
     for key in ("input_tokens", "prompt_tokens", "output_tokens", "completion_tokens",
@@ -85,6 +105,11 @@ def provider_usage(usage):
         details = usage.get(key) if isinstance(usage, dict) else getattr(usage, key, None)
         if (value := _count(details, "cached_tokens")) is not None:
             counts["cached_tokens"] = value
+
+    for key in ("output_tokens_details", "completion_tokens_details"):
+        details = usage.get(key) if isinstance(usage, dict) else getattr(usage, key, None)
+        if (value := _count(details, "reasoning_tokens")) is not None:
+            target["provider_reasoning"] = value
 
     # Anthropic reports cache reads and writes separately from regular input.
     if "input_tokens" in counts:
@@ -101,6 +126,29 @@ def provider_usage(usage):
         target["provider_output"] = outputs
 
 
+@dataclass
+class TurnClock:
+    """Live conversation timing. Only relative whole seconds reach the model."""
+
+    admitted_at: float
+    last_update_at: float | None = None
+    last_user_message_at: float | None = None
+
+    def mark_update(self):
+        self.last_update_at = monotonic()
+
+    def snapshot(self) -> str:
+        now = monotonic()
+        elapsed = max(0, int(now - self.admitted_at))
+        since = "none" if self.last_update_at is None else max(0, int(now - self.last_update_at))
+        user_since = elapsed if self.last_user_message_at is None else max(0, int(now - self.last_user_message_at))
+        return (
+            f"\n<turn_context>\n<elapsed_seconds>{elapsed}</elapsed_seconds>\n"
+            f"<last_update_seconds_ago>{since}</last_update_seconds_ago>\n"
+            f"<last_user_message_seconds_ago>{user_since}</last_user_message_seconds_ago>\n</turn_context>"
+        )
+
+
 class TurnTiming:
     """Only counters leave the turn. A repeated request can be intentional."""
 
@@ -109,19 +157,30 @@ class TurnTiming:
         self.report = report
         self.seen = set()
         self.model_seconds = 0
-        report.update(model_ms=[], tool_calls=0, repeat_calls=0, tool_chars=0,
+        self.round_start = self.start
+        self.current = {"attempts": 0}
+        report.update(round_metrics=[], model_ms=[], tool_calls=0, repeat_calls=0, tool_chars=0,
                       tokens_in=None, tokens_out=None, tokens_cached=None, tokens_partial=[])
         self.missing = set()
+
+    def start_round(self):
+        self.round_start = perf_counter()
+        self.current = {"attempts": 0}
 
     def first_text(self):
         self.report.setdefault("first_text_ms", round((perf_counter() - self.start) * 1000))
 
     def finish_model(self):
-        self.report["model_ms"] = [*self.report["model_ms"], round(self.model_seconds * 1000, 2)]
+        self.current["model_ms"] = round(self.model_seconds * 1000, 2)
+        self.report["round_metrics"].append(self.current)
+        self.report["model_ms"].append(self.current["model_ms"])
         self.model_seconds = 0
 
     def add_usage(self, usage):
         """Sum reported counts and flag totals with gaps across attempts."""
+        for key, total in (*_TOTALS.items(), ("provider_reasoning", "tokens_reasoning")):
+            if usage and usage.get(key) is not None:
+                self.current[total] = self.current.get(total, 0) + usage[key]
         for key, total in _TOTALS.items():
             value = usage.get(key) if usage else None
             if value is None:
@@ -132,6 +191,9 @@ class TurnTiming:
                                          if k in self.missing and self.report[k] is not None]
 
     def tools(self, calls, messages):
+        self.current["argument_bytes"] = sum(
+            len(call.arguments.encode(errors="replace")) for call in calls if isinstance(call.arguments, str)
+        )
         for call in calls:
             args = call.arguments
             try:
@@ -154,9 +216,12 @@ class TurnTiming:
 
     def log(self, turn_id):
         r = self.report
+        r["execution_ms"] = round((perf_counter() - self.start) * 1000, 2)
         logger.info("Turn timing turn_id=%s first_text_ms=%s rounds=%s model_ms=%s "
                     "tokens_in=%s tokens_out=%s tokens_cached=%s tokens_partial=%s "
-                    "tool_calls=%s repeat_calls=%s tool_chars=%s",
+                    "tool_calls=%s repeat_calls=%s tool_chars=%s queue_ms=%s build_ms=%s execution_ms=%s final_first_ms=%s round_metrics=%s",
                     turn_id, r.get("first_text_ms"), len(r["model_ms"]), r["model_ms"],
                     r["tokens_in"], r["tokens_out"], r["tokens_cached"], ",".join(r["tokens_partial"]) or "-",
-                    r["tool_calls"], r["repeat_calls"], r["tool_chars"])
+                    r["tool_calls"], r["repeat_calls"], r["tool_chars"],
+                    r.get("queue_ms"), r.get("build_ms"), r["execution_ms"], r.get("final_first_ms"),
+                    r["round_metrics"])

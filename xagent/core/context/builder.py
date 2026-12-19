@@ -9,7 +9,7 @@ from .audience import memory_scope
 from .budget import Budget, ContextOverflow, estimate, fit
 from .sharing import MEMORY_TOOLS, eligible
 from ...schemas import RoleType
-from .diagnostics import record
+from .diagnostics import TurnClock, record
 from .retrieval import recall
 from .room import render_room_profile, room_key, room_profile
 
@@ -35,7 +35,8 @@ class ContextBuilder:
     tool_manager: ToolManager
     workspace_dir: Path | None
     output_tokens: int
-    finish_spec: dict
+    control_specs: tuple[dict, ...]
+    clock: TurnClock | None = None
 
     async def build(self, request: ContextRequest):
         start = perf_counter()
@@ -150,7 +151,10 @@ class ContextBuilder:
             handler=self.memory_handler, existing="\n".join(str(v or "") for v in layers.values()),
         )
         available = Budget.configured().available(
-            [instructions, tool_specs, self.finish_spec], self.output_tokens)
+            [instructions, tool_specs, *self.control_specs], self.output_tokens)
+        if self.clock:
+            # Reserve space before fitting history. Refresh the snapshot at dispatch.
+            available -= estimate([{"role": "system", "content": self.clock.snapshot()}]) + 1
         try:
             iteration_messages, metrics = fit(render, recent_messages, layers, user_msg, available)
         except ContextOverflow:

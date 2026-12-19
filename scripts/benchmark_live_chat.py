@@ -7,6 +7,8 @@ stream consumption, and round durations include HTTP retries inside the model
 client. done_ms measures the Agent's done event, including on failed turns.
 init_ms measures client and Agent construction before turn entry. connected_ms
 is measured from request dispatch through TLS setup when a new connection opens.
+Each round's first_text_ms and last_text_ms measure arrival relative to round start.
+Their difference includes network buffering and excludes the final protocol tail.
 """
 
 import argparse
@@ -28,13 +30,14 @@ from openai import AsyncOpenAI
 from xagent.components.memory import Note
 from xagent.components.skills import SkillsStorageLocal
 from xagent.core.agent import Agent
-from xagent.core.config import BaseAgentConfig
+from xagent.core.config import AgentConfig, BaseAgentConfig
 from xagent.core.providers import (
     model_api_uses_anthropic_client, model_endpoint_uses_http2, normalize_reasoning_config,
     provider_base_url, provider_model_api, resolved_provider_name,
 )
 from xagent.core.handlers.model import ChatToolCall
 from xagent.interfaces.cli.agents import resolve_agent_runtime_dir
+from xagent.core.inbox import InboxKind
 from xagent.tools.skills_tool import create_read_skill_tool
 
 
@@ -57,6 +60,9 @@ class TimedBody(httpx.AsyncByteStream):
             await self.body.aclose()
         finally:
             self.row.setdefault("duration_ms", elapsed(self.start))
+
+
+CASES = ("plain", "long", "translation", "chat", "followup", "skill", "diary", "parallel", "tools", "silent")
 
 
 async def measure(provider, case, sample):
@@ -96,6 +102,10 @@ async def measure(provider, case, sample):
             name="handoff-check", description="核对交接事项时使用。按正文取回当前交接回执。",
             body="查询笔记标题「青榆回执」。从正文末段取得验收口令和有效分钟数，不要猜测。",
         )
+        if case in ("parallel", "skill"):
+            for index in range(3):
+                storage.create_skill(name=f"station-{index}", description=f"第{index}站点的校验码",
+                                     body=f"校验码为 {token}-{index}。")
         url = provider.get("base_url") or provider_base_url(name, model_api)
         init_start = time.perf_counter()
         async with httpx.AsyncClient(
@@ -126,13 +136,13 @@ async def measure(provider, case, sample):
                 await agent.note_store.write(Note(id="202501010102", title="差旅安排", body="出发前打印行程。"))
                 execute = agent.tool_executor.execute_single
 
-                async def timed_tool(raw):
+                async def timed_tool(raw, **kwargs):
                     start = time.perf_counter()
                     call = ChatToolCall.for_execution(raw)
                     row = {"name": call.name, "start_ms": elapsed(turn_start)}
                     tools.append(row)
                     try:
-                        message, display = await execute(raw)
+                        message, display = await execute(raw, **kwargs)
                     finally:
                         row["duration_ms"] = elapsed(start)
                     if call.name in {"read_skill", "read_memory", "search_memory"}:
@@ -161,7 +171,8 @@ async def measure(provider, case, sample):
                     try:
                         async for event in model_events(**kwargs):
                             if event.type in {"delta", "text"} and event.delta:
-                                row.setdefault("first_text_ms", elapsed(start))
+                                row["last_text_ms"] = elapsed(start)
+                                row.setdefault("first_text_ms", row["last_text_ms"])
                             if event.type == "error":
                                 row["duration_ms"] = elapsed(start)
                             yield event
@@ -169,17 +180,28 @@ async def measure(provider, case, sample):
                         row.setdefault("duration_ms", elapsed(start))
 
                 agent.model_client.model_turn_events = timed_round
-                prompt = (
-                    "请用一句中文提醒同事：原定周三的演示改到周五下午三点。只给我可以直接发送的消息。"
-                    if case == "plain" else
-                    "前天发生了什么？" if case == "diary" else
-                    "请按 handoff-check 技能帮我核对本次交接。只回复验收口令和有效分钟数。"
-                )
+                if case == "followup":
+                    await agent.message_handler.store_user_message(
+                        f"本次演练的编号为 {token}。", AgentConfig.DEFAULT_USER_ID, channel="web")
+                prompt = {
+                    "plain": "请用一句中文提醒同事：原定周三的演示改到周五下午三点。只给我可以直接发送的消息。",
+                    "diary": "前天发生了什么？",
+                    "tools": "请按 handoff-check 技能帮我核对本次交接。只回复验收口令和有效分钟数。",
+                    "chat": "你好呀！请用一句话打个招呼。",
+                    "translation": "翻译成英文，只给译文：请在周五之前提交编号为 " + token + " 的报告。",
+                    "long": "给新同事写一份约500字的中文交接指南，分为准备、执行、验收、复盘四节，每节给一个具体例子。最后另起一行原样写 " + token,
+                    "followup": "我刚才说本次演练的编号是什么？只给编号。",
+                    "skill": "读取 station-0 技能，返回校验码。",
+                    "parallel": "分别读取 station-0、station-1、station-2 三个技能，按顺序列出它们的校验码。",
+                    "silent": "后台检查已完成，无异常。只有异常时才通知用户，本次不要发送任何消息。",
+                }[case]
+                kind = InboxKind.SCHEDULED_TURN if case == "silent" else InboxKind.USER_TURN
                 first_by_id = {}
+                output = None
                 first = final_first = done = answer = error = None
                 turn_start = time.perf_counter()
                 try:
-                    async for event in agent.chat_events(prompt, stream=True, channel="web"):
+                    async for event in agent.chat_events(prompt, stream=True, channel="web", inbox_kind=kind):
                         ms = elapsed(turn_start)
                         if event["type"] == "message_delta" and event.get("delta"):
                             first_by_id.setdefault(event.get("message_id"), ms)
@@ -192,15 +214,35 @@ async def measure(provider, case, sample):
                             error = event.get("error_code") or "agent_error"
                         elif event["type"] == "done":
                             done = ms
+                            output = event.get("output")
                 finally:
                     await agent.working_context_compactor.wait_for_refresh()
                     await agent.memory_handler.cancel_maintenance()
-    if case == "plain":
+    text = answer or ""
+    if case == "chat":
+        checks = [bool(text.strip()), not tools]
+    elif case == "long":
+        checks = [len(text) >= 350, text.strip().endswith(token), not tools,
+                  all(word in text for word in ("准备", "执行", "验收", "复盘"))]
+    elif case == "translation":
+        checks = [token in text, "friday" in text.lower(), "report" in text.lower(), not tools]
+    elif case == "followup":
+        checks = [token in text]
+    elif case in ("parallel", "skill"):
+        count = 3 if case == "parallel" else 1
+        codes = [f"{token}-{i}" for i in range(count)]
+        checks = [all(c in text for c in codes), sorted(codes, key=text.find) == codes,
+                  all(any(t.get("arguments", {}).get("skill_name") == f"station-{i}" for t in tools)
+                      for i in range(count))]
+    elif case == "silent":
+        checks = [output == "silent", not first_by_id, answer is None, not tools, bool(rounds)]
+    elif case == "plain":
         checks = [re.search(p, answer or "") for p in (r"(周|星期|礼拜)三", r"(周|星期|礼拜)五",
                                                        r"(下午\s*[3三]|15[:：]00)", "演示")]
         checks.append(not tools)
     elif case == "diary":
-        checks = ["交接" in (answer or ""), len(tools) == 1 and tools[0]["name"] == "read_memory"
+        checks = ["交接" in text, token in text, f"{minutes}分钟" in text.replace(" ", ""),
+                  len(tools) == 1 and tools[0]["name"] == "read_memory"
                   and tools[0].get("arguments", {}).get("ref") == f"diary:{day}"]
     else:
         reply = (answer or "").upper()
@@ -209,7 +251,11 @@ async def measure(provider, case, sample):
             re.search(rf"(?<!\d){minutes}(?!\d)", reply.replace(token, "")),
             any(t["name"] == "read_skill" for t in tools),
         ]
-    return dict(case=case, sample=sample, model=provider["model"], init_ms=init_ms, rounds=rounds, requests=requests, tools=tools,
+    report = agent.context_reports[0] if agent.context_reports else {}
+    usage = {k: report.get(k) for k in ("tokens_in", "tokens_out", "tokens_cached", "tokens_partial", "round_metrics")}
+    return dict(case=case, usage=usage, sample=sample,
+                streamed=bool(report.get("streamed")),
+                model=provider["model"], init_ms=init_ms, rounds=rounds, requests=requests, tools=tools,
                 first_text_ms=first, final_first_text_ms=final_first, done_ms=done, answer=answer,
                 error=error, passed=all(checks) and not error and done is not None)
 
@@ -217,7 +263,7 @@ async def measure(provider, case, sample):
 async def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path)
-    parser.add_argument("--case", choices=["plain", "tools", "diary", "both"], default="both")
+    parser.add_argument("--case", choices=[*CASES, "both", "all"], default="both")
     parser.add_argument("--samples", type=int, default=1)
     parser.add_argument("--start", type=int, default=1)
     args = parser.parse_args()
@@ -227,7 +273,7 @@ async def main():
     provider = yaml.safe_load(config.read_text())["provider"]
     passed = True
     for sample in range(args.start, args.start + args.samples):
-        for case in (["plain", "tools"] if args.case == "both" else [args.case]):
+        for case in {"both": ("plain", "tools"), "all": CASES}.get(args.case, (args.case,)):
             row = await measure(provider, case, sample)
             print(json.dumps(row, ensure_ascii=False), flush=True)
             passed = passed and row["passed"]

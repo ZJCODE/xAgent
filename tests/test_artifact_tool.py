@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from xagent.tools.artifact_tool import create_attach_artifact_tool
+from xagent.tools.artifact_tool import create_send_file_tool
 from xagent.utils.image_utils import workspace_blob_url
 
 
@@ -13,7 +13,7 @@ class AttachArtifactToolTests(unittest.IsolatedAsyncioTestCase):
             image = workspace / "assets" / "generated" / "images" / "result.png"
             image.parent.mkdir(parents=True)
             image.write_bytes(b"\x89PNG\r\n\x1a\nimage")
-            tool = create_attach_artifact_tool(workspace_dir=str(workspace))
+            tool = create_send_file_tool(workspace_dir=str(workspace))
 
             result = await tool(path="assets/generated/images/result.png", caption="Processed")
 
@@ -30,7 +30,7 @@ class AttachArtifactToolTests(unittest.IsolatedAsyncioTestCase):
             report = workspace / "reports" / "out.pdf"
             report.parent.mkdir(parents=True)
             report.write_bytes(b"%PDF")
-            tool = create_attach_artifact_tool(workspace_dir=str(workspace))
+            tool = create_send_file_tool(workspace_dir=str(workspace))
 
             result = await tool(path=workspace_blob_url("reports/out.pdf"))
 
@@ -44,7 +44,7 @@ class AttachArtifactToolTests(unittest.IsolatedAsyncioTestCase):
             workspace = Path(tmpdir).resolve()
             file_path = workspace / "notes.txt"
             file_path.write_text("hello", encoding="utf-8")
-            tool = create_attach_artifact_tool(workspace_dir=str(workspace))
+            tool = create_send_file_tool(workspace_dir=str(workspace))
 
             result = await tool(path=str(file_path))
 
@@ -58,7 +58,7 @@ class AttachArtifactToolTests(unittest.IsolatedAsyncioTestCase):
             directory.mkdir()
             outside = Path(tmpdir).parent / "outside.txt"
             outside.write_text("no", encoding="utf-8")
-            tool = create_attach_artifact_tool(workspace_dir=str(workspace))
+            tool = create_send_file_tool(workspace_dir=str(workspace))
 
             missing = await tool(path="missing.png")
             directory_result = await tool(path="dir")

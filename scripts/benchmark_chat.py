@@ -44,7 +44,7 @@ class OfflineCompletions:
         async def chunks():
             if self.delay:
                 await asyncio.sleep(self.delay)
-            yield {"choices": [{"delta": delta}]}
+            yield {"choices": [{"delta": delta, "finish_reason": "tool_calls" if "tool_calls" in delta else "stop"}]}
 
         return chunks()
 

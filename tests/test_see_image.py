@@ -10,7 +10,7 @@ from xagent.core.config import AgentConfig
 from xagent.core.handlers.message import MessageHandler
 from xagent.core.tooling.executor import ToolExecutor
 from xagent.core.tooling.manager import ToolManager
-from xagent.tools.see_image_tool import create_see_image_tool, see_image_observation
+from xagent.tools.see_image_tool import create_view_image_tool, see_image_observation
 from xagent.utils.image_utils import (
     extract_workspace_image_paths_from_text,
     workspace_blob_url,
@@ -39,7 +39,7 @@ class SeeImageToolTests(unittest.IsolatedAsyncioTestCase):
             workspace = Path(tmpdir).resolve()
             image = workspace / "assets" / "shot.png"
             _write_png(image)
-            tool = create_see_image_tool(workspace_dir=str(workspace))
+            tool = create_view_image_tool(workspace_dir=str(workspace))
 
             result = await tool(path="assets/shot.png")
 
@@ -58,7 +58,7 @@ class SeeImageToolTests(unittest.IsolatedAsyncioTestCase):
             (workspace / "notes.txt").write_text("hello", encoding="utf-8")
             outside = Path(tmpdir).parent / "outside.png"
             _write_png(outside)
-            tool = create_see_image_tool(workspace_dir=str(workspace))
+            tool = create_view_image_tool(workspace_dir=str(workspace))
 
             (workspace / "pics").mkdir()
             missing = await tool(path="missing.png")
@@ -156,7 +156,7 @@ class SeeImageInjectTests(unittest.IsolatedAsyncioTestCase):
             workspace = Path(tmpdir).resolve()
             image = workspace / "assets" / "shot.png"
             _write_png(image)
-            tool = create_see_image_tool(workspace_dir=str(workspace))
+            tool = create_view_image_tool(workspace_dir=str(workspace))
             executor = ToolExecutor(
                 tool_manager=ToolManager(tools=[tool]),
                 message_storage=None,
@@ -166,7 +166,7 @@ class SeeImageInjectTests(unittest.IsolatedAsyncioTestCase):
             executor.begin_see_image_turn(already_visible=0)
 
             class Call:
-                name = "see_image"
+                name = "view_image"
                 arguments = '{"path": "assets/shot.png"}'
                 id = "call-1"
 
@@ -182,7 +182,7 @@ class SeeImageInjectTests(unittest.IsolatedAsyncioTestCase):
             workspace = Path(tmpdir).resolve()
             for name in ("a.png", "b.png", "c.png", "d.png"):
                 _write_png(workspace / "assets" / name)
-            tool = create_see_image_tool(workspace_dir=str(workspace))
+            tool = create_view_image_tool(workspace_dir=str(workspace))
             executor = ToolExecutor(
                 tool_manager=ToolManager(tools=[tool]),
                 message_storage=None,
@@ -193,7 +193,7 @@ class SeeImageInjectTests(unittest.IsolatedAsyncioTestCase):
 
             def _call(idx: int, rel: str):
                 return type("Call", (), {
-                    "name": "see_image",
+                    "name": "view_image",
                     "arguments": json.dumps({"path": rel}),
                     "id": f"call-{idx}",
                 })()
@@ -221,7 +221,7 @@ class SeeImageInjectTests(unittest.IsolatedAsyncioTestCase):
     async def test_executor_surfaces_see_image_error_as_text(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             workspace = Path(tmpdir).resolve()
-            tool = create_see_image_tool(workspace_dir=str(workspace))
+            tool = create_view_image_tool(workspace_dir=str(workspace))
             executor = ToolExecutor(
                 tool_manager=ToolManager(tools=[tool]),
                 message_storage=None,
@@ -231,7 +231,7 @@ class SeeImageInjectTests(unittest.IsolatedAsyncioTestCase):
             executor.begin_see_image_turn(already_visible=0)
 
             class Call:
-                name = "see_image"
+                name = "view_image"
                 arguments = '{"path": "assets/missing.png"}'
                 id = "call-1"
 
@@ -354,13 +354,13 @@ class SeeImageInjectTests(unittest.IsolatedAsyncioTestCase):
 
 
 class SeeImageBindingTests(unittest.TestCase):
-    def test_agent_binds_see_image_only_when_vision_is_on(self):
+    def test_agent_binds_view_image_only_when_vision_is_on(self):
         with tempfile.TemporaryDirectory() as vision_dir, tempfile.TemporaryDirectory() as blind_dir:
             with_vision = Agent(client=object(), workspace=vision_dir, supports_vision=True)
             without_vision = Agent(client=object(), workspace=blind_dir, supports_vision=False)
 
-            self.assertIn("see_image", with_vision.tools)
-            self.assertNotIn("see_image", without_vision.tools)
+            self.assertIn("view_image", with_vision.tools)
+            self.assertNotIn("view_image", without_vision.tools)
 
 
 if __name__ == "__main__":

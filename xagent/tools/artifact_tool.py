@@ -13,23 +13,19 @@ from xagent.utils.tool_decorator import function_tool
 ARTIFACT_ATTACHMENT_TYPE = "artifact_attachment"
 
 
-def create_attach_artifact_tool(*, workspace_dir: str):
+def create_send_file_tool(*, workspace_dir: str):
     """Create a tool that registers a workspace file for user delivery."""
     workspace_root = Path(workspace_dir).expanduser().resolve()
 
     @function_tool(
-        name="attach_artifact",
-        description=(
-            "Deliver an existing workspace file as a structured attachment."
-        ),
+        name="send_file",
+        description="Send a workspace file to the current conversation.",
         param_descriptions={
-            "path": (
-                "Workspace-relative path, workspace blob URL, or absolute path inside the workspace."
-            ),
-            "caption": "Optional short caption.",
+            "path": "Workspace path (relative or absolute) or workspace blob URL.",
+            "caption": "Optional caption.",
         },
     )
-    async def attach_artifact(path: str, caption: Optional[str] = None) -> dict:
+    async def send_file(path: str, caption: Optional[str] = None) -> dict:
         resolved_path = resolve_workspace_file_path(path, workspace_root)
         if resolved_path is None:
             return _artifact_error("Artifact path must stay inside the workspace")
@@ -51,7 +47,11 @@ def create_attach_artifact_tool(*, workspace_dir: str):
             "artifact": artifact,
         }
 
-    return attach_artifact
+    return send_file
+
+
+# Keep existing Python imports working without advertising a second tool.
+create_attach_artifact_tool = create_send_file_tool
 
 
 def is_artifact_attachment_result(result: Any) -> bool:

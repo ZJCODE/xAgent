@@ -62,6 +62,35 @@ def resolve_outbound_workspace_path(
     return candidate
 
 
+class DirectTextPrefix:
+    """Stream only the prefix that outbound normalization cannot rewrite.
+
+    A later workspace link can strip outer whitespace and collapse blank
+    lines. Stop before any possible link, header, or ambiguous whitespace.
+    """
+    def __init__(self):
+        self.sent = 0
+        self.pending = ""
+        self.buffering = False
+
+    def push(self, delta: str) -> str:
+        if self.buffering or not delta:
+            return ""
+        text = self.pending + delta
+        if not self.sent and text[0].isspace():
+            self.buffering = True
+            return ""
+        marker = re.search(r"!?\[|\n{3}", text)
+        if marker:
+            text = text[:marker.start()]
+            self.buffering = True
+        # A trailing ! can still become the start of a Markdown image.
+        prefix = text.removesuffix("!").rstrip()
+        self.pending = text[len(prefix):]
+        self.sent += len(prefix)
+        return prefix
+
+
 def strip_leaked_transcript_markers(text: str) -> str:
     """Remove accidentally echoed leading transcript headers from outbound replies."""
     if not isinstance(text, str) or not text:

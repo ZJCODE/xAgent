@@ -190,19 +190,19 @@ class ToolExecutorGuardTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(seen["room_name"], "Eng")
         self.assertEqual(seen["inbox_kind"], "user_turn")
 
-    async def test_channel_modality_filters_and_guards_attach_artifact_on_voice(self):
-        async def attach_artifact(path: str):
+    async def test_channel_modality_filters_and_guards_send_file_on_voice(self):
+        async def send_file(path: str):
             return path
 
-        attach_artifact.tool_spec = {"type": "function", "function": {"name": "attach_artifact"}}
+        send_file.tool_spec = {"type": "function", "function": {"name": "send_file"}}
 
         async def web_search(query: str):
             return query
 
         web_search.tool_spec = {"type": "function", "function": {"name": "web_search"}}
 
-        manager = ToolManager(tools=[attach_artifact, web_search])
-        self.assertEqual(manager.select_tool_names(channel="api"), ["attach_artifact", "web_search"])
+        manager = ToolManager(tools=[send_file, web_search])
+        self.assertEqual(manager.select_tool_names(channel="api"), ["send_file", "web_search"])
         self.assertEqual(manager.select_tool_names(channel="voice"), ["web_search"])
         self.assertEqual(
             [s["function"]["name"] for s in manager.select_tool_specs(channel="voice")],
@@ -210,14 +210,14 @@ class ToolExecutorGuardTests(unittest.IsolatedAsyncioTestCase):
         )
 
         executor = ToolExecutor(
-            tool_manager=FakeToolManager(tools={"attach_artifact": attach_artifact}),
+            tool_manager=FakeToolManager(tools={"send_file": send_file}),
             message_storage=InMemoryMessageStorage(),
             client=None,
             guards=[ChannelModalityGuard()],
         )
         messages = []
         await executor.handle_tool_calls(
-            [FakeToolCall(name="attach_artifact", arguments='{"path": "a.pdf"}')],
+            [FakeToolCall(name="send_file", arguments='{"path": "a.pdf"}')],
             messages,
             channel="voice",
         )

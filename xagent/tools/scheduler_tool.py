@@ -27,24 +27,24 @@ def create_schedule_task_tool(*, tasks_dir: str):
 
     @function_tool(
         name="manage_scheduled_tasks",
-        description=(
-            "Schedule message (fixed text) or agent (work when due). Create needs task_type, content "
-            "and run_at (local YYYY-MM-DD HH:MM:SS), delay_seconds or recurrence. "
-            "Use task_id from list for existing tasks. Resolve without resending or retry using run_id from history."
-        ),
+        description="Manage scheduled messages, agent tasks and their runs.",
         # Keep accepting legacy top-level interval arguments on replay.
         exposed_parameters={
             "action", "task_type", "content", "run_at", "delay_seconds", "recurrence", "title",
             "task_id", "scope", "query", "limit", "run_id", "timezone", "execution",
         },
         param_descriptions={
+            "action": "create requires task_type, content and one of run_at, delay_seconds or recurrence.",
+            "task_type": "message = fixed text, agent = work when due.",
+            "run_at": "Local YYYY-MM-DD HH:MM:SS.",
             "recurrence": (
-                'Rules: {"kind":"daily","time":"09:00:00"}. Weekly adds weekdays:["mon"]. '
-                'Monthly adds day (-1 last) or weekday+nth. '
-                f'Interval: kind=interval, every_seconds>={MIN_INTERVAL_EVERY_SECONDS}, optional start_at. '
-                'Require user-specified duration_seconds or end_at. Never invent a stop.'
+                'kind + time (HH:MM:SS) for daily, weekly (weekdays:["mon"]) or monthly '
+                '(day, -1 for last, or weekday + nth). '
+                f'kind=interval requires every_seconds>={MIN_INTERVAL_EVERY_SECONDS} and user-specified '
+                'duration_seconds or end_at. Optional start_at.'
             ),
-            "timezone": "IANA zone, defaults to agent zone.",
+            "run_id": "History ID for resolve (no resend) or retry.",
+            "timezone": "IANA zone. Default: agent zone.",
             "execution": "max_lateness_seconds, block_on_uncertain.",
         },
     )

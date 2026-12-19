@@ -31,11 +31,11 @@ from ..utils.file_lock import finish_write
 from ..tools import (
     create_read_memory_tool,
     create_search_memory_tool,
-    create_see_image_tool,
+    create_view_image_tool,
 )
 from .memory_access import MemoryAccess
 from .context.budget import Budget, ContextOverflow, estimate
-from .context.diagnostics import TurnTiming, measured
+from .context.diagnostics import TurnClock, TurnTiming, measured
 from .context.audience import memory_scope
 from .context.builder import ContextBuilder, ContextRequest
 from .config import AgentConfig, ReplyType
@@ -62,7 +62,7 @@ from .inbox import (
 from .handlers import MemoryHandler, MessageHandler, ModelClient
 from .handlers.model import ChatToolCall, ModelErrorEvent
 from .journal import JournalLLMService
-from .outbound import accepts_kwarg, normalize_outbound_reply
+from .outbound import DirectTextPrefix, accepts_kwarg, normalize_outbound_reply
 from .providers import (
     MODEL_API_OPENAI_RESPONSES,
     PROVIDER_OPENAI,
@@ -87,20 +87,40 @@ from .working_context import (
 
 logger = logging.getLogger(__name__)
 
+_SEND_UPDATE = "send_update"
+_UPDATE_SPEC = {
+    "type": "function",
+    "function": {
+        "name": _SEND_UPDATE,
+        "description": "Send a message to this conversation and keep working. Once per batch, before other tools run.",
+        "parameters": {
+            "type": "object",
+            "properties": {"text": {"type": "string", "minLength": 1}},
+            "required": ["text"],
+            "additionalProperties": False,
+        },
+    },
+}
 _FINISH_WITHOUT_REPLY = "finish_without_reply"
 _FINISH_SPEC = {
     "type": "function",
     "function": {
         "name": _FINISH_WITHOUT_REPLY,
-        "description": (
-            "Finish this completed turn without sending another message. Call alone with no arguments. "
-            "Use when nothing needs saying to this audience, including after sharing a requested attachment. "
-            "When the task may need no notification, do the work without a spoken preamble. "
-            "Honor requests, promises, and notification conditions. Deliver an answer when someone is waiting for it."
-        ),
+        "description": "End the turn without another message. Call alone.",
         "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
     },
 }
+
+
+def _update_text(call: ChatToolCall) -> str:
+    try:
+        args = json.loads(call.arguments)
+    except (TypeError, ValueError):
+        return ""
+    if not isinstance(args, dict) or set(args) != {"text"} or not isinstance(args["text"], str):
+        return ""
+    return args["text"].strip()
+
 
 class _TurnStepTimeout(Exception):
     """An operation inside a turn timed out before the turn deadline."""
@@ -114,8 +134,8 @@ async def _next_turn_event(iterator):
 
 # Model-facing only. Not stored and not shown to the user.
 STEER_CONTINUATION_NUDGE = (
-    "Address the new user message. "
-    "Unless that message cancels or fully replaces the earlier request, "
+    "Take the latest user messages into account as you continue. "
+    "Unless the new input cancels or fully replaces the earlier request, "
     "finish the unfinished work in this same turn. "
     "Do not only promise to continue later."
 )
@@ -265,7 +285,7 @@ class Agent:
             "read_memory": lambda: create_read_memory_tool(memory_access),
         }
         if vision:
-            factories["see_image"] = lambda: create_see_image_tool(workspace_dir=str(workspace_dir))
+            factories["view_image"] = lambda: create_view_image_tool(workspace_dir=str(workspace_dir))
         return factories
 
     @property
@@ -405,6 +425,7 @@ class Agent:
         channel: Optional[str],
         room_name: Optional[str],
         turn_id: Optional[str],
+        clock: TurnClock | None,
     ) -> List[Message]:
         """Persist queued steers and append the raw text after the current list.
 
@@ -434,6 +455,9 @@ class Agent:
                 raise
             stored.append(message)
             iteration_messages.append({"role": "user", "content": text})
+        if clock is not None:
+            # A follow-up may have waited through a model call and a tool batch.
+            clock.last_user_message_at = pending[-1].received_at
         iteration_messages.append({"role": "system", "content": STEER_CONTINUATION_NUDGE})
         return stored
 
@@ -495,10 +519,13 @@ class Agent:
         channel_instructions: str = "",
         metrics: dict | None = None,
         resumed: bool = False,
+        control_specs: tuple[dict, ...] = (_FINISH_SPEC,),
+        clock: TurnClock | None = None,
     ):
         builder = ContextBuilder(
             output_tokens=getattr(self, "model_max_tokens", 0) or 0,
-            finish_spec=_FINISH_SPEC,
+            control_specs=control_specs,
+            clock=clock,
             notebook_context_for_turn=self._notebook_context_for_turn,
             relationship_context_for_turn=self._relationship_context_for_turn,
             skills_catalog_context=self._skills_catalog_context,
@@ -608,6 +635,7 @@ class Agent:
             return text_stream()
 
         final_reply = ""
+        last_update = ""
         last_error = ""
         async for event in self.chat_events(
             user_message=user_message,
@@ -621,9 +649,11 @@ class Agent:
         ):
             if event.get("type") == "message_done" and event.get("phase") == "final":
                 final_reply = str(event.get("content") or "")
+            elif event.get("type") == "message_done" and event.get("phase") == "preface":
+                last_update = str(event.get("content") or "")
             elif event.get("type") == "error":
                 last_error = str(event.get("error") or "")
-        return final_reply or last_error
+        return final_reply or last_error or last_update
 
     async def chat_events(
         self,
@@ -791,7 +821,10 @@ class Agent:
             )
             logger.info("Input accepted request_id=%s turn_id=%s channel=%s user_id=%s", request_id, ticket.turn_id, item.channel, item.user_id)
             yield {"type": "accepted", **event_ids}
+            queued_at = time.monotonic()
             await self.inbox.acquire_turn(ticket)
+            report = {"queue_ms": round((time.monotonic() - queued_at) * 1000, 2),
+                      "before_queue_ms": round((queued_at - ticket.created_at) * 1000, 2)}
             claimed = True
             if ticket.account_id and ticket.kind is InboxKind.USER_TURN:
                 # A restart may resume a claimed DM only up to this durable
@@ -800,6 +833,7 @@ class Agent:
             deadline = time.monotonic() + self.inbox.run_timeout
             iterator = self._drive_claimed_turn(
                 inbox_item=item, user_metadata=metadata, stream=stream,
+                admitted_at=ticket.created_at, report=report,
                 max_agent_loops=max_agent_loops, user_msg=user_msg, resumed=ticket.resumed,
             )
             while True:
@@ -843,7 +877,9 @@ class Agent:
                     finished = True
                     for error in terminal_errors:
                         yield error
-                    logger.info("Turn finished request_id=%s turn_id=%s state=%s", request_id, ticket.turn_id, terminal)
+                    report["done_ms"] = round((time.monotonic() - ticket.created_at) * 1000, 2)
+                    logger.info("Turn finished request_id=%s turn_id=%s state=%s done_ms=%s",
+                                request_id, ticket.turn_id, terminal, report["done_ms"])
                 yield event
             if not finished:
                 await self.turn_store.update(ticket.turn_id, state=terminal, events=final_events,
@@ -901,6 +937,8 @@ class Agent:
         *,
         inbox_item: InboxItem,
         user_metadata: Dict[str, Any],
+        admitted_at: float,
+        report: dict,
         stream: bool,
         max_agent_loops: Optional[int] = None,
         user_msg: Message,
@@ -938,11 +976,15 @@ class Agent:
                 )
                 return payload
 
-            report = {}
             timing = TurnTiming(report)
+            allow_update = inbox_item.kind is InboxKind.USER_TURN
+            clock = TurnClock(admitted_at) if allow_update else None
+            control_specs = (_UPDATE_SPEC, _FINISH_SPEC) if allow_update else (_FINISH_SPEC,)
             try:
                 tool_specs, instructions, iteration_messages, input_messages = await self._build_turn_context(
                     metrics=report,
+                    control_specs=control_specs,
+                    clock=clock,
                     resumed=resumed,
                     msg_handler=msg_handler,
                     user_msg=user_msg,
@@ -958,7 +1000,11 @@ class Agent:
                                  message="This request exceeds the estimated context budget. Shorten the input or adjust the configured window.")
                 yield {"type": "done"}
                 return
-            tool_specs = [*(tool_specs or []), _FINISH_SPEC]
+            tool_specs = [
+                *(spec for spec in tool_specs or []
+                  if ToolManager._tool_spec_name(spec) not in {_SEND_UPDATE, _FINISH_WITHOUT_REPLY}),
+                *control_specs,
+            ]
             if hasattr(self, "context_reports"):
                 self.context_reports.appendleft(report)
             turn_obs.set_input(input_messages)
@@ -1008,6 +1054,7 @@ class Agent:
                     channel=channel,
                     room_name=room_name,
                     turn_id=trace_metadata.get("turn_id"),
+                    clock=clock,
                 )
                 if not stored:
                     return False
@@ -1035,6 +1082,13 @@ class Agent:
                 added_steers = await take_steers()
                 if added_steers or iteration_index > 0:
                     input_messages = msg_handler.sanitize_input_messages(list(iteration_messages))
+                if clock:
+                    # Responses can keep the entire previous input cacheable by
+                    # putting volatile timing after the last complete tool batch.
+                    if getattr(self, "model_api", None) == MODEL_API_OPENAI_RESPONSES:
+                        input_messages = [*input_messages, {"role": "system", "content": clock.snapshot()}]
+                    else:
+                        input_messages = MessageHandler.with_turn_context(input_messages, clock.snapshot())
 
                 if added_steers or iteration_index:
                     budget = Budget.configured()
@@ -1051,7 +1105,6 @@ class Agent:
 
                 message_id = self._turn_message_id(user_msg, iteration_index)
                 text_parts: list[str] = []
-                message_started = False
                 tool_calls = []
                 model_error = None
 
@@ -1060,6 +1113,8 @@ class Agent:
                     trace_metadata.get("turn_id"), iteration_index + 1,
                     MessageHandler.count_current_task_images(input_messages),
                 )
+                prefix = None
+                first_delta_ms = None
                 events = self.model_client.model_turn_events(
                     messages=input_messages,
                     tool_specs=tool_specs,
@@ -1067,40 +1122,58 @@ class Agent:
                     stream=stream,
                 )
                 usage_target = report if iteration_index == 0 else {}
-                async for model_event in measured(events, usage_target, timing):
-                    if model_event.type in {"delta", "text"} and model_event.delta:
-                        delta = model_event.delta
-                        text_parts.append(delta)
-                        if stream:
-                            if not message_started:
-                                if not delta.strip():
-                                    continue
-                                timing.first_text()
-                                message_started = True
-                                yield self._message_start_event(message_id, "assistant")
-                                delta = "".join(text_parts)
-                            yield self._message_delta_event(message_id, "assistant", delta)
-                        continue
+                async with aclosing(measured(events, usage_target, timing)) as model_events:
+                    async for model_event in model_events:
+                        if model_event.type in {"delta", "text"} and model_event.delta:
+                            # Only the provider can designate final text before the turn ends.
+                            public = allow_update and getattr(model_event, "final_answer", False)
+                            if stream and not text_parts and public:
+                                prefix = DirectTextPrefix()
+                            if prefix and not public:
+                                prefix.buffering = True
+                            text_parts.append(model_event.delta)
+                            if prefix and model_event.type == "delta":
+                                first_chunk = not prefix.sent
+                                chunk = prefix.push(model_event.delta)
+                                if chunk:
+                                    if first_chunk:
+                                        timing.first_text()
+                                        first_delta_ms = round((time.perf_counter() - timing.start) * 1000)
+                                        report["streamed"] = True
+                                        yield self._message_start_event(message_id, "assistant")
+                                    yield self._message_delta_event(message_id, "assistant", chunk)
+                            continue
 
-                    if model_event.type == "tool_calls":
-                        tool_calls = [ChatToolCall.for_execution(call) for call in model_event.tool_calls]
-                        continue
+                        if model_event.type == "tool_calls":
+                            if prefix and prefix.sent:
+                                model_error = turn_error(code=ERROR_MODEL_UNAVAILABLE,
+                                                         cause="Unexpected tool after final answer")
+                                text_parts.clear()
+                                break
+                            tool_calls = [ChatToolCall.for_execution(call) for call in model_event.tool_calls]
+                            continue
 
-                    if model_event.type == "error":
-                        error = model_event.error
-                        model_error = turn_error(code=map_model_error(error), cause=error)
-                        if isinstance(error, ModelErrorEvent) and error.code in {
-                            "model_incomplete", "model_refused", "invalid_tool_call",
-                            "invalid_tool_arguments", "tool_replay_blocked",
-                        }:
-                            model_error["stop_reason"] = error.details
-                        break
+                        if model_event.type == "error":
+                            error = model_event.error
+                            model_error = turn_error(code=map_model_error(error), cause=error)
+                            if isinstance(error, ModelErrorEvent) and error.code in {
+                                "model_incomplete", "model_refused", "invalid_tool_call",
+                                "invalid_tool_arguments", "tool_replay_blocked",
+                            }:
+                                model_error["stop_reason"] = error.details
+                                if error.code in {"invalid_tool_call", "invalid_tool_arguments", "tool_replay_blocked"}:
+                                    text_parts.clear()
+                            break
 
                 timing.add_usage(usage_target)
+                timing.current["tool_count"] = len(tool_calls)
                 timing.finish_model()
                 if model_error is not None:
-                    if text_parts:
-                        model_error.update(message_id=message_id, partial_content="".join(text_parts))
+                    if text_parts and not tool_calls:
+                        partial = "".join(text_parts)
+                        if prefix:
+                            partial = partial[:prefix.sent]
+                        model_error.update(message_id=message_id, partial_content=partial)
                     if await self.inbox.finish_steering():
                         held_error = model_error
                         continue
@@ -1114,22 +1187,6 @@ class Agent:
                     trace_metadata.get("turn_id"), iteration_index + 1,
                     len(visible_text), len(tool_calls),
                 )
-                finishing_without_reply = any(call.name == _FINISH_WITHOUT_REPLY for call in tool_calls)
-                if tool_calls and (message_started or (visible_text.strip() and not finishing_without_reply)):
-                    # Already visible on the stream; non-streaming channels get the
-                    # same text as a preface message at the end of this model reply.
-                    # Text paired with finish_without_reply is not a preface: a
-                    # non-streaming channel has shown nothing yet and must stay silent.
-                    if not message_started:
-                        timing.first_text()
-                    yield self._message_done_event(
-                        message_id, "preface",
-                        visible_text if message_started else visible_text.strip(),
-                    )
-                    preface = await store_reply(visible_text, "preface")
-                    if preface is not None:
-                        delivered_messages.append(preface)
-
                 if self.inbox.abort_requested() and tool_calls:
                     if await self.inbox.finish_steering():
                         continue
@@ -1156,25 +1213,47 @@ class Agent:
                             yield event
                         return
 
-                    for tool_call in tool_calls:
+                    updates = [call for call in tool_calls if call.name == _SEND_UPDATE]
+                    work = [call for call in tool_calls if call.name != _SEND_UPDATE]
+                    if updates:
+                        update = _update_text(updates[0]) if allow_update and len(updates) == 1 else ""
+                        if not update:
+                            for event in end_turn(turn_error(code=ERROR_MODEL_UNAVAILABLE,
+                                    cause="Invalid send_update tool call")):
+                                yield event
+                            return
+                        timing.first_text()
+                        for event in self._message_events(message_id, "preface", update):
+                            if event["type"] == "message_done" and clock:
+                                clock.mark_update()
+                            yield event
+                        stored = await store_reply(update, "preface")
+                        if stored is not None:
+                            delivered_messages.append(stored)
+                        if self.inbox.abort_requested():
+                            if await self.inbox.finish_steering():
+                                continue
+                            for event in end_turn({"type": "aborted"}):
+                                yield event
+                            return
+
+                    for tool_call in work:
                         tool_event = self._tool_event("tool_call", tool_call)
                         tool_event["retry_safety"] = getattr(self.tool_manager.get_tool(tool_event["name"]), "retry_safety", "external")
                         yield tool_event
 
-                    batch_start = len(iteration_messages)
+                    start = time.perf_counter()
+                    offset = len(iteration_messages)
                     with memory_scope(user_msg, self.message_storage,
-                                      getattr(self, "relationship_store", None),
-                                      report=report):
+                                      getattr(self, "relationship_store", None), report=report):
                         tool_result = await self.tool_executor.handle_tool_calls(
-                            tool_calls,
-                            iteration_messages,
-                            self.max_concurrent_tools,
-                            user_id=user_id,
-                            channel=channel,
-                            room_name=room_name,
+                            tool_calls, iteration_messages, self.max_concurrent_tools,
+                            user_id=user_id, channel=channel, room_name=room_name,
                             inbox_kind=inbox_item.kind.value,
+                            completed_update_id=updates[0].call_id if updates else None,
                         )
-                    timing.tools(tool_calls, iteration_messages[batch_start:])
+                    timing.current["tools_ms"] = round((time.perf_counter() - start) * 1000, 2)
+                    timing.tools(tool_calls, iteration_messages[offset:])
                     pending_see_image_paths = getattr(
                         self.tool_executor, "pending_see_image_paths", None
                     )
@@ -1184,7 +1263,7 @@ class Agent:
                             workspace_dir=getattr(self, "workspace_dir", None),
                         )
 
-                    for tool_call in tool_calls:
+                    for tool_call in work:
                         yield self._tool_event("tool_result", tool_call)
 
                     if tool_result is not None:
@@ -1232,8 +1311,6 @@ class Agent:
                     )
                     if not cleaned_text.strip() and not extracted_attachments:
                         pending = await self.inbox.finish_steering()
-                        if message_started:
-                            yield self._message_done_event(message_id, "final", "")
                         if pending:
                             continue
                         # A repeated Markdown link may refer to an attachment already sent.
@@ -1253,8 +1330,22 @@ class Agent:
                     phase = "interim" if drain_steers else "final"
                     if cleaned_text.strip():
                         timing.first_text()
+                        if phase == "final":
+                            report["final_first_ms"] = first_delta_ms if first_delta_ms is not None else round(
+                                (time.perf_counter() - timing.start) * 1000)
+                    started = stream and bool(cleaned_text)
+                    if started:
+                        if not prefix or not prefix.sent:
+                            yield self._message_start_event(message_id, "assistant")
+                        if prefix:
+                            remaining = cleaned_text[prefix.sent:]
+                            if remaining:
+                                yield self._message_delta_event(message_id, "assistant", remaining)
+                        else:
+                            for delta in text_parts if cleaned_text == visible_text else [cleaned_text]:
+                                yield self._message_delta_event(message_id, "assistant", delta)
                     for event in self._message_events(
-                        message_id, phase, cleaned_text, started=message_started,
+                        message_id, phase, cleaned_text, started=started,
                         attachments=extracted_attachments or None,
                     ):
                         yield event

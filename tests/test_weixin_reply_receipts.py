@@ -15,7 +15,7 @@ from tests.test_channel_steer import _weixin_adapter, _weixin_message
 from tests.test_weixin_media import _FakeMediaClient
 from xagent.core.config import ReplyType
 from xagent.core.runtime.task_receipts import DeliveryRejectedError
-from xagent.tools.artifact_tool import create_attach_artifact_tool
+from xagent.tools.artifact_tool import create_send_file_tool
 
 
 class WeixinReplyReceiptTests(unittest.IsolatedAsyncioTestCase):
@@ -29,7 +29,7 @@ class WeixinReplyReceiptTests(unittest.IsolatedAsyncioTestCase):
         model = chat.SnapshotModelClient(responses)
         agent = chat.AgentChatFlowTests()._vision_agent(
             self.root, chat.InMemoryMessageStorage(), model,
-            [create_attach_artifact_tool(workspace_dir=str(self.root))],
+            [create_send_file_tool(workspace_dir=str(self.root))],
         )
         agent.workspace = self.root
         adapter, client = _weixin_adapter(self.root, agent)
@@ -44,9 +44,21 @@ class WeixinReplyReceiptTests(unittest.IsolatedAsyncioTestCase):
     def file_reply(self):
         (self.root / "report.txt").write_text("7", encoding="utf-8")
         return [
-            (ReplyType.TOOL_CALL, [chat.FakeToolCall(name="attach_artifact", arguments='{"path":"report.txt"}')]),
+            (ReplyType.TOOL_CALL, [chat.FakeToolCall(name="send_file", arguments='{"path":"report.txt"}')]),
             (ReplyType.TOOL_CALL, [chat.FakeToolCall(name="finish_without_reply", arguments="{}")]),
         ]
+
+    async def test_update_and_final_are_sent_once_each(self):
+        adapter, client, media, model = self.adapter([
+            (ReplyType.TOOL_CALL, [chat.FakeToolCall(name="send_update", arguments='{"text":"Checking."}')]),
+            (ReplyType.SIMPLE_REPLY, "Done."),
+        ])
+        await adapter._process_message(self.message)
+        adapter._dedup.ttl_seconds = 0
+        await adapter._process_message(self.message)
+        self.assertEqual([msg["text"] for msg in client.sent_text], ["Checking.", "Done."])
+        self.assertFalse(media.upload_requests)
+        self.assertEqual(len(model.calls), 2)
 
     async def test_successful_text_is_not_sent_after_cache_expiry_or_restart(self):
         adapter, client, _, model = self.adapter([(ReplyType.SIMPLE_REPLY, "abcdefgh")], text_max_chars=4)
@@ -139,7 +151,7 @@ class WeixinReplyReceiptTests(unittest.IsolatedAsyncioTestCase):
                 message = _weixin_message(filename, "owner@im.wechat", "Check")
                 (self.root / filename).write_bytes(b"test content")
                 replies = [
-                    (ReplyType.TOOL_CALL, [chat.FakeToolCall(name="attach_artifact", arguments='{"path":"' + filename + '"}')]),
+                    (ReplyType.TOOL_CALL, [chat.FakeToolCall(name="send_file", arguments='{"path":"' + filename + '"}')]),
                     (ReplyType.TOOL_CALL, [chat.FakeToolCall(name="finish_without_reply", arguments="{}")]),
                 ]
                 adapter, client, media, _ = self.adapter(replies, send_retries=0)

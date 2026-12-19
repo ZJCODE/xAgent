@@ -392,6 +392,24 @@ class MessageHandler:
         return context_messages
 
     @staticmethod
+    def with_turn_context(messages: list[dict], snapshot: str) -> list[dict]:
+        """Add a transient clock to the task without changing history or tool replay."""
+        result = list(messages)
+        for index, message in enumerate(messages):
+            if message.get("name") != AgentConfig.CURRENT_TASK_NAME:
+                continue
+            content = message["content"]
+            if isinstance(content, list):
+                # The first block holds the task text, followed by image slots.
+                first, *rest = content
+                content = [{**first, "text": first["text"] + snapshot}, *rest]
+            else:
+                content += snapshot
+            result[index] = {**message, "content": content}
+            break
+        return result
+
+    @staticmethod
     def count_current_task_images(messages: list[dict]) -> int:
         for message in messages:
             if message.get("name") != AgentConfig.CURRENT_TASK_NAME:
@@ -422,7 +440,7 @@ class MessageHandler:
     @staticmethod
     def _closed_image_block(path: str, *, external: bool = False) -> dict:
         if path and not external:
-            text = f"[Image closed: {path} (can be re-opened with see_image)]"
+            text = f"[Image closed: {path} (can be re-opened with view_image)]"
         elif path:
             text = f"[Image closed: {path}]"
         else:

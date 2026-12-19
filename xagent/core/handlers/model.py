@@ -1,5 +1,5 @@
 import asyncio
-from ..context.diagnostics import provider_request, provider_usage
+from ..context.diagnostics import provider_request, provider_tool_delta, provider_usage
 import copy
 import inspect
 import json
@@ -12,7 +12,7 @@ from typing import Any, AsyncGenerator, Callable, Optional, Union
 
 import jsonschema
 from anthropic import AsyncAnthropic, Timeout as AnthropicTimeout
-from openai import AsyncOpenAI, Timeout as OpenAITimeout
+from openai import AsyncOpenAI, AsyncStream, Timeout as OpenAITimeout
 from referencing import Registry
 from tenacity import AsyncRetrying, retry_if_exception, wait_exponential
 
@@ -351,6 +351,7 @@ class ModelStreamEvent:
     delta: str = ""
     tool_calls: list[ChatToolCall] = field(default_factory=list)
     error: Optional[ModelErrorEvent] = None
+    final_answer: bool = False
 
 
 class ModelClient:
@@ -385,10 +386,11 @@ class ModelClient:
         self.model = model
         self.provider_name = normalize_provider_name(provider_name) or PROVIDER_OPENAI
         self.model_api = normalize_provider_model_api(model_api or MODEL_API_OPENAI_CHAT_COMPLETIONS)
-        if self.model_api == MODEL_API_OPENAI_CHAT_COMPLETIONS and isinstance(self.client, AsyncOpenAI):
+        if isinstance(self.client, AsyncOpenAI):
             # The SDK imports its resources lazily. Do this at agent startup,
             # before the first message is waiting. No request is sent here.
-            _ = self.client.chat.completions
+            _ = (self.client.responses if self.model_api == MODEL_API_OPENAI_RESPONSES
+                 else self.client.chat.completions)
         self.max_tokens = default_model_max_tokens(self.provider_name) if max_tokens is None else max_tokens
         self.reasoning = reasoning
 
@@ -1302,6 +1304,8 @@ class ModelClient:
             reasoning = _field(delta, "reasoning_content")
             if reasoning:
                 reasoning_parts.append(reasoning)
+            if _field(delta, "tool_calls"):
+                provider_tool_delta()
             self._merge_stream_tool_calls(tool_call_parts, delta)
             content = _field(delta, "content")
             if content:
@@ -1322,21 +1326,27 @@ class ModelClient:
         final_items = {}
         pending_items = set()
         observed_calls = {}
+        phases = {}
         refused = False
         async for event in response:
             kind = _field(event, "type")
             provider_usage(_field(_field(event, "response"), "usage"))
             index = _field(event, "output_index")
+            if kind == "response.function_call_arguments.delta":
+                provider_tool_delta()
             if kind in {"response.output_item.added", "response.output_item.done"}:
                 item = _field(event, "item")
                 if type(index) is not int or index < 0 or item is None:
                     raise _TurnOutputError("invalid_output_item")
                 if _field(item, "type") == "function_call":
+                    provider_tool_delta()
                     call_id = _field(item, "call_id")
                     if observed_calls.get(index) and call_id and observed_calls[index] != call_id:
                         raise _TurnOutputError("inconsistent_output_item")
                     observed_calls[index] = call_id or observed_calls.get(index)
                 if kind == "response.output_item.added":
+                    if _field(item, "type") == "message" and _field(item, "role") == "assistant":
+                        phases[index] = _field(item, "phase")
                     pending_items.add(index)
                 else:
                     final_items[index] = item
@@ -1345,9 +1355,12 @@ class ModelClient:
                 refused = True
             elif kind in {"response.output_text.delta", "response.text.delta"}:
                 delta = _field(event, "delta")
-                if delta:
+                if delta and phases.get(index) != "commentary":
                     text_parts.append(delta)
-                    yield ModelStreamEvent(type="delta", delta=delta)
+                    yield ModelStreamEvent(type="delta", delta=delta, final_answer=(
+                        phases.get(index) == "final_answer" and index in pending_items
+                        and not observed_calls and not refused
+                    ))
             elif kind in {"response.failed", "response.incomplete", "error", "response.completed"}:
                 result = _field(event, "response")
                 if kind == "response.completed" and result is None:
@@ -1380,6 +1393,14 @@ class ModelClient:
                 if refused:
                     raise _TurnOutputError("refusal", "model_refused")
                 calls = self._completed_responses_calls(snapshot, final_text or streamed)
+                # The SDK releases HTTP/1.1 connections at EOF or [DONE], one
+                # read beyond response.completed. Never retry a valid response
+                # because a compatible endpoint stalls or breaks at that point.
+                if isinstance(response, AsyncStream) and response.response.http_version == "HTTP/1.1":
+                    try:
+                        await asyncio.wait_for(anext(response, None), timeout=0.025)
+                    except Exception:
+                        logger.debug("Responses stream tail unavailable", exc_info=True)
                 for end in self._stream_end_events(calls, text_parts):
                     yield end
                 return
@@ -1401,6 +1422,8 @@ class ModelClient:
                 if type(index) is not int or index < 0 or index in blocks:
                     raise _TurnOutputError("invalid_block_start")
                 open_blocks.add(index)
+                if _field(_field(event, "content_block"), "type") == "tool_use":
+                    provider_tool_delta()
             elif kind in {"content_block_delta", "content_block_stop"}:
                 if index not in open_blocks:
                     raise _TurnOutputError("unexpected_block_event")
@@ -1550,12 +1573,16 @@ class ModelClient:
     @staticmethod
     def _extract_responses_text(response, fallback_text: str = "") -> str:
         """Extract assistant text from a completed Responses API response."""
+        items = _field(response, "output", []) or []
         output_text = _field(response, "output_text")
-        if isinstance(output_text, str) and output_text:
+        # The SDK convenience property concatenates commentary and answers.
+        if output_text and isinstance(output_text, str) and not any(_field(i, "phase") == "commentary" for i in items):
             return output_text
 
         text_parts = []
-        for output_item in _field(response, "output", []) or []:
+        for output_item in items:
+            if _field(output_item, "phase") == "commentary":
+                continue
             if _field(output_item, "type") != "message":
                 continue
             for content_item in _field(output_item, "content", []) or []:

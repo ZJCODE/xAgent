@@ -55,15 +55,10 @@ def _truncate(text: str, max_size: int) -> str:
 
 @function_tool(
     name="run_command",
-    description=(
-        "Run a focused workspace command. Returns stdout, stderr and exit code. "
-        "Filter large output at the source. "
-        "For conversation history or diary recall use memory tools instead."
-    ),
+    description="Run a local shell command and return stdout, stderr and exit code.",
     param_descriptions={
-        "command": "Shell command to execute.",
-        "working_directory": "Optional cwd inside your workspace.",
-        "timeout": "Maximum seconds, 1-300. Defaults to 30.",
+        "working_directory": "Directory within the workspace. Defaults to its root.",
+        "timeout": "Seconds, 1–300. Default 30.",
     },
 )
 async def run_command(

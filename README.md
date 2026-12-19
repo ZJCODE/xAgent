@@ -26,6 +26,35 @@ Use matching Agent and Node builds for this protocol. See the
 [Linux guide](https://github.com/ZJCODE/xAgent/blob/main/docs/linux-node.md)
 and [file transfer examples](https://github.com/ZJCODE/xAgent/blob/main/docs/device-execution.md#return-files-from-a-mac-or-linux-node).
 
+## What changed in 0.5.34
+
+With streaming enabled, xAgent can show the beginning of an answer while the
+model finishes writing it. This works automatically when the Responses API
+labels the message as a final answer. Tool drafts stay private. You can still
+ask follow-up questions and use skills as usual.
+
+This release also improves connection reuse and prompt caching across tool
+calls. In a [60-pair comparison with 0.5.33](https://github.com/ZJCODE/xAgent/blob/main/docs/pypi-0.5.33-comparison.md),
+median time to the first visible answer text fell from 3.09 to 1.99 seconds.
+Median completion time fell from 2.82 to 2.35 seconds. These figures come
+from one model and ten synthetic tasks. Results vary by provider and workload.
+
+## What changed in 0.5.33
+
+Agents decide when to share updates and can use timing information without
+routinely quoting an estimate. They are prompted to check that reminders
+and follow-ups are arranged before promising them. Built-in tools have
+shorter descriptions. If your prompts reference `attach_artifact` or
+`see_image`, update them to `send_file` or `view_image`, respectively.
+
+## What changed in 0.5.32
+
+Agents can send a brief update while continuing to work. They use the expected
+wait and the time since your latest message and their last update to decide
+when to speak. Tool calls stay quiet unless the agent explicitly shares an
+update or a file. To keep text accompanying tools private, ordinary replies
+begin displaying or playing aloud once the model finishes that response.
+
 ## What changed in 0.5.31
 
 Weixin can resume an interrupted request before model execution using the

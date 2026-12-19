@@ -83,6 +83,8 @@ async def download_attachments(channel, message, workspace, text):
 
 def outbound_attachments(event, workspace):
     """Resolve both structured attachments and workspace links, once per file."""
+    if event.get("phase") == "preface":
+        return event.get("content") or "", {}
     text, linked = extract_outbound_workspace_attachments(event.get("content") or "", workspace)
     explicit = event.get("attachments") or []
     files = {}
