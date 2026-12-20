@@ -1083,12 +1083,19 @@ class Agent:
                 if added_steers or iteration_index > 0:
                     input_messages = msg_handler.sanitize_input_messages(list(iteration_messages))
                 if clock:
-                    # Responses can keep the entire previous input cacheable by
-                    # putting volatile timing after the last complete tool batch.
-                    if getattr(self, "model_api", None) == MODEL_API_OPENAI_RESPONSES:
-                        input_messages = [*input_messages, {"role": "system", "content": clock.snapshot()}]
-                    else:
-                        input_messages = MessageHandler.with_turn_context(input_messages, clock.snapshot())
+                    # Keep volatile timing after the last complete tool batch so
+                    # repeated iterations retain the provider-cacheable prefix.
+                    # Responses supports a trailing system item. Chat and
+                    # Anthropic use a valid trailing user message, with
+                    # Anthropic coalescing it with adjacent user content.
+                    role = (
+                        "system"
+                        if getattr(self, "model_api", None) == MODEL_API_OPENAI_RESPONSES
+                        else "user"
+                    )
+                    input_messages = MessageHandler.with_turn_context(
+                        input_messages, clock.snapshot(), role=role,
+                    )
 
                 if added_steers or iteration_index:
                     budget = Budget.configured()

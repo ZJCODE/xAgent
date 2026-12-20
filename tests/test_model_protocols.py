@@ -80,6 +80,21 @@ def incomplete(api, text):
 
 
 class ProtocolTests(unittest.IsolatedAsyncioTestCase):
+    def test_anthropic_turn_clock_tail_stays_in_user_messages(self):
+        params = ModelClient(None, "claude-test", model_api=ANTHROPIC)._build_anthropic_create_params(
+            [
+                {"role": "user", "content": "task"},
+                {"role": "user", "content": "<turn_context>clock</turn_context>"},
+            ],
+            None,
+            None,
+            False,
+        )
+        self.assertNotIn("<turn_context>", params.get("system", ""))
+        self.assertEqual(len(params["messages"]), 1)
+        self.assertIn("task", params["messages"][0]["content"])
+        self.assertIn("<turn_context>clock</turn_context>", params["messages"][0]["content"])
+
     def test_resume_thinking_preserves_history_and_fills_only_missing_field(self):
         model = ModelClient(None, "deepseek-flash", provider_name="deepseek")
         fast = {"role": "assistant", "tool_calls": [{"id": "a"}]}
@@ -359,9 +374,17 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(requests), 2)
                 self.assertIn("send_update", [t.get("function", t)["name"] for t in requests[0]["tools"]])
                 if api == CHAT:
-                    self.assertEqual(requests[1]["messages"][-1]["tool_call_id"], "note")
+                    self.assertEqual(
+                        next(m for m in requests[1]["messages"] if m.get("tool_call_id") == "note")[
+                            "tool_call_id"
+                        ],
+                        "note",
+                    )
                 elif api == RESPONSES:
-                    self.assertEqual(requests[1]["input"][-1]["call_id"], "note")
+                    self.assertEqual(
+                        next(m for m in requests[1]["input"] if m.get("call_id") == "note")["call_id"],
+                        "note",
+                    )
                 else:
                     self.assertEqual(requests[1]["messages"][-1]["content"][0]["tool_use_id"], "note")
 
@@ -414,14 +437,32 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(len(requests), 2)
                     second = requests[1]
                     if api == RESPONSES:
-                        self.assertEqual(second["input"][-6:-2], ordered)
-                        self.assertEqual([it["call_id"] for it in second["input"][-2:]], ["a", "b"])
+                        replayed = [
+                            item for item in second["input"]
+                            if item.get("type") in {"reasoning", "function_call", "message"}
+                        ]
+                        self.assertEqual(replayed[-4:], ordered)
+                        self.assertEqual(
+                            [it["call_id"] for it in second["input"] if it.get("type") == "function_call_output"],
+                            ["a", "b"],
+                        )
                     elif api == ANTHROPIC:
                         self.assertEqual(second["messages"][-2]["content"], blocks)
-                        self.assertEqual([it["tool_use_id"] for it in second["messages"][-1]["content"]], ["a", "b"])
+                        tool_results = [
+                            item for item in second["messages"][-1]["content"]
+                            if item.get("type") == "tool_result"
+                        ]
+                        self.assertEqual([it["tool_use_id"] for it in tool_results], ["a", "b"])
                     else:
-                        self.assertEqual(second["messages"][-3]["reasoning_content"], "plan")
-                        self.assertEqual([m["tool_call_id"] for m in second["messages"][-2:]], ["a", "b"])
+                        assistant = next(
+                            message for message in second["messages"]
+                            if message.get("role") == "assistant" and message.get("reasoning_content")
+                        )
+                        self.assertEqual(assistant["reasoning_content"], "plan")
+                        self.assertEqual(
+                            [m["tool_call_id"] for m in second["messages"] if m.get("tool_call_id")],
+                            ["a", "b"],
+                        )
 
     async def test_incomplete_stream_cannot_execute_a_tool_or_finish_the_turn_silently(self):
         for name in ("lookup", "finish_without_reply"):

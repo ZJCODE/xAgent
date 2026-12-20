@@ -1549,7 +1549,7 @@ class AgentChatFlowTests(unittest.IsolatedAsyncioTestCase):
         first_call_messages = model_client.calls[0]
         second_call_messages = model_client.calls[1]
         self.assertEqual(
-            [message["name"] for message in first_call_messages],
+            [message["name"] for message in first_call_messages if "name" in message],
             [AgentConfig.RECENT_EXPERIENCE_NAME, AgentConfig.CURRENT_TASK_NAME],
         )
         self.assertEqual(model_client.instructions_calls[0][0]["name"], AgentConfig.CORE_INTERACTION_RULES_NAME)
@@ -1655,15 +1655,25 @@ class AgentChatFlowTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([e["type"] for e in events], ["accepted", "message_start", "message_done", "done"])
             self.assertEqual(events[-1]["output"], "reply")
             self.assertEqual([m.content for m in storage.messages], ["Check", "One moment."])
-            self.assertEqual(model.calls[1][-1]["tool_call_id"], "note")
+            self.assertEqual(
+                next(message for message in model.calls[1] if message.get("tool_call_id"))[
+                    "tool_call_id"
+                ],
+                "note",
+            )
 
     async def test_turn_clock_refreshes_without_speaking_or_polluting_history(self):
         storage = InMemoryMessageStorage()
         snapshots = []
+        clocks = []
 
         async def decide(messages, **kwargs):
             task = next(m for m in messages if m.get("name") == AgentConfig.CURRENT_TASK_NAME)
             snapshots.append(task["content"])
+            clocks.append(next(
+                m["content"] for m in messages
+                if m.get("role") == "user" and "<turn_context>" in m.get("content", "")
+            ))
             if len(snapshots) == 1:
                 now.return_value = 128.9
                 yield ModelStreamEvent(type="tool_calls", tool_calls=[ChatToolCall("a", "lookup", "{}")])
@@ -1684,6 +1694,8 @@ class AgentChatFlowTests(unittest.IsolatedAsyncioTestCase):
                     now.return_value = 156.5
         self.assertEqual(len(snapshots), 3)
         for text, (elapsed, since) in zip(snapshots, [(2, "none"), (28, "none"), (56, "26")]):
+            self.assertNotIn("<turn_context>", text)
+        for text, (elapsed, since) in zip(clocks, [(2, "none"), (28, "none"), (56, "26")]):
             self.assertEqual(text.count("<turn_context>"), 1)
             self.assertIn(f"<elapsed_seconds>{elapsed}</elapsed_seconds>", text)
             self.assertIn(f"<last_update_seconds_ago>{since}</last_update_seconds_ago>", text)
@@ -1694,9 +1706,14 @@ class AgentChatFlowTests(unittest.IsolatedAsyncioTestCase):
     async def test_followup_clock_counts_from_latest_arrival_without_forcing_an_update(self):
         storage = InMemoryMessageStorage()
         snapshots = []
+        clocks = []
 
         async def decide(messages, **kwargs):
             snapshots.append(next(m["content"] for m in messages if m.get("name") == AgentConfig.CURRENT_TASK_NAME))
+            clocks.append(next(
+                m["content"] for m in messages
+                if m.get("role") == "user" and "<turn_context>" in m.get("content", "")
+            ))
             if len(snapshots) == 1:
                 now.return_value = 103
                 yield ModelStreamEvent(type="tool_calls", tool_calls=[
@@ -1717,9 +1734,9 @@ class AgentChatFlowTests(unittest.IsolatedAsyncioTestCase):
                 patch("xagent.core.inbox.time", SimpleNamespace(monotonic=now)):
             events = [e async for e in agent.chat_events("Draw", user_id="alice", channel="api")]
         self.assertEqual(len(snapshots), 3)
-        self.assertIn("<elapsed_seconds>31</elapsed_seconds>", snapshots[-1])
-        self.assertIn("<last_update_seconds_ago>28</last_update_seconds_ago>", snapshots[-1])
-        self.assertIn("<last_user_message_seconds_ago>12</last_user_message_seconds_ago>", snapshots[-1])
+        self.assertIn("<elapsed_seconds>31</elapsed_seconds>", clocks[-1])
+        self.assertIn("<last_update_seconds_ago>28</last_update_seconds_ago>", clocks[-1])
+        self.assertIn("<last_user_message_seconds_ago>12</last_user_message_seconds_ago>", clocks[-1])
         self.assertEqual([e["content"] for e in events if e["type"] == "message_done"], ["Drawing.", "Done."])
         self.assertEqual([m.content for m in storage.messages], ["Draw", "Drawing.", "Use blue", "Pixel style", "Done."])
 
@@ -1727,9 +1744,16 @@ class AgentChatFlowTests(unittest.IsolatedAsyncioTestCase):
         image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,x"}}
         task = {"name": AgentConfig.CURRENT_TASK_NAME, "content": [{"type": "text", "text": "Task"}, image]}
         updated = MessageHandler.with_turn_context([task], " clock")
-        self.assertEqual(updated[0]["content"][0]["text"], "Task clock")
+        self.assertEqual(updated[0], task)
+        self.assertEqual(updated[-1], {"role": "system", "content": " clock"})
         self.assertEqual(task["content"][0]["text"], "Task")
         self.assertEqual(updated[0]["content"][1], image)
+
+    def test_turn_clock_uses_anthropic_user_tail(self):
+        task = {"name": AgentConfig.CURRENT_TASK_NAME, "content": "Task"}
+        updated = MessageHandler.with_turn_context([task], " clock", role="user")
+        self.assertEqual(updated[0], task)
+        self.assertEqual(updated[-1], {"role": "user", "content": " clock"})
 
     async def test_scheduled_turn_does_not_offer_updates(self):
         async def decide(tool_specs, **kwargs):
@@ -2709,7 +2733,10 @@ class AgentChatFlowTests(unittest.IsolatedAsyncioTestCase):
 
                 self.assertEqual(len(model_client.calls), 3)
                 self.assertEqual([len(self._current_task_image_urls(call)) for call in model_client.calls], [0, 1, 1])
-                self.assertIn("Artifact attached", model_client.calls[2][-1]["content"])
+                self.assertTrue(any(
+                    "Artifact attached" in str(message.get("content", ""))
+                    for message in model_client.calls[2]
+                ))
                 completed = [event for event in events if event["type"] == "message_done"]
                 self.assertEqual([event["content"] for event in completed], ["", "图片中有一张桌子。"])
                 self.assertEqual(completed[0]["attachments"][0]["path"], "assets/shot.png")

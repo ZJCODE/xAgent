@@ -392,22 +392,20 @@ class MessageHandler:
         return context_messages
 
     @staticmethod
-    def with_turn_context(messages: list[dict], snapshot: str) -> list[dict]:
-        """Add a transient clock to the task without changing history or tool replay."""
-        result = list(messages)
-        for index, message in enumerate(messages):
-            if message.get("name") != AgentConfig.CURRENT_TASK_NAME:
-                continue
-            content = message["content"]
-            if isinstance(content, list):
-                # The first block holds the task text, followed by image slots.
-                first, *rest = content
-                content = [{**first, "text": first["text"] + snapshot}, *rest]
-            else:
-                content += snapshot
-            result[index] = {**message, "content": content}
-            break
-        return result
+    def with_turn_context(
+        messages: list[dict],
+        snapshot: str,
+        *,
+        role: str = "system",
+    ) -> list[dict]:
+        """Append a transient clock after stable input and tool history.
+
+        Keeping this value at the tail preserves the provider cacheable prefix
+        while still allowing each model iteration to see fresh turn timing.
+        Anthropic callers pass ``role="user"`` because system content belongs
+        in the top-level ``system`` parameter for that protocol.
+        """
+        return [*messages, {"role": role, "content": snapshot}]
 
     @staticmethod
     def count_current_task_images(messages: list[dict]) -> int:

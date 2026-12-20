@@ -391,7 +391,10 @@ class ApiChannelSteerTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(inputs[1].metadata["steer"])
             self.assertEqual(inputs[1].metadata["request_id"], receipts[0][0]["request_id"])
             self.assertEqual(inputs[1].metadata["turn_id"], result[-1]["turn_id"])
-            injected = model.calls[1][len(model.calls[0]):]
+            injected = [
+                item for item in model.calls[1][len(model.calls[0]):]
+                if "<turn_context>" not in str(item.get("content", ""))
+            ]
             self.assertEqual([m["content"] for m in injected if m.get("role") == "user"], [message])
             reopened, empty_history = _build_agent(_HoldTextModel())
             reopened.workspace = root

@@ -419,7 +419,7 @@ def _user_texts(messages) -> list[str]:
     for message in messages:
         if isinstance(message, dict) and message.get("role") == "user":
             content = message.get("content")
-            if isinstance(content, str):
+            if isinstance(content, str) and "<turn_context>" not in content:
                 texts.append(content)
     return texts
 
@@ -473,7 +473,10 @@ class SteerInjectionTests(unittest.IsolatedAsyncioTestCase):
         _assert_continuation_nudge(self, model_client.calls[1], "check the logs", "then restart")
         self.assertEqual(_user_texts(model_client.calls[1]), _user_texts(model_client.calls[2]))
         _assert_continuation_nudge(self, model_client.calls[2], "check the logs", "then restart")
-        tail = model_client.calls[1][-5:]
+        tail = [
+            message for message in model_client.calls[1]
+            if "<turn_context>" not in str(message.get("content", ""))
+        ][-5:]
         self.assertEqual(tail[0]["type"], "function_call")
         self.assertEqual(tail[1]["type"], "function_call_output")
         self.assertEqual(tail[2]["content"], "check the logs")
@@ -518,10 +521,19 @@ class SteerInjectionTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(len(model_client.calls), 2)
         self.assertNotIn("use metric units", _user_texts(model_client.calls[0]))
-        added = model_client.calls[1][len(model_client.calls[0]):]
-        self.assertEqual(added[0], {"role": "assistant", "content": "draft answer"})
+        added = [
+            message for message in model_client.calls[1]
+            if "<turn_context>" not in str(message.get("content", ""))
+        ]
         self.assertEqual(
-            [item.get("content") for item in added[1:-1]],
+            next(message for message in added if message.get("role") == "assistant"),
+            {"role": "assistant", "content": "draft answer"},
+        )
+        self.assertEqual(
+            [
+                item.get("content") for item in added
+                if item.get("role") == "user" and not item.get("name")
+            ],
             ["use metric units", "round to two decimals"],
         )
         _assert_continuation_nudge(self, model_client.calls[1], "use metric units", "round to two decimals")
@@ -935,7 +947,10 @@ class BusyInputRoutingTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("check the logs", repr(model.calls[0]))
         self.assertEqual(model.instructions_calls[0], model.instructions_calls[1])
         _assert_tool_pairs_intact(self, model.calls[1])
-        tail = model.calls[1][-4:]
+        tail = [
+            message for message in model.calls[1]
+            if "<turn_context>" not in str(message.get("content", ""))
+        ][-4:]
         self.assertEqual(tail[0].get("type"), "function_call")
         self.assertEqual(tail[1].get("type"), "function_call_output")
         self.assertEqual(tail[1].get("call_id"), tail[0].get("call_id"))
