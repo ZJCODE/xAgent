@@ -2,6 +2,10 @@
 
 Release notes for xAgent, newest first. For installation and usage, see the [README](README.md).
 
+## 0.5.38
+
+- Documentation release: README condensed to installation and quick start; release notes moved to CHANGELOG.md.
+
 ## 0.5.37
 
 - Shell timeouts now terminate detached descendants and bound cleanup so a child process cannot hold a turn open through inherited pipes.
