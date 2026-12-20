@@ -2,6 +2,10 @@
 
 Release notes for xAgent, newest first. For installation and usage, see the [README](README.md).
 
+## 0.5.39
+
+- Turn timing is appended after the stable message and tool history instead of rewriting the current task, so Chat and Anthropic requests keep the same cacheable prompt prefix as Responses.
+
 ## 0.5.38
 
 - Documentation release: README condensed to installation and quick start; release notes moved to CHANGELOG.md.
