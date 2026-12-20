@@ -842,7 +842,10 @@ class WeixinChannelSteerTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(len(calls), 2 if with_followup else 1)
                     self.assertEqual([m.metadata["event_id"] for m in storage.messages if m.role.value == "user"],
                                      ["original", "follow"] if with_followup else ["original"])
-                    self.assertEqual(_sent(client), ["7"] if with_followup else [])
+                    self.assertEqual(
+                        _sent(client),
+                        (["收到，当前任务完成后处理。", "7"] if with_followup else []),
+                    )
                     self.assertEqual(_sent(second_client) + _sent(cold_client), [])
                     self.assertFalse(client.sent_items or second_client.sent_items or cold_client.sent_items)
 
@@ -857,10 +860,25 @@ class WeixinChannelSteerTests(unittest.IsolatedAsyncioTestCase):
             await model.started.wait()
             await adapter._process_message(_weixin_message("2", "owner@im.wechat", "check the logs"))
             _assert_notices_absent(self, _sent(client))
+            self.assertIn("收到，当前任务完成后处理。", _sent(client))
             self.assertNotIn("check the logs", repr(model.calls[0]))
             model.release.set()
             await first
         self.assertIn("check the logs", repr(model.calls[-1]))
+
+    async def test_stop_command_requests_abort_for_the_same_weixin_user(self):
+        model = _HoldTextModel()
+        agent, _storage = _build_agent(model)
+        with tempfile.TemporaryDirectory() as root:
+            adapter, client = _weixin_adapter(root, agent)
+            first = asyncio.create_task(adapter._process_message(
+                _weixin_message("1", "owner@im.wechat", "hello"),
+            ))
+            await model.started.wait()
+            await adapter._process_message(_weixin_message("2", "owner@im.wechat", "/stop"))
+            self.assertIn("已请求停止当前任务。", _sent(client))
+            model.release.set()
+            await first
 
     async def test_rejected_steer_waits_in_the_queue(self):
         model = _HoldTextModel()

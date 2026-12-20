@@ -2,6 +2,11 @@
 
 Release notes for xAgent, newest first. For installation and usage, see the [README](README.md).
 
+## 0.5.37
+
+- Shell timeouts now terminate detached descendants and bound cleanup so a child process cannot hold a turn open through inherited pipes.
+- Tool calls have a shared timeout fallback, shell audit logs include redacted command previews, and Weixin sends steer acknowledgements with `/stop` and `/abort` controls.
+
 ## 0.5.36
 
 - Notes are self-contained Markdown files. Each file stores only its stable ID, title, search keys, date and one conclusion.

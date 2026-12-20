@@ -156,7 +156,20 @@ class ToolExecutor:
                 if stopped():
                     return
                 try:
-                    return await self.execute_single(tool_call, session=session, stopped=stopped)
+                    return await asyncio.wait_for(
+                        self.execute_single(tool_call, session=session, stopped=stopped),
+                        timeout=AgentConfig.TOOL_CALL_TIMEOUT_SECONDS,
+                    )
+                except asyncio.TimeoutError:
+                    call = ChatToolCall.for_execution(tool_call)
+                    logger.warning(
+                        "Tool timed out name=%s call_id=%s timeout=%ss",
+                        call.name, call.call_id, AgentConfig.TOOL_CALL_TIMEOUT_SECONDS,
+                    )
+                    return self._tool_result_message(
+                        call.call_id,
+                        f"Tool `{call.name}` timed out after {AgentConfig.TOOL_CALL_TIMEOUT_SECONDS:g}s.",
+                    ), None
                 except BaseException:
                     failed = True
                     raise

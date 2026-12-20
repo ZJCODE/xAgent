@@ -274,6 +274,21 @@ class BatchLifetimeTests(unittest.IsolatedAsyncioTestCase):
             await batch
         self.assertEqual(started, [])
 
+    async def test_tool_timeout_returns_a_tool_result(self):
+        async def slow():
+            await asyncio.sleep(0.2)
+            return "late"
+
+        executor = ToolExecutor(SimpleNamespace(get_tool=lambda _: slow), None, None)
+        messages = []
+        with patch("xagent.core.tooling.executor.AgentConfig.TOOL_CALL_TIMEOUT_SECONDS", 0.05):
+            result = await asyncio.wait_for(
+                executor.handle_tool_calls([ChatToolCall("1", "slow", "{}")], messages),
+                1,
+            )
+        self.assertIsNone(result)
+        self.assertIn("timed out", messages[-1]["content"])
+
     async def test_repeated_cancellation_waits_for_tool_cleanup(self):
         started, closing, release, stopped = (asyncio.Event() for _ in range(4))
 

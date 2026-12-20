@@ -2,6 +2,7 @@ import asyncio
 import functools
 import logging
 import os
+import re
 import signal
 from pathlib import Path
 from typing import Dict, Optional
@@ -11,6 +12,14 @@ from xagent.core.tooling.guards import WorkspaceEscapeError, memory_command_hint
 from xagent.utils.tool_decorator import function_tool
 
 logger = logging.getLogger(__name__)
+
+_AUDIT_COMMAND_LIMIT = 240
+_SECRET_ASSIGNMENT = re.compile(
+    r"(?i)(\b(?:api[_-]?key|token|secret|password|passwd|authorization)\b\s*(?:=|:)\s*)([^\s]+)"
+)
+_SECRET_FLAG = re.compile(
+    r"(?i)(--(?:api[-_]?key|token|secret|password|passwd)(?:=|\s+))([^\s]+)"
+)
 
 _SECRET_ENV_SUFFIXES = (
     "_API_KEY",
@@ -51,6 +60,77 @@ def _truncate(text: str, max_size: int) -> str:
         "utf-8", errors="ignore"
     )
     return truncated + "\n[truncated]"
+
+
+def _audit_command(command: str) -> str:
+    """Return a bounded command preview with common secret values redacted."""
+    preview = _truncate(" ".join(str(command).split()), _AUDIT_COMMAND_LIMIT)
+    preview = _SECRET_ASSIGNMENT.sub(r"\1<redacted>", preview)
+    preview = _SECRET_FLAG.sub(r"\1<redacted>", preview)
+    return preview
+
+
+async def _process_tree_pids(root_pid: int) -> set[int]:
+    """Best-effort descendant discovery for processes that changed session."""
+    if os.name != "posix":
+        return {root_pid}
+    try:
+        probe = await asyncio.create_subprocess_exec(
+            "ps", "-axo", "pid=,ppid=",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        raw, _ = await asyncio.wait_for(probe.communicate(), timeout=0.5)
+    except (OSError, asyncio.TimeoutError):
+        return {root_pid}
+    children: dict[int, list[int]] = {}
+    for line in raw.decode("ascii", errors="ignore").splitlines():
+        fields = line.split()
+        if len(fields) != 2:
+            continue
+        try:
+            pid, parent = (int(fields[0]), int(fields[1]))
+        except ValueError:
+            continue
+        children.setdefault(parent, []).append(pid)
+    found = {root_pid}
+    pending = [root_pid]
+    while pending:
+        parent = pending.pop()
+        for child in children.get(parent, ()):
+            if child not in found:
+                found.add(child)
+                pending.append(child)
+    return found
+
+
+async def _terminate_process_tree(process) -> None:
+    """Stop the shell and descendants without waiting on inherited pipes."""
+    pids = await _process_tree_pids(process.pid)
+    if os.name == "posix":
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        for pid in pids:
+            if pid == process.pid:
+                continue
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+    elif process.returncode is None:
+        process.kill()
+
+    # Closing the transports releases pipes inherited by a detached child.
+    for stream in (getattr(process, "stdout", None), getattr(process, "stderr", None)):
+        transport = getattr(stream, "_transport", None)
+        if transport is not None:
+            transport.close()
+    try:
+        await asyncio.wait_for(process.wait(), timeout=1.0)
+    except asyncio.TimeoutError:
+        logger.error("[SHELL AUDIT] Process cleanup exceeded 1s pid=%s", process.pid)
 
 
 @function_tool(
@@ -121,8 +201,9 @@ async def _run_shell_command(
                 "return_code": -1,
             }
 
-    logger.info("[SHELL AUDIT] Starting command, timeout=%ds", timeout)
+    logger.info("[SHELL AUDIT] Starting command, timeout=%ds, command=%s", timeout, _audit_command(command))
     process = None
+    communicate_task = None
     try:
         process = await asyncio.create_subprocess_shell(
             command,
@@ -132,9 +213,13 @@ async def _run_shell_command(
             env=_build_subprocess_env(),
             start_new_session=os.name == "posix",
         )
-        stdout_bytes, stderr_bytes = await asyncio.wait_for(
-            process.communicate(), timeout=timeout
+        communicate_task = asyncio.create_task(process.communicate())
+        done, _ = await asyncio.wait(
+            {communicate_task}, timeout=timeout,
         )
+        if not done:
+            raise asyncio.TimeoutError
+        stdout_bytes, stderr_bytes = communicate_task.result()
 
         stdout = _truncate(stdout_bytes.decode("utf-8", errors="replace"), max_output)
         stderr = _truncate(stderr_bytes.decode("utf-8", errors="replace"), max_output)
@@ -151,16 +236,13 @@ async def _run_shell_command(
         }
 
     except (asyncio.TimeoutError, asyncio.CancelledError) as exc:
+        if communicate_task is not None and not communicate_task.done():
+            communicate_task.cancel()
         # Shell pipelines can outlive the shell and hold both output pipes open.
         if process is not None:
-            try:
-                if os.name == "posix":
-                    os.killpg(process.pid, signal.SIGKILL)
-                elif process.returncode is None:
-                    process.kill()
-            except ProcessLookupError:
-                pass
-            await process.wait()
+            await _terminate_process_tree(process)
+        if communicate_task is not None:
+            await asyncio.gather(communicate_task, return_exceptions=True)
         if isinstance(exc, asyncio.CancelledError):
             raise
         logger.warning("[SHELL AUDIT] Command timed out after %ds", timeout)

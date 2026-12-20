@@ -69,3 +69,8 @@ instruction to rerun setup. It does not auto-login in the background.
 Typing indicators use `getconfig` plus `sendtyping`; message streaming is sent
 as ordered final messages because normal WeChat bot chats do not reliably render
 `GENERATING` updates as editable bubbles.
+
+When a message arrives while the same Weixin user has a running turn, the
+adapter sends an immediate acknowledgement and queues the text for the next
+model boundary. Send `/stop` or `/abort` as a standalone message to request an
+abort of that user's current turn.

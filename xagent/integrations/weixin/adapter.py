@@ -373,6 +373,8 @@ class WeixinAdapter:
                 self._dedup.forget((user_id, _inbound_message_id(message)))
 
     async def _route_dm(self, message: dict[str, Any], user_id: str) -> _InboundResult:
+        if self._is_stop_command(message):
+            return await self._handle_stop_command(message, user_id=user_id)
         if self._should_join_running_turn(user_id, message):
             return await self._handle_dm(message, user_id=user_id)
         entry = self._chat_locks.get(user_id)
@@ -445,6 +447,47 @@ class WeixinAdapter:
         if not items:
             return False
         return all(int(item.get("type") or 0) == ITEM_TEXT for item in items)
+
+    @staticmethod
+    def _is_stop_command(message: dict[str, Any]) -> bool:
+        """Keep the interrupt command explicit so ordinary text is unaffected."""
+        if not WeixinAdapter._is_plain_text_message(message):
+            return False
+        text = extract_text(message.get("item_list") or []).strip().lower()
+        return text in {"/stop", "/abort"}
+
+    async def _handle_stop_command(self, message: dict[str, Any], *, user_id: str) -> _InboundResult:
+        assert self._credentials is not None
+        context_token = str(message.get("context_token") or "").strip()
+        self._remember_context(user_id, context_token)
+        source_message_id = _inbound_message_id(message)
+        receipt = None
+        if source_message_id:
+            receipt = ReplyReceipt(
+                self.state_store.root / "replies", self._credentials.account_id,
+                user_id, source_message_id, self.config.text_max_chars,
+            )
+            if await receipt.completed():
+                return _InboundResult.CONFIRMED
+        ticket = self.agent.inbox.current_ticket
+        stopped = bool(
+            ticket is not None
+            and ticket.channel == "weixin"
+            and ticket.user_id == user_id
+            and self.agent.abort(ticket.turn_id, channel="weixin")
+        )
+        text = "已请求停止当前任务。" if stopped else "当前没有可停止的任务。"
+        async with receipt.locked() if receipt else nullcontext():
+            await self._send_text(
+                user_id=user_id,
+                context_token=context_token,
+                text=text,
+                stable_key=f"{source_message_id or 'message'}:stop",
+                receipt=receipt,
+            )
+            if receipt:
+                await receipt.confirm("done")
+        return _InboundResult.CONFIRMED
 
     async def _handle_dm(self, message: dict[str, Any], *, user_id: str) -> _InboundResult:
         assert self._credentials is not None
@@ -654,6 +697,20 @@ class WeixinAdapter:
                         # parent cannot authorize dropping the original DM.
                         if event.get("state") in {"interrupted", "failed", "cancelled", "timeout"}:
                             result = _InboundResult.NEEDS_REVIEW
+                        continue
+                    if event_type == "steered":
+                        async with receipt.locked() if receipt else nullcontext():
+                            await self._send_text(
+                                user_id=user_id,
+                                context_token=context_token,
+                                text="收到，当前任务完成后处理。",
+                                stable_key=(
+                                    f"{source_message_id or 'message'}:steered:"
+                                    f"{event.get('event_id') or event.get('request_id') or 'ack'}"
+                                ),
+                                receipt=receipt,
+                            )
+                            delivered_reply = True
                         continue
                     if event_type == "done":
                         if result is _InboundResult.NEEDS_REVIEW:

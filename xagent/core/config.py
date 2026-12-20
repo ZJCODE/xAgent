@@ -67,6 +67,9 @@ class AgentConfig:
     SUBCONSCIOUS_MAX_TOKENS = 2048
     DEFAULT_USER_ID = "default_user"
     DEFAULT_MAX_CONCURRENT_TOOLS = 4  # Maximum concurrent tool calls
+    # The executor applies this as a last-resort bound for tools without their
+    # own timeout. Individual tools may use a shorter timeout.
+    TOOL_CALL_TIMEOUT_SECONDS = 300.0
     # The agent's speaking voice. Not every agent is heard aloud, so the name
     # lives in the voice channel block rather than on the agent itself.
     # Override per agent via config.yaml: channels.voice.voice.
