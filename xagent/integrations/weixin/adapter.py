@@ -699,18 +699,9 @@ class WeixinAdapter:
                             result = _InboundResult.NEEDS_REVIEW
                         continue
                     if event_type == "steered":
-                        async with receipt.locked() if receipt else nullcontext():
-                            await self._send_text(
-                                user_id=user_id,
-                                context_token=context_token,
-                                text="收到，当前任务完成后处理。",
-                                stable_key=(
-                                    f"{source_message_id or 'message'}:steered:"
-                                    f"{event.get('event_id') or event.get('request_id') or 'ack'}"
-                                ),
-                                receipt=receipt,
-                            )
-                            delivered_reply = True
+                        # A steered message is already part of the running turn.
+                        # The turn's send_update or final reply provides the user
+                        # visible progress, so do not add a repeated canned ack.
                         continue
                     if event_type == "done":
                         if result is _InboundResult.NEEDS_REVIEW:

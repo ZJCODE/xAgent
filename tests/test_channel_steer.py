@@ -847,7 +847,7 @@ class WeixinChannelSteerTests(unittest.IsolatedAsyncioTestCase):
                                      ["original", "follow"] if with_followup else ["original"])
                     self.assertEqual(
                         _sent(client),
-                        (["收到，当前任务完成后处理。", "7"] if with_followup else []),
+                        (["7"] if with_followup else []),
                     )
                     self.assertEqual(_sent(second_client) + _sent(cold_client), [])
                     self.assertFalse(client.sent_items or second_client.sent_items or cold_client.sent_items)
@@ -863,7 +863,7 @@ class WeixinChannelSteerTests(unittest.IsolatedAsyncioTestCase):
             await model.started.wait()
             await adapter._process_message(_weixin_message("2", "owner@im.wechat", "check the logs"))
             _assert_notices_absent(self, _sent(client))
-            self.assertIn("收到，当前任务完成后处理。", _sent(client))
+            self.assertEqual(_sent(client), [])
             self.assertNotIn("check the logs", repr(model.calls[0]))
             model.release.set()
             await first
