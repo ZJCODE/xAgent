@@ -5,7 +5,6 @@ from pathlib import Path
 from typing import Literal, Optional
 
 from xagent.core.runtime import (
-    current_delivery_context,
     delete_scheduled_task,
     duplicate_archived_task,
     enqueue_scheduled_task,
@@ -17,6 +16,7 @@ from xagent.core.runtime import (
     resume_scheduled_task,
     update_scheduled_task,
 )
+from xagent.core.runtime.tasks import schedule_target
 from xagent.core.runtime.scheduler import MIN_INTERVAL_EVERY_SECONDS, interval_rule
 from xagent.utils.tool_decorator import function_tool
 
@@ -67,6 +67,7 @@ def create_schedule_task_tool(*, tasks_dir: str):
         run_id: Optional[str] = None,
         timezone: Optional[str] = None,
         execution: Optional[dict] = None,
+        recipient: Optional[str] = None,
     ) -> dict:
         if action in {"history", "resolve", "retry_prepare", "retry_delivery"}:
             from xagent.core.runtime.task_store import TaskStore
@@ -158,7 +159,7 @@ def create_schedule_task_tool(*, tasks_dir: str):
                 else:
                     if not (content or "").strip():
                         raise ValueError("scheduled task content must not be empty")
-                    context = current_delivery_context()
+                    context = schedule_target(recipient)
                     if context is None:
                         raise ValueError(
                             "No active delivery channel was available. "

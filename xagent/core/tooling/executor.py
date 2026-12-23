@@ -298,7 +298,10 @@ class ToolExecutor:
                     if isinstance(result, (dict, list)) else str(result)
                 )
                 if is_artifact_attachment_result(result):
-                    output = artifact_attachment_description(name, result)
+                    if session.inbox_kind == "subconscious_turn":
+                        output = "File staged. Delivery requires a final speak decision to an API or Weixin recipient."
+                    else:
+                        output = artifact_attachment_description(name, result)
                     display = ToolDisplayResult("", output, artifact_attachments(result))
                 elif is_image_output(preview):
                     output = self._image_result_description(name, args.get("prompt", ""))

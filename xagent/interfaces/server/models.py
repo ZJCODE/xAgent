@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Literal, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -83,6 +83,13 @@ class IdentityInput(BaseModel):
     """Request body for updating identity.md."""
 
     identity: str
+
+
+class PermissionInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    permission: Literal["subconscious_tools_enabled", "allow_outside_workspace"]
+    enabled: bool
 
 
 class ConfigInput(BaseModel):

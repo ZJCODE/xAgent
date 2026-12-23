@@ -198,6 +198,23 @@ export async function updateAgentIdentity(identity: string): Promise<AgentIdenti
   return requestJson("/api/agent/identity", jsonBody("PUT", { identity }));
 }
 
+export type AgentPermission = "subconscious_tools_enabled" | "allow_outside_workspace";
+export interface AgentPermissions {
+  saved: Record<AgentPermission, boolean>;
+  active: Record<AgentPermission, boolean> | null;
+  shell: "host" | "sandbox" | "unavailable" | null;
+  wake_enabled: boolean;
+  activity: Array<{ ts: string; turn_id: string; outcome: string; tools: Array<{ name: string; state: string }> }>;
+}
+
+export function getAgentPermissions(): Promise<AgentPermissions> {
+  return requestJson("/api/agent/permissions");
+}
+
+export function setAgentPermission(permission: AgentPermission, enabled: boolean): Promise<AgentPermissions> {
+  return requestJson("/api/agent/permissions", jsonBody("PATCH", { permission, enabled }));
+}
+
 export async function getAgentConfig(): Promise<AgentConfig> {
   return requestJson("/api/agent/config");
 }

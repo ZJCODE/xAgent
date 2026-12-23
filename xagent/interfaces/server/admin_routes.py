@@ -30,6 +30,7 @@ from .files import FileTree
 from .models import (
     ConfigInput,
     IdentityInput,
+    PermissionInput,
     SkillCreateInput,
     SkillStateInput,
     SkillWriteInput,
@@ -466,6 +467,54 @@ def register_admin_routes(
             "filename": identity_path.name,
             "modified": identity_path.stat().st_mtime,
         }
+
+    async def _permissions(server, config):
+        from ...tools.workspace_sandbox import sandbox_available
+        from ...core.runtime.subconscious import load_ledger, resolve_ledger_path
+
+        try:
+            validate_config(config)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        section = config.get("agent") or {}
+        keys = ("subconscious_tools_enabled", "allow_outside_workspace")
+        saved = {key: section.get(key) is True for key in keys}
+        active = None if server.offline else {key: getattr(server.agent, key, False) is True for key in keys}
+        shell = None
+        if active is not None:
+            if active["allow_outside_workspace"]:
+                shell = "host"
+            else:
+                available = await asyncio.to_thread(sandbox_available, server.workspace_dir)
+                shell = "sandbox" if available else "unavailable"
+        ledger = await asyncio.to_thread(load_ledger, resolve_ledger_path(server.workspace))
+        return {
+            "saved": saved, "active": active, "shell": shell,
+            "activity": ledger.get("activity", [])[-5:][::-1],
+            "wake_enabled": section.get("subconscious_interval_seconds", AgentConfig.SUBCONSCIOUS_INTERVAL_SECONDS) > 0
+                            and (config.get("runtime") or {}).get("heartbeat_enabled", True),
+        }
+
+    @app.get("/api/agent/permissions", tags=["Monitoring"])
+    async def agent_permissions():
+        server = resolve_admin()
+        return await _permissions(server, load_config(server.config_dir))
+
+    @app.patch("/api/agent/permissions", tags=["Monitoring"])
+    async def change_permission(update: PermissionInput):
+        server = resolve_admin()
+        config = load_config(server.config_dir)
+        if config.get("agent") is None:
+            config["agent"] = {}
+        try:
+            validate_config(config)
+            config["agent"][update.permission] = update.enabled
+            write_config(server.config_dir, config)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        server.config = config
+        _notify_config_written()
+        return await _permissions(server, config)
 
     @app.get("/api/agent/config", tags=["Monitoring"])
     async def agent_config():

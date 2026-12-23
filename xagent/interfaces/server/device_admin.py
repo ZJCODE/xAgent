@@ -22,8 +22,9 @@ from ..global_config import (
 
 def register_device_admin_routes(app: FastAPI, resolve_admin) -> None:
     @app.middleware("http")
-    async def device_admin_boundary(request: Request, call_next):
-        if not request.url.path.startswith("/api/devices"):
+    async def trusted_settings_boundary(request: Request, call_next):
+        path = request.url.path.rstrip("/")
+        if not path.startswith("/api/devices") and path not in {"/api/agent/permissions", "/api/agent/config"}:
             return await call_next(request)
         trusted_origin = is_trusted_admin_origin(
             request.headers.get("origin"),
@@ -32,7 +33,8 @@ def register_device_admin_routes(app: FastAPI, resolve_admin) -> None:
             forwarded_host=request.headers.get("x-forwarded-host"),
         )
         if not trusted_origin:
-            return JSONResponse({"detail": "Device administration requires the trusted management origin"},
+            feature = "Device administration" if path.startswith("/api/devices") else "Agent settings"
+            return JSONResponse({"detail": f"{feature} requires the trusted management origin"},
                                 status_code=403, headers={"Cache-Control": "no-store"})
         response = await call_next(request)
         response.headers["Cache-Control"] = "no-store"

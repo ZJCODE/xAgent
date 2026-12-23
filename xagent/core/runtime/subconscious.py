@@ -8,8 +8,9 @@ import json
 import logging
 import os
 import time
-from contextlib import contextmanager
-from dataclasses import dataclass
+from contextlib import aclosing, contextmanager
+from copy import deepcopy
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, Iterable, List, Optional
@@ -59,6 +60,7 @@ class SubconsciousDelivery:
     recipient: ContactEntry
     created_at: datetime
     hold_id: int | None = None
+    attachments: list[dict] = field(default_factory=list)
 
 
 def load_contacts(contacts_file: Path) -> List[ContactEntry]:
@@ -254,6 +256,8 @@ def load_ledger(ledger_file: Path) -> Dict[str, Any]:
     base["last_reflection_at"] = str(last_ref).strip() if isinstance(last_ref, str) and last_ref.strip() else None
     base["drift_offset"] = _non_negative_int(raw.get("drift_offset"), 0)
     base["consecutive_silent_cycles"] = _non_negative_int(raw.get("consecutive_silent_cycles"), 0)
+    if isinstance(raw.get("activity"), list):
+        base["activity"] = [a for a in raw["activity"] if isinstance(a, dict)][-LEDGER_MAX_CYCLES:]
     if isinstance(raw.get("cycles"), list):
         base["cycles"] = [item for item in raw["cycles"] if isinstance(item, dict)][-LEDGER_MAX_CYCLES:]
     if isinstance(raw.get("spoken"), list):
@@ -285,6 +289,8 @@ def save_ledger(ledger_file: Path, ledger: Dict[str, Any]) -> None:
         "spoken": list(ledger.get("spoken") or [])[-LEDGER_MAX_SPOKEN:],
         "held": list(ledger.get("held") or [])[-LEDGER_MAX_HELD:],
     }
+    if ledger.get("activity"):
+        payload["activity"] = ledger["activity"][-LEDGER_MAX_CYCLES:]
     _atomic_write_json(ledger_file, payload)
 
 
@@ -318,6 +324,7 @@ async def persist_subconscious_delivery(
         },
         channel=channel,
         recipient_id=recipient_id,
+        **({"attachments": delivery.attachments} if delivery.attachments else {}),
     )
 
 
@@ -359,6 +366,8 @@ class SubconsciousLoop:
         self._delivery_retries = SUBCONSCIOUS_DELIVERY_RETRIES
         self._delivery_retry_delay_seconds = SUBCONSCIOUS_DELIVERY_RETRY_DELAY_SECONDS
         self._source_ids: set[int] = set()
+        self._use_tools = getattr(agent, "subconscious_tools_enabled", False) is True
+        self._attachments: list[dict] = []
 
         initial_ledger = load_ledger(self._ledger_file)
         self._ledger: Dict[str, Any] = initial_ledger
@@ -431,7 +440,20 @@ class SubconsciousLoop:
                 "Subconscious recipients: total=%s weixin=%s",
                 len(contacts), sum(c.channel == "weixin" for c in contacts),
             )
-            decision = await self._generate_subconscious_thought(contacts)
+            self._attachments = []
+            if self._use_tools:
+                # A separate task lets a new foreground admission cancel the work
+                # and drain its tools without cancelling the heartbeat itself.
+                work = asyncio.create_task(self._autonomous_turn(contacts, version))
+                try:
+                    decision = await work
+                except asyncio.CancelledError:
+                    if asyncio.current_task().cancelling():
+                        raise
+                    generation = "interrupted"
+                    return
+            else:
+                decision = await self._generate_subconscious_thought(contacts)
             generation = "ok"
             if self._is_agent_busy() or self._request_version() != version:
                 generation = "interrupted"
@@ -458,6 +480,8 @@ class SubconsciousLoop:
                         for c in all_contacts
                     )
                     delivery_status = "unavailable" if known_offline else "invalid_recipient"
+                elif self._attachments and recipient.channel not in {"api", "weixin"}:
+                    delivery_status = "unsupported_attachments"
                 elif not self._filter_deliverable_contacts([recipient]):
                     delivery_status = "unavailable"
                 else:
@@ -468,6 +492,7 @@ class SubconsciousLoop:
                                 recipient=recipient,
                                 created_at=cycle_now,
                                 hold_id=hold_id,
+                                attachments=self._attachments,
                             ),
                             version,
                             decision.get("source_id"),
@@ -502,6 +527,8 @@ class SubconsciousLoop:
                     decision=decision,
                     delivery_status="none",
                 )
+        except InterruptedError:
+            generation = "interrupted"
         except SubconsciousOutputError:
             generation = "invalid_output"
             self._logger.warning("Invalid subconscious output", exc_info=True)
@@ -526,6 +553,88 @@ class SubconsciousLoop:
         if isinstance(pending, int) and not isinstance(pending, bool) and pending > 0:
             return True
         return False
+
+    async def _autonomous_turn(self, contacts: list[ContactEntry], version: int) -> dict:
+        """Use the ordinary model/tool loop, keeping decisions private until validated."""
+        from ...schemas import Message, MessageType, RoleType
+        from ...schemas.attachment import dedupe_attachments
+        from ..agent import AutonomousTurn
+        from ..inbox import InboxItem
+        from .tasks import ScheduledDeliveryContext, autonomous_schedule_targets
+
+        agent = self._agent
+        inbox = agent.inbox
+        async with inbox.background_turn(version) as ticket, asyncio.timeout(inbox.run_timeout):
+            instructions, messages = await self._build_subconscious_turn_context(contacts)
+            targets = {
+                self._contact_key(c.channel, c.user_id): ScheduledDeliveryContext(
+                    channel=c.channel, user_id=c.user_id, target=dict(c.target),
+                    metadata={"source": "subconscious"},
+                ) for c in contacts
+            }
+            specs = deepcopy(agent.tool_manager.select_tool_specs() or [])
+            for spec in specs:
+                if agent.tool_manager._tool_spec_name(spec) == "manage_scheduled_tasks" and targets:
+                    spec["function"]["parameters"]["properties"]["recipient"] = {
+                        "type": "string", "enum": list(targets),
+                        "description": "Required for create. Choose the intended delivery recipient.",
+                    }
+            hold_ids = [h["hold_id"] for h in _visible_open_holds(self._ledger["held"])]
+            schema = self._build_response_format(contacts, hold_ids)["json_schema"]["schema"]
+            turn = AutonomousTurn(instructions, messages, specs, schema)
+            metadata = {"turn_id": ticket.turn_id, "source": "subconscious"}
+            wake = Message(role=RoleType.ENVIRONMENT, type=MessageType.CONTEXT_EVENT,
+                           content="Idle wake", metadata=metadata)
+            stream = agent._drive_claimed_turn(
+                inbox_item=InboxItem(ticket.kind, wake.content, agent._assistant_sender_id),
+                user_metadata=metadata, admitted_at=ticket.created_at, report={}, stream=False,
+                user_msg=wake, autonomous=turn,
+            )
+            decision = None
+            activity = {"ts": self._now().isoformat(timespec="seconds"), "turn_id": ticket.turn_id,
+                        "outcome": "interrupted", "tools": []}
+            try:
+                with autonomous_schedule_targets(targets):
+                    async with aclosing(stream):
+                        async for event in stream:
+                            kind = event["type"]
+                            if kind == "tool_call":
+                                activity["tools"].append({"name": event["name"], "state": "requested"})
+                            elif kind == "tool_result":
+                                for call in activity["tools"]:
+                                    if call["name"] == event["name"] and call["state"] == "requested":
+                                        call["state"] = "returned"
+                                        break
+                            elif kind == "decision":
+                                decision = self._parse_subconscious_json(event["content"])
+                            elif kind == "aborted":
+                                raise InterruptedError("Idle turn aborted")
+                            elif kind == "error":
+                                raise RuntimeError(event.get("error_code", "Idle turn failed"))
+                            elif kind == "done" and decision is None:
+                                decision = {"action": "quiet"}
+                if not decision or inbox.abort_requested() or inbox.request_version != version:
+                    raise InterruptedError("Idle turn interrupted")
+                if decision["action"] == "speak":
+                    self._attachments = dedupe_attachments(turn.attachments)
+                activity["outcome"] = decision["action"]
+                return decision
+            except (asyncio.CancelledError, InterruptedError):
+                raise
+            except Exception:
+                activity["outcome"] = "failed"
+                raise
+            finally:
+                if activity["tools"]:
+                    self._logger.info("Subconscious tools %s", activity)
+                    await asyncio.to_thread(self._save_activity, activity)
+
+    def _save_activity(self, activity: dict) -> None:
+        """Persist bounded diagnostics even if this wake was preempted."""
+        with _file_process_lock(self._ledger_file):
+            ledger = load_ledger(self._ledger_file)
+            ledger.setdefault("activity", []).append(activity)
+            save_ledger(self._ledger_file, ledger)
 
     async def _generate_subconscious_thought(self, contacts: List[ContactEntry]) -> Dict[str, Any]:
         """Run a subconscious turn and parse the single-exit JSON decision."""
@@ -706,13 +815,31 @@ class SubconsciousLoop:
         effective_now = self._extract_effective_current_time(iteration_messages, fallback=now)
         self._pending_reflection_at = effective_now
 
+        tool_names = self._agent.tool_manager.select_tool_names() if self._use_tools else []
         instructions = message_handler.build_instruction_messages(
-            tool_names=[],
-            skills_catalog="",
+            tool_names=tool_names,
+            skills_catalog=self._agent._skills_catalog_context() if self._use_tools else "",
             supports_vision=bool(getattr(self._agent, "supports_vision", True)),
-            workspace_context="",
+            workspace_context=self._agent._workspace_context(tool_names) if self._use_tools else "",
             is_subconscious=True,
         )
+
+        if self._use_tools:
+            instructions.append({"role": "system", "name": "autonomous_wake", "content": (
+                "This is your own idle wake. You may explore, work on a project, or do nothing. "
+                "No new human request or permission has arrived. Respect existing authorization. "
+                "Check prior work before repeating any action. You may use tools before your final JSON decision. "
+                "Memory tools can consult your diary and notes. There is no current speaker. "
+                "send_file stages files only for a final speak to one api or weixin recipient. "
+                "When creating a scheduled task, specify its reachable recipient. "
+                "Submit the final JSON by calling subconscious_decision alone. "
+                "Choose quiet or finish_without_reply to keep work private. Never assume a default recipient."
+            )})
+            recent = ledger.get("activity", [])[-3:]
+            if recent:
+                iteration_messages.append({"role": "user", "name": "recent_activity", "content":
+                    "Recent tool activity. Returned does not establish success. Verify effects before retrying. "
+                    + json.dumps(recent, ensure_ascii=False)})
 
         ledger_block = self._format_ledger_context(ledger, now=effective_now)
         if ledger_block:

@@ -10,6 +10,7 @@ import asyncio
 import hashlib
 import time
 import uuid
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Dict, List, Optional, Union
@@ -30,6 +31,7 @@ class InboxKind(str, Enum):
     USER_TURN = "user_turn"
     SCHEDULED_TURN = "scheduled_turn"
     OBSERVATION = "observation"
+    SUBCONSCIOUS_TURN = "subconscious_turn"
 
 
 def scoped_event_key(metadata: dict) -> str:
@@ -139,6 +141,23 @@ class AgentInbox:
         self._steering_open = False
         self.accepting = True
         self.request_version = 0
+        self._background: asyncio.Task | None = None
+
+    @asynccontextmanager
+    async def background_turn(self, version: int):
+        """Claim an idle turn without counting an internal wake as human input."""
+        if not self.accepting or self.busy or self.pending_count or version != self.request_version:
+            raise InterruptedError("Foreground has priority")
+        # Acquiring an idle lock is synchronous. Never join the foreground queue.
+        await self._turn_lock.acquire()
+        ticket = TurnTicket(uuid.uuid4().hex, kind=InboxKind.SUBCONSCIOUS_TURN)
+        self._current = ticket
+        self._background = asyncio.current_task()
+        try:
+            yield ticket
+        finally:
+            self._background = None
+            self.release_turn(ticket)
 
     @property
     def busy(self) -> bool:
@@ -218,6 +237,9 @@ class AgentInbox:
             ticket.turn_id = uuid.uuid4().hex
         self.request_version += 1
         self._pending[ticket.turn_id] = ticket
+        if self._background is not None and not self._background.cancelling():
+            self._abort.set()
+            self._background.cancel()
         return ticket
 
     def discard(self, ticket: "TurnTicket") -> None:

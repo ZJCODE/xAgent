@@ -667,7 +667,12 @@ provider:
             self.assertNotIn("schedule_task", runner.agent.tools)
             self.assertNotIn("schedule_message", runner.agent.tools)
             self.assertNotIn("schedule_command", runner.agent.tools)
+            from xagent.tools.workspace_sandbox import sandbox_available
             result = asyncio.run(runner.agent.tools["run_command"]("pwd"))
+            if not sandbox_available(runner.workspace_dir):
+                self.assertNotEqual(result["return_code"], 0)
+                self.assertFalse(result["stdout"])
+                return
             self.assertEqual(result["return_code"], 0)
             self.assertEqual(Path(result["stdout"].strip()).resolve(), Path(tmpdir).resolve() / "workspace")
 

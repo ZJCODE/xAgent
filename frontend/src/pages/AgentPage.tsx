@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useAgentRuntime } from "../context/AgentRuntimeContext";
+import { AgentPermissionCard } from "../components/AgentPermissionCard";
 import { AgentRuntimeOverview } from "../components/AgentRuntimeOverview";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { FeatureSetupModal } from "../components/FeatureSetupModal";
@@ -472,6 +473,8 @@ export function AgentPage() {
               <div className="persona-preview-box">{personaSummaryText}</div>
             )}
           </section>
+
+          <AgentPermissionCard key={selectedAgent} configVersion={configData?.modified} />
 
           {/* Section 3: Connections & Extensions */}
           <section className="settings-card">

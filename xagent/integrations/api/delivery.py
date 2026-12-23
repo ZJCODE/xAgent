@@ -102,6 +102,8 @@ class DeliveryBus:
                 "created_at": delivery.created_at.isoformat(sep=" "),
             },
         }
+        if delivery.attachments:
+            payload["attachments"] = delivery.attachments
         if stored_message is not None:
             payload["message"] = message_item(stored_message)
         await self.push(user_id, payload)

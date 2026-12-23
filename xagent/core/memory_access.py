@@ -80,6 +80,10 @@ class MemoryAccess:
         scope = active_scope.get()
         if scope is None:
             return _Turn(self, None, None, None)
+        if scope.autonomous:
+            # Private reflection has a diary and notebook, but no authenticated
+            # speaker whose private messages or relationship card can be queried.
+            return _Turn(MemoryAccess(memory=self.memory, notes=self.notes), scope, [], [])
         stores = MemoryAccess(self.memory, scope.storage, self.notes, scope.relationships or self.relationships)
         if scope.room:
             people = await room_people(scope.room, stores.relationships)

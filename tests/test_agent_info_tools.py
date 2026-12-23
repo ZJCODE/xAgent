@@ -38,6 +38,51 @@ class AgentInfoToolsTests(unittest.IsolatedAsyncioTestCase):
     def write_config(self):
         (self.agent_dir / "config.yaml").write_text(yaml.safe_dump(self.config), encoding="utf-8")
 
+    def test_permissions_patch_preserves_config_and_changes_only_on_restart(self):
+        with patch.object(BaseAgentRunner, "_initialize_client", return_value=object()):
+            runner = BaseAgentRunner(config_dir=str(self.agent_dir))
+        admin = AdminService(config_dir=str(self.agent_dir), agent=runner.agent)
+        app = FastAPI()
+        register_admin_routes(app, lambda: admin)
+        url = "/api/agent/permissions"
+        defaults = {"subconscious_tools_enabled": False, "allow_outside_workspace": False}
+        with TestClient(app) as client, patch("xagent.tools.workspace_sandbox.sandbox_available", return_value=False):
+            data = client.get(url).json()
+            self.assertEqual(data["active"], defaults)
+            self.assertEqual(data["saved"], defaults)
+            self.assertEqual(data["shell"], "unavailable")
+            for name in defaults:
+                response = client.patch(url, json={"permission": name, "enabled": True})
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()["active"], defaults)
+                self.assertTrue(response.json()["saved"][name])
+                self.assertNotIn("test-key", response.text)
+            self.assertEqual(client.patch(url, json={"permission": name, "enabled": "false"}).status_code, 422)
+            self.assertEqual(client.patch(url, json={"permission": "unknown", "enabled": True}).status_code, 422)
+            self.assertEqual(client.patch(url, headers={"origin": "https://untrusted.invalid"},
+                                          json={"permission": name, "enabled": False}).status_code, 403)
+        with patch.object(BaseAgentRunner, "_initialize_client", return_value=object()):
+            restarted = BaseAgentRunner(config_dir=str(self.agent_dir))
+        self.assertTrue(restarted.agent.allow_outside_workspace)
+        self.assertTrue(restarted.agent.subconscious_tools_enabled)
+        self.assertEqual(restarted.config["provider"]["api_key"], "test-key")
+        self.assertEqual(restarted.config["channels"], self.config["channels"])
+
+    def test_offline_permissions_validate_yaml_and_preserve_other_setting(self):
+        from xagent.interfaces.configuration import validate_agent_config
+        for key in ("subconscious_tools_enabled", "allow_outside_workspace"):
+            with self.assertRaises(ValueError):
+                validate_agent_config({**self.config, "agent": {key: "false"}})
+        self.config["agent"] = {"subconscious_interval_seconds": 0, "allow_outside_workspace": True}
+        self.write_config()
+        with TestClient(self.web().app) as client:
+            response = client.patch("/api/agent/permissions",
+                                    json={"permission": "subconscious_tools_enabled", "enabled": True})
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertIsNone(response.json()["active"])
+            self.assertFalse(response.json()["wake_enabled"])
+            self.assertTrue(all(response.json()["saved"].values()))
+
     def test_legacy_python_factories_expose_only_current_tool_names(self):
         from xagent.core.tooling.manager import ToolManager
         from xagent.tools import (

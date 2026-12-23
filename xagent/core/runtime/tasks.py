@@ -198,6 +198,29 @@ _delivery_context_var: contextvars.ContextVar[Optional[ScheduledDeliveryContext]
 )
 
 
+_autonomous_targets = contextvars.ContextVar("autonomous_schedule_targets", default=None)
+
+
+@contextlib.contextmanager
+def autonomous_schedule_targets(targets: dict[str, ScheduledDeliveryContext]):
+    token = _autonomous_targets.set(targets)
+    try:
+        yield
+    finally:
+        _autonomous_targets.reset(token)
+
+
+def schedule_target(recipient: str | None) -> ScheduledDeliveryContext | None:
+    targets = _autonomous_targets.get()
+    if targets is None:
+        if recipient is not None:
+            raise ValueError("Cannot override this conversation's recipient.")
+        return current_delivery_context()
+    if not isinstance(recipient, str) or recipient not in targets:
+        raise ValueError("Choose an explicit recipient from the reachable contacts.")
+    return targets[recipient]
+
+
 def current_delivery_context() -> Optional[ScheduledDeliveryContext]:
     """Return the conversation delivery context for the current async task."""
     return _delivery_context_var.get()

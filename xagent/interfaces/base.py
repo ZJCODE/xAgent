@@ -33,7 +33,7 @@ from ..tools import (
     create_schedule_task_tool,
     create_web_fetch_tool,
     create_web_search_tool,
-    create_workspace_run_command_tool,
+    run_command,
 )
 from ..tools.search_tool import (
     SEARCH_PROVIDER_DEEPSEEK,
@@ -267,7 +267,8 @@ class BaseAgentRunner:
         """Share registration with offline inspection without constructing clients."""
         workspace = str(self.workspace_dir)
         factories = {
-            "run_command": lambda: create_workspace_run_command_tool(default_working_directory=workspace),
+            # Agent binds the helper to its workspace and effective permissions.
+            "run_command": lambda: run_command,
             "manage_scheduled_tasks": lambda: create_schedule_task_tool(tasks_dir=str(self.tasks_dir)),
             "send_file": lambda: create_send_file_tool(workspace_dir=workspace),
             "web_fetch": create_web_fetch_tool,

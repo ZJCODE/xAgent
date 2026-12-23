@@ -50,8 +50,9 @@ class WorkspaceEscapeError(ValueError):
 def resolve_workspace_cwd(
     working_directory: Optional[str],
     workspace_root: str | Path,
+    *, allow_outside: bool = False,
 ) -> str:
-    """Resolve a cwd and reject paths that escape ``workspace_root``."""
+    """Resolve a cwd relative to the workspace, enforcing its configured boundary."""
     root = Path(workspace_root).expanduser().resolve()
     if not working_directory or not str(working_directory).strip():
         return str(root)
@@ -59,6 +60,8 @@ def resolve_workspace_cwd(
     if not candidate.is_absolute():
         candidate = root / candidate
     resolved = candidate.resolve()
+    if allow_outside:
+        return str(resolved)
     try:
         resolved.relative_to(root)
     except ValueError as exc:
@@ -110,11 +113,12 @@ def memory_command_hint(command: str, cwd: str, workspace: Path) -> str:
 
 
 class WorkspaceShellGuard:
-    """Force ``run_command`` cwd to stay inside the agent workspace."""
+    """Validate the requested cwd before the shell launcher enforces file access."""
 
     TOOL_NAME = "run_command"
 
-    def __init__(self, workspace_dir: str | Path) -> None:
+    def __init__(self, workspace_dir: str | Path, *, allow_outside: bool = False) -> None:
+        self.allow_outside = allow_outside
         self.workspace_dir = Path(workspace_dir).expanduser().resolve()
 
     async def pre_execute(self, ctx: ToolCallContext) -> ToolGuardResult:
@@ -122,7 +126,7 @@ class WorkspaceShellGuard:
             return ToolGuardResult.allow()
         working_directory = ctx.args.get("working_directory")
         try:
-            cwd = resolve_workspace_cwd(working_directory, self.workspace_dir)
+            cwd = resolve_workspace_cwd(working_directory, self.workspace_dir, allow_outside=self.allow_outside)
             command = ctx.args.get("command")
             if isinstance(command, str):
                 hint = memory_command_hint(command, cwd, self.workspace_dir)

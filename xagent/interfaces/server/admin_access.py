@@ -31,7 +31,10 @@ def register_admin_access(app: FastAPI, resolve_admin) -> None:
         # Channel setup resolves Web-local QR sessions before apply_channel_setup
         # forwards the credentials to the runtime owner or acquires the offline lock.
         admin_path = path.startswith(ADMIN_PREFIXES)
-        if not mutation or not admin_path:
+        # The web data view only knows saved permissions. Ask the running owner
+        # for its effective settings even when the public API is disabled.
+        live_permissions = request.method == "GET" and path == "/api/agent/permissions"
+        if not admin_path or not (mutation or live_permissions):
             return await call_next(request)
         server = resolve_admin()
         if getattr(server, "is_runtime_owner", False):
@@ -59,6 +62,8 @@ def register_admin_access(app: FastAPI, resolve_admin) -> None:
                 return Response(exc.response.content, status_code=exc.response.status_code, media_type="application/json")
             except Exception as exc:
                 return JSONResponse({"detail": f"Agent runtime is unavailable: {exc}"}, status_code=503)
+        if live_permissions:
+            return await call_next(request)
         ownership = RuntimeOwnership(root)
         try:
             ownership.acquire()

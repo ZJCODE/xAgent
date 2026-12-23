@@ -29,6 +29,22 @@ The interactive launcher creates and manages agents. You can reach an agent from
 
 Creating an agent asks for a provider, model, and API key: OpenAI, DeepSeek, Qwen (DashScope), Anthropic, or any OpenAI- or Anthropic-compatible endpoint. Settings live under `provider` in `~/.xagent/agents/<name>/config.yaml`; after editing, run `xagent config validate` and restart the agent.
 
+### Autonomy and permissions
+
+Open **Settings → Autonomy & permissions** for the selected Agent. Changes take effect on restart. Both settings default to off, including for existing configurations.
+
+```yaml
+agent:
+  subconscious_tools_enabled: false
+  allow_outside_workspace: false
+```
+
+- Enable idle tools to let the Agent use its regular tool loop when it wakes without a request. It can work silently, run local commands, manage tasks, and use paired devices. The default wake interval is 1,800 seconds. Set `agent.subconscious_interval_seconds` to 0 to stop idle wakes entirely.
+- By default, local commands run with a minimal environment, no network, read-only system tools and libraries, and read/write access to the Agent's `workspace/`. macOS requires a working `/usr/bin/sandbox-exec`. Linux requires `/usr/bin/bwrap` (the `bubblewrap` package) and permission to create namespaces. Without isolation, local commands fail closed. Search and web fetching use their own tools.
+- Enable outside access only for a trusted Agent. Local commands then run with the host account's file and network access. Enabling both switches permits unattended changes outside the workspace. Paired nodes have independent permissions. Web file browsing, attachment delivery, and image viewing remain workspace-only.
+
+See [idle execution and delivery](docs/subconscious-design.md) for interruption, activity history, and recipient handling.
+
 ### Weixin
 
 Run `xagent weixin setup --agent <name>`, or open **Settings → Chat channels → Weixin** in the Web UI and scan the QR code. Credentials are stored in the agent's `weixin/` directory. Direct messages only; by default only the account that scanned the code can trigger the agent. See [Weixin integration notes](xagent/integrations/weixin/README.md).

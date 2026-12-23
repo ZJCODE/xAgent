@@ -78,7 +78,12 @@ class WorkspaceRunCommandToolTests(unittest.IsolatedAsyncioTestCase):
             marker = Path(tmpdir) / "hello.txt"
             marker.write_text("ok", encoding="utf-8")
             tool = create_workspace_run_command_tool(tmpdir)
+            from xagent.tools.workspace_sandbox import sandbox_available
             result = await tool(command="cat hello.txt")
+            if not sandbox_available(Path(tmpdir)):
+                self.assertNotEqual(result["return_code"], 0)
+                self.assertFalse(result["stdout"])
+                return
             self.assertEqual(result["return_code"], 0)
             self.assertEqual(result["stdout"].strip(), "ok")
 
@@ -222,3 +227,65 @@ class ToolExecutorGuardTests(unittest.IsolatedAsyncioTestCase):
             channel="voice",
         )
         self.assertIn("unavailable on channel 'voice'", messages[-1]["content"])
+
+
+class WorkspaceIsolationTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.parent = Path(self.temp.name).resolve()
+        self.root = self.parent / 'my "workspace"'
+        self.root.mkdir()
+        self.outside = self.parent / "private.txt"
+        self.outside.write_text("private-marker")
+        self.tool = create_workspace_run_command_tool(str(self.root))
+
+    async def test_os_boundary(self):
+        from xagent.tools.workspace_sandbox import sandbox_available
+        if not sandbox_available(self.root):
+            self.skipTest("OS sandbox unavailable on this host")
+        (self.root / "link").symlink_to(self.outside)
+        result = await self.tool("printf local > hello && cat hello && /bin/sh -c 'cat hello'")
+        self.assertEqual(result["stdout"], "locallocal", result)
+        if Path("/Library/Developer/CommandLineTools/usr/bin/python3").exists() or Path("/usr/bin/bwrap").exists():
+            python = await self.tool("python3 -c 'print(42)'")
+            self.assertEqual(python["stdout"], "42\n", python)
+            python = await self.tool("""python3 -c 'print(open("../private.txt").read())'""")
+            self.assertNotEqual(python["return_code"], 0)
+            self.assertNotIn("private-marker", python["stdout"])
+        for cmd in ("cat ../private.txt", f'cat "{self.outside}"', "cat link",
+                    "/bin/sh -c 'cat ../private.txt'", "echo changed > link",
+                    "echo changed > ../private.txt", "touch ../added", "rm ../private.txt"):
+            with self.subTest(cmd=cmd):
+                result = await self.tool(cmd)
+                self.assertNotEqual(result["return_code"], 0, result)
+                self.assertNotIn("private-marker", result["stdout"])
+                self.assertEqual(self.outside.read_text(), "private-marker")
+                self.assertFalse((self.parent / "added").exists())
+
+    async def test_host_mode_allows_external_directory(self):
+        tool = create_workspace_run_command_tool(str(self.root), allow_outside=True)
+        result = await tool("cat private.txt", working_directory="..")
+        self.assertEqual(result["stdout"], "private-marker", result)
+        guard = WorkspaceShellGuard(self.root, allow_outside=True)
+        decision = await guard.pre_execute(ToolCallContext("run_command", {"working_directory": ".."}))
+        self.assertEqual(decision.decision, ToolDecision.ALLOW)
+
+    async def test_missing_sandbox_never_falls_back(self):
+        from unittest.mock import patch
+        with patch("xagent.tools.workspace_sandbox.sys.platform", "unsupported"):
+            result = await self.tool("touch ran")
+        self.assertIn("disabled", result["stderr"])
+        self.assertFalse((self.root / "ran").exists())
+
+    def test_linux_uses_only_explicit_mounts(self):
+        from unittest.mock import patch
+        from xagent.tools.workspace_sandbox import sandbox_command
+        with patch("xagent.tools.workspace_sandbox.sys.platform", "linux"), patch("os.access", return_value=True):
+            args, env = sandbox_command(self.root, str(self.root), "true")
+        self.assertEqual(args[0], "/usr/bin/bwrap")
+        self.assertIn("--unshare-all", args)
+        self.assertEqual(args.count("--bind"), 1)
+        self.assertEqual(args[args.index("--bind") + 1], str(self.root))
+        self.assertNotIn(str(self.parent), args)
+        self.assertEqual(env["HOME"], str(self.root))

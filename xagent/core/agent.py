@@ -6,6 +6,7 @@ import logging
 import time
 import uuid
 from contextlib import aclosing, nullcontext
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, AsyncGenerator, Dict, List, Optional, Union
 
@@ -32,6 +33,8 @@ from ..tools import (
     create_read_memory_tool,
     create_search_memory_tool,
     create_view_image_tool,
+    create_workspace_run_command_tool,
+    run_command,
 )
 from .memory_access import MemoryAccess
 from .context.budget import Budget, ContextOverflow, estimate
@@ -141,6 +144,17 @@ STEER_CONTINUATION_NUDGE = (
 )
 
 
+@dataclass
+class AutonomousTurn:
+    """Private inputs and staged output for an idle wake, never chat history."""
+
+    instructions: list
+    messages: list
+    tool_specs: list
+    decision_schema: dict
+    attachments: list = field(default_factory=list)
+
+
 class Agent:
     """AI agent runtime for a continuous agent-level message stream."""
 
@@ -166,6 +180,9 @@ class Agent:
         voice: str = AgentConfig.DEFAULT_VOICE,
         provider_name: str = PROVIDER_OPENAI,
         reasoning: Optional[ReasoningConfig] = None,
+        *,
+        subconscious_tools_enabled: bool = False,
+        allow_outside_workspace: bool = False,
     ):
         self.model = model or AgentConfig.DEFAULT_MODEL
         self.provider_name = normalize_provider_name(provider_name) or PROVIDER_OPENAI
@@ -181,6 +198,8 @@ class Agent:
         self.diary_write_batch = diary_write_batch
         self.diary_context_days = diary_context_days
         self.subconscious_interval_seconds = subconscious_interval_seconds
+        self.subconscious_tools_enabled = subconscious_tools_enabled is True
+        self.allow_outside_workspace = allow_outside_workspace is True
         self.voice = str(voice or AgentConfig.DEFAULT_VOICE).strip() or AgentConfig.DEFAULT_VOICE
         self.observability = observability or NoopObservabilityRuntime()
         self.client = client
@@ -199,6 +218,8 @@ class Agent:
         root = Path(AgentConfig.DEFAULT_WORKSPACE if workspace is None else workspace).expanduser().resolve()
         self.workspace = root
         self.workspace_dir = root / AgentConfig.WORKSPACE_DIRNAME
+        if self.workspace_dir.is_symlink() and not self.allow_outside_workspace:
+            raise ValueError("A restricted workspace cannot be a symbolic link")
         self.workspace_dir.mkdir(parents=True, exist_ok=True)
         self.skills_storage = skills_storage
 
@@ -236,7 +257,12 @@ class Agent:
         )
         self.working_context_compactor = self._build_working_context_compactor(message_dir)
 
-        bound_tools = list(tools or [])
+        # Embedders may supply the unbound Python helper instead of using the CLI runner.
+        bound_tools = [
+            create_workspace_run_command_tool(str(self.workspace_dir), allow_outside=self.allow_outside_workspace)
+            if getattr(tool, "__wrapped__", tool) is run_command else tool
+            for tool in tools or []
+        ]
         memory_access = MemoryAccess(self.markdown_memory, self.message_storage, self.note_store,
                                      self.relationship_store)
         factories = self.builtin_tool_factories(self.supports_vision, self.workspace_dir, memory_access)
@@ -260,7 +286,10 @@ class Agent:
             message_storage=self.message_storage,
             client=self.client,
             observability=self.observability,
-            guards=[WorkspaceShellGuard(self.workspace_dir), ChannelModalityGuard(), RoomMemoryGuard()],
+            guards=[
+                WorkspaceShellGuard(self.workspace_dir, allow_outside=self.allow_outside_workspace),
+                ChannelModalityGuard(), RoomMemoryGuard(),
+            ],
             workspace_dir=self.workspace_dir,
         )
         self._inbox = AgentInbox()
@@ -943,6 +972,7 @@ class Agent:
         max_agent_loops: Optional[int] = None,
         user_msg: Message,
         resumed: bool = False,
+        autonomous: AutonomousTurn | None = None,
     ) -> AsyncGenerator[dict, None]:
         """Run one claimed waking turn. Caller must hold the inbox turn lock."""
         user_id = inbox_item.user_id
@@ -980,17 +1010,30 @@ class Agent:
             allow_update = inbox_item.kind is InboxKind.USER_TURN
             clock = TurnClock(admitted_at) if allow_update else None
             control_specs = (_UPDATE_SPEC, _FINISH_SPEC) if allow_update else (_FINISH_SPEC,)
+            if autonomous is not None:
+                # Providers omit response_format in tool mode. Offer the same
+                # decision schema as a terminal control alongside ordinary tools.
+                control_specs = (_FINISH_SPEC, {"type": "function", "function": {
+                    "name": "subconscious_decision",
+                    "description": "End this idle turn. Call alone after completing any work.",
+                    "parameters": autonomous.decision_schema,
+                }})
             try:
-                tool_specs, instructions, iteration_messages, input_messages = await self._build_turn_context(
-                    metrics=report,
-                    control_specs=control_specs,
-                    clock=clock,
-                    resumed=resumed,
-                    msg_handler=msg_handler,
-                    user_msg=user_msg,
-                    user_id=user_id,
-                    channel_instructions=channel_instructions,
-                )
+                if autonomous is not None:
+                    tool_specs, instructions = autonomous.tool_specs, autonomous.instructions
+                    input_messages = autonomous.messages
+                    iteration_messages = list(input_messages)
+                else:
+                    tool_specs, instructions, iteration_messages, input_messages = await self._build_turn_context(
+                        metrics=report,
+                        control_specs=control_specs,
+                        clock=clock,
+                        resumed=resumed,
+                        msg_handler=msg_handler,
+                        user_msg=user_msg,
+                        user_id=user_id,
+                        channel_instructions=channel_instructions,
+                    )
             except ContextOverflow as exc:
                 if hasattr(self, "context_reports"):
                     self.context_reports.appendleft(report)
@@ -1097,7 +1140,7 @@ class Agent:
                         input_messages, clock.snapshot(iteration=iteration_index + 1), role=role,
                     )
 
-                if added_steers or iteration_index:
+                if autonomous is not None or added_steers or iteration_index:
                     budget = Budget.configured()
                     if budget.window:
                         available = budget.window - budget.margin - self.model_max_tokens
@@ -1202,6 +1245,14 @@ class Agent:
                     return
 
                 if tool_calls:
+                    if autonomous is not None and any(call.name == "subconscious_decision" for call in tool_calls):
+                        if len(tool_calls) != 1:
+                            decision = turn_error(code=ERROR_MODEL_UNAVAILABLE, cause="Decision must be called alone")
+                        else:
+                            decision = {"type": "decision", "content": tool_calls[0].arguments}
+                        for event in end_turn(decision):
+                            yield event
+                        return
                     if any(call.name == _FINISH_WITHOUT_REPLY for call in tool_calls):
                         # Validate the control action before executing any sibling tool.
                         try:
@@ -1215,7 +1266,8 @@ class Agent:
                             return
                         if await self.inbox.finish_steering():
                             continue
-                        self.memory_handler.schedule_experience_write(messages=turn_experience())
+                        if autonomous is None:
+                            self.memory_handler.schedule_experience_write(messages=turn_experience())
                         for event in end_turn():
                             yield event
                         return
@@ -1252,7 +1304,8 @@ class Agent:
                     start = time.perf_counter()
                     offset = len(iteration_messages)
                     with memory_scope(user_msg, self.message_storage,
-                                      getattr(self, "relationship_store", None), report=report):
+                                      getattr(self, "relationship_store", None), report=report,
+                                      autonomous=autonomous is not None):
                         tool_result = await self.tool_executor.handle_tool_calls(
                             tool_calls, iteration_messages, self.max_concurrent_tools,
                             user_id=user_id, channel=channel, room_name=room_name,
@@ -1273,7 +1326,10 @@ class Agent:
                     for tool_call in work:
                         yield self._tool_event("tool_result", tool_call)
 
-                    if tool_result is not None:
+                    if tool_result is not None and autonomous is not None:
+                        # A file is only released after validating the final recipient.
+                        autonomous.attachments.extend(tool_result.attachments)
+                    elif tool_result is not None:
                         attachments = []
                         for attachment in dedupe_attachments(tool_result.attachments):
                             path = attachment.get("path") or attachment.get("blob_url")
@@ -1308,6 +1364,11 @@ class Agent:
                         return
 
                     continue
+
+                if visible_text.strip() and autonomous is not None:
+                    for event in end_turn({"type": "decision", "content": visible_text}):
+                        yield event
+                    return
 
                 if visible_text.strip():
                     cleaned_text, extracted_attachments = normalize_outbound_reply(

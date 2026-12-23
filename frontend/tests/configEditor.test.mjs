@@ -19,6 +19,7 @@ async function harness(ctx, update) {
   const h = componentHarness('pages/AgentPage.tsx', 'AgentPage', {
     'lucide-react': new Proxy({}, { get: (_, name) => name }),
     '../context/AgentRuntimeContext': { useAgentRuntime: () => ({ data: { channels: [] }, refresh: refreshRuntime }) },
+    '../components/AgentPermissionCard': { AgentPermissionCard: 'AgentPermissionCard' },
     '../components/AgentRuntimeOverview': { AgentRuntimeOverview: 'AgentRuntimeOverview' },
     '../components/ConfirmDialog': { ConfirmDialog: 'ConfirmDialog' },
     '../components/FeatureSetupModal': { FeatureSetupModal: 'FeatureSetupModal' },

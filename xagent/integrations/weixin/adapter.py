@@ -982,7 +982,7 @@ class WeixinAdapter:
                     user_id=user_id,
                     context_token=context_token,
                     content=delivery.content,
-                    attachments=[],
+                    attachments=self._outbound_attachments_from_event({"attachments": delivery.attachments}),
                     stable_key=f"subconscious:{delivery.created_at.isoformat(sep=' ')}:{user_id}",
                 )
         except DeliveryRejectedError:

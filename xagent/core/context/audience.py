@@ -11,7 +11,7 @@ active_scope = ContextVar("memory_tool_scope", default=None)
 
 
 @contextmanager
-def memory_scope(message, storage, relationships, *, report=None):
+def memory_scope(message, storage, relationships, *, report=None, autonomous=False):
     peers = [message, *linked_audiences(message, relationships)] if eligible(message) else []
     speaker = ""
     if peers and (message.channel != "api" or message.metadata.get("identity_verified") is True):
@@ -19,7 +19,7 @@ def memory_scope(message, storage, relationships, *, report=None):
         if speaker and callable(getattr(relationships, "primary_key", None)):
             speaker = relationships.primary_key(speaker)
     token = active_scope.set(MemoryScope(
-        storage, peers, report=report, speaker=speaker,
+        storage, peers, report=report, speaker=speaker, autonomous=autonomous,
         room=message if message.room_name else None, relationships=relationships,
     ))
     try:
@@ -36,6 +36,7 @@ class MemoryScope:
     speaker: str = ""
     room: object = None
     relationships: object = None
+    autonomous: bool = False
 
     def permits(self, row):
         return any(same_audience(peer, row) for peer in self.peers)
