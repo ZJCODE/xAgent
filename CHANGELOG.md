@@ -2,6 +2,11 @@
 
 Release notes for xAgent, newest first. For installation and usage, see the [README](README.md).
 
+## 0.5.41
+
+- When correcting invalid tool arguments, the model can switch to another available tool or add distinct calls. Duplicate actions remain blocked during correction.
+- The `search_memory` tool now shows an example query array. Logs classify JSON syntax errors without recording argument values.
+
 ## 0.5.39
 
 - Turn timing is appended after the stable message and tool history instead of rewriting the current task, so Chat and Anthropic requests keep the same cacheable prompt prefix as Responses.

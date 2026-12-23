@@ -24,7 +24,7 @@ def create_search_memory_tool(memory, is_enabled=True, message_storage=None, not
         name="search_memory", retry_safety="read_only",
         description="Search messages, diaries, notes and relationship profiles.",
         param_descriptions={
-            "query": "Up to 32 literal terms, matched with OR.",
+            "query": 'JSON array of up to 32 double-quoted strings, e.g. ["Alice", "project X"]. Match any term literally.',
             "limit": "1–20 results. Default 5.",
             "person": "Name or ID for messages and profiles.",
             "date": "Local YYYY, YYYY-MM, YYYY-MM-DD or inclusive 'start to end'.",

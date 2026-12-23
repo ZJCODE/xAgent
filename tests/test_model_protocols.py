@@ -15,6 +15,8 @@ from xagent.core.providers import (
 )
 from xagent.core.tooling.executor import ToolExecutor
 from xagent.integrations.api.chat_service import PublicHTTPException, collect_chat_response
+from xagent.tools.memory_tool import create_search_memory_tool
+from xagent.tools.shell_tool import run_command
 
 
 LOOKUP = {"type": "function", "function": {"name": "lookup", "parameters": {"type": "object"}}}
@@ -202,9 +204,75 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("Tool correction", str(requests[4]))
                 self.assertNotIn("SECRET", str(requests) + str(logs.output))
                 self.assertIn("json_position=11", str(logs.output))
+                self.assertIn("json_issue=unterminated_string", str(logs.output))
                 self.assertIn("tool=run_command", str(logs.output))
                 self.assertFalse(any(e.get("delta") == "working" or e.get("content") == "working" for e in events))
                 self.assertEqual([m.content for m in storage.messages], ["run", "done"])
+
+    async def test_memory_repair_can_switch_tools_and_expand_batch(self):
+        specs = [create_search_memory_tool(None).tool_spec, run_command.tool_spec]
+        for stream in (False, True):
+            with self.subTest(stream=stream):
+                requests = []
+
+                def handle(request):
+                    requests.append(json.loads(request.content))
+                    batch = [("search_memory", '{"query": SECRET}')] if len(requests) == 1 else [
+                        ("search_memory", '{"query": ["甲"]}'),
+                        ("search_memory", '{"query": ["乙"]}'),
+                        ("run_command", '{"command":"pwd"}'),
+                    ]
+                    calls = [{"type": "function", "id": f"call-{i}",
+                              "function": {"name": name, "arguments": args[:10] if stream else args}}
+                             for i, (name, args) in enumerate(batch)]
+                    if stream:
+                        # Split and interleave argument fragments at the reported offset.
+                        heads = [{"index": i, **call} for i, call in enumerate(calls)]
+                        tails = [{"index": i, "function": {"arguments": args[10:]}}
+                                 for i, (_, args) in enumerate(batch)]
+                        return sse(CHAT, [choice({"tool_calls": heads}),
+                                          choice({"tool_calls": tails[::-1]}, "tool_calls")])
+                    payload = success_response(CHAT, "").json()
+                    payload["choices"][0]["finish_reason"] = "tool_calls"
+                    payload["choices"][0]["message"]["tool_calls"] = calls
+                    return httpx.Response(200, json=payload)
+
+                async with sdk_client(CHAT, handle) as client:
+                    model = ModelClient(client, "deepseek-flash", CHAT, provider_name=PROVIDER_DEEPSEEK)
+                    with self.assertLogs("xagent.core.handlers.model", level="WARNING") as logs:
+                        events = [e async for e in model.model_turn_events([], specs, stream=stream)]
+                self.assertEqual(len(requests), 2)
+                self.assertEqual([e.type for e in events], ["tool_calls"])
+                self.assertEqual([c.name for c in events[0].tool_calls],
+                                 ["search_memory", "search_memory", "run_command"])
+                self.assertEqual([json.loads(c.arguments) for c in events[0].tool_calls],
+                                 [{"query": ["甲"]}, {"query": ["乙"]}, {"command": "pwd"}])
+                self.assertIn("You may call any tool", str(requests[1]))
+                self.assertIn("json_position=10", str(logs.output))
+                self.assertIn("json_issue=bare_word", str(logs.output))
+                self.assertNotIn("SECRET", str(requests) + str(logs.output))
+
+    async def test_repair_blocks_duplicate_actions_in_new_tool_batch(self):
+        requests = []
+
+        def handle(request):
+            requests.append(request)
+            items = ([result_item("bad", '{"query": “SECRET”}', "search_memory")] if len(requests) == 1 else
+                     [result_item("a", '{"command":"pwd"}', "run_command"),
+                      result_item("b", '{"command":" pwd ", "timeout":5}', "run_command")])
+            return sse(RESPONSES, [{"type": "response.completed", "response": {
+                "status": "completed", "output": items}}])
+
+        async with sdk_client(RESPONSES, handle) as client:
+            model = ModelClient(client, "test", RESPONSES)
+            specs = [create_search_memory_tool(None).tool_spec, run_command.tool_spec]
+            with self.assertLogs("xagent.core.handlers.model", level="WARNING") as logs:
+                events = [e async for e in model.model_turn_events([], specs, stream=True)]
+        self.assertEqual(len(requests), 3)
+        self.assertEqual([e.type for e in events], ["error"])
+        self.assertEqual(events[0].error.code, "tool_replay_blocked")
+        self.assertIn("json_issue=non_json_quote", str(logs.output))
+        self.assertNotIn("SECRET", str(logs.output))
 
     async def test_repair_exhaustion_is_distinct_and_never_dispatches_siblings(self):
         requests = []

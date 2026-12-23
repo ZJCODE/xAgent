@@ -6,7 +6,6 @@ import json
 import logging
 import re
 import time
-from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any, AsyncGenerator, Callable, Optional, Union
 
@@ -154,11 +153,12 @@ class _TurnOutputError(ValueError):
 
 
 class _InvalidArguments(_TurnOutputError):
-    def __init__(self, problem, arguments, position=None):
+    def __init__(self, problem, arguments, position=None, *, json_issue=None):
         super().__init__("invalid_tool_arguments", "invalid_tool_arguments")
         self.problem = problem
         self.length = len(arguments) if isinstance(arguments, str) else 0
         self.position = position
+        self.json_issue = json_issue
         self.names = []
         self.index = 0
 
@@ -167,11 +167,29 @@ def _reject_json_constant(value: str):
     raise ValueError(f"Invalid JSON constant {value}")
 
 
+def _json_issue(exc: json.JSONDecodeError) -> str:
+    # Keep diagnostics useful without logging arguments or decoder excerpts.
+    if exc.pos == len(exc.doc):
+        return "unexpected_end"
+    if exc.msg == "Expecting value":
+        token = exc.doc[exc.pos]
+        if token in "'“”‘’":
+            return "non_json_quote"
+        if token.isalpha():
+            return "bare_word"
+        return "expected_value"
+    if exc.msg.startswith("Unterminated string"):
+        return "unterminated_string"
+    if exc.msg.startswith("Invalid \\"):
+        return "invalid_escape"
+    return "syntax_error"
+
+
 def _tool_arguments(arguments: str) -> dict:
     try:
         value = json.loads(arguments, parse_constant=_reject_json_constant)
     except json.JSONDecodeError as exc:
-        raise _InvalidArguments("malformed_json", arguments, exc.pos) from None
+        raise _InvalidArguments("malformed_json", arguments, exc.pos, json_issue=_json_issue(exc)) from None
     except (TypeError, ValueError, RecursionError):
         raise _InvalidArguments("invalid_json", arguments) from None
     if not isinstance(value, dict):
@@ -265,14 +283,13 @@ class _ToolRepair:
         self.attempt = 0
 
     def retry(self, error):
-        if not self.attempt:
-            self.allowed = Counter(error.names)
         name = error.names[error.index]
         logger.warning(
             "Tool batch rejected provider=%s model=%s tool=%s index=%d reason=%s "
-            "argument_chars=%d json_position=%s correction=%d/%d",
+            "argument_chars=%d json_position=%s correction=%d/%d%s",
             self.client.provider_name, self.client.model, name, error.index,
             error.problem, error.length, error.position, self.attempt, self.limit,
+            f" json_issue={error.json_issue}" if error.json_issue else "",
         )
         if self.attempt >= self.limit:
             if error.problem == "duplicate_action":
@@ -283,7 +300,7 @@ class _ToolRepair:
         feedback = (
             f"Tool correction {self.attempt}/{self.limit}. Call {error.index + 1} ({name}) "
             f"was rejected: {error.problem}{location}. No calls in that batch ran. "
-            "Regenerate only the pending batch with valid JSON objects matching the tool schemas. "
+            "You may call any tool; do not repeat an action that already ran. "
             "Use double quotes and escape newlines, quotes and backslashes. "
             "Use existing tool results. Never repeat completed actions or earlier commentary. "
             "If nothing remains, answer directly."
@@ -297,13 +314,10 @@ class _ToolRepair:
         if not self.attempt or not calls:
             return
         ids, keys = _completed_actions(self.messages)
-        remaining = self.allowed.copy()
         for index, call in enumerate(calls):
             key = _action_key(call)
-            remaining[call.name] -= 1
-            if call.call_id in ids or key in keys or remaining[call.name] < 0:
-                reason = "duplicate_action" if call.call_id in ids or key in keys else "unexpected_action"
-                error = _InvalidArguments(reason, call.arguments)
+            if call.call_id in ids or key in keys:
+                error = _InvalidArguments("duplicate_action", call.arguments)
                 error.names = [c.name for c in calls]
                 error.index = index
                 raise error
