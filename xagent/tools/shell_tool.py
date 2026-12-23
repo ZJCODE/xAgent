@@ -5,6 +5,8 @@ import logging
 import os
 import re
 import signal
+import sys
+import tempfile
 from pathlib import Path
 from typing import Dict, Optional
 
@@ -184,7 +186,7 @@ def create_workspace_run_command_tool(default_working_directory: str, *, allow_o
             "Local directory. Defaults to the workspace. Absolute paths may be outside it."
         )
     else:
-        spec["description"] += " Sandboxed with network access."
+        spec["description"] += " Sandboxed with network access. Use $TMPDIR for per-command temporary files."
         if AgentConfig.shell_skills_dir(Path(default_working_directory).resolve()):
             spec["description"] += " Read and write workspace files and your own skills in ../skills/."
             spec["parameters"]["properties"]["working_directory"]["description"] = (
@@ -224,9 +226,14 @@ async def _run_shell_command(
     logger.info("[SHELL AUDIT] Starting command, timeout=%ds, command=%s", timeout, _audit_command(command))
     process = None
     communicate_task = None
+    scratch = None
     try:
         if workspace_root and not allow_outside:
             args, env = sandbox_command(Path(workspace_root), cwd, command)
+            if sys.platform == "darwin":
+                # Seatbelt cannot remount /tmp. Keep temporary files in the workspace.
+                scratch = tempfile.TemporaryDirectory(dir=env["HOME"], prefix=".tmp-", ignore_cleanup_errors=True)
+                env["TMPDIR"] = scratch.name
             launch = asyncio.create_subprocess_exec
         else:
             args, env = [command], _build_subprocess_env()
@@ -291,3 +298,6 @@ async def _run_shell_command(
             "stderr": str(e),
             "return_code": -1,
         }
+    finally:
+        if scratch is not None:
+            scratch.cleanup()

@@ -15,6 +15,8 @@ _MAC_PROFILE = """
 (deny default)
 (import "dyld-support.sb")
 (allow process-fork process-exec sysctl-read)
+; Python multiprocessing queues and locks use /mp-* named semaphores.
+(allow ipc-posix-sem (ipc-posix-name-regex #"^/mp-"))
 ; Permit IP networking without opening arbitrary Unix-domain sockets.
 (allow network-outbound (remote ip) (literal "/private/var/run/mDNSResponder"))
 (allow network-bind network-inbound (local ip))
@@ -24,8 +26,9 @@ _MAC_PROFILE = """
     (global-name "com.apple.TrustEvaluationAgent")
     (global-name "com.apple.trustd")
     (global-name "com.apple.trustd.agent"))
-(allow file-read-metadata (literal "/etc") (literal "/var"))
+(allow file-read-metadata (literal "/etc") (literal "/var") (literal "/private/etc/localtime"))
 (allow file-read*
+    (subpath "/private/var/db/timezone")
     (literal "/private/etc/hosts")
     (literal "/private/var/run/resolv.conf")
     (literal "/private/etc/ssl/openssl.cnf")
@@ -43,8 +46,9 @@ _MAC_PROFILE = """
     (subpath (param "ROOT")) (subpath (param "SKILLS")))
 """
 
-# DNS and public CA roots only. Never mount all of /etc or /etc/ssl.
-_LINUX_NETWORK_PATHS = (
+# Mount individual system files, never all of /etc or /etc/ssl.
+_LINUX_SYSTEM_PATHS = (
+    "/etc/localtime", "/etc/timezone",
     "/etc/hosts", "/etc/resolv.conf", "/etc/nsswitch.conf",
     "/etc/ssl/certs", "/etc/ssl/cert.pem", "/etc/pki/tls/certs/ca-bundle.crt",
 )
@@ -63,25 +67,34 @@ def sandbox_command(root: Path, cwd: str, command: str) -> tuple[list[str], dict
     directory = str(root)
     env = {"PATH": "/usr/bin:/bin", "HOME": directory, "TMPDIR": directory,
            "LANG": "C", "PYTHONUTF8": "1", "PWD": cwd}
+    if "TZ" in os.environ:
+        env["TZ"] = os.environ["TZ"]
     shell = ["/bin/sh", "-c", command]
     if sys.platform == "darwin" and os.access("/usr/bin/sandbox-exec", os.X_OK):
         env["PATH"] = "/Library/Developer/CommandLineTools/usr/bin:" + env["PATH"]
         return ["/usr/bin/sandbox-exec", "-D", f"ROOT={directory}", "-D", f"SKILLS={skills or root}",
                 "-p", _MAC_PROFILE, *shell], env
     if sys.platform == "linux" and os.access("/usr/bin/bwrap", os.X_OK):
+        env["TMPDIR"] = "/tmp"
         args = ["/usr/bin/bwrap", "--unshare-all", "--share-net", "--die-with-parent", "--new-session",
-                "--cap-drop", "ALL", "--dev", "/dev", "--proc", "/proc", "--dir", "/tmp"]
+                "--cap-drop", "ALL", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]
+        # A temporary Agent home must stay read-only even inside the writable tmpfs.
+        nested_in_tmp = root.parent.is_relative_to("/tmp") and root.parent != Path("/tmp")
+        if nested_in_tmp:
+            args.extend(["--tmpfs", str(root.parent)])
         for path in ("/bin", "/lib", "/lib64", "/usr/bin", "/usr/lib", "/usr/lib64", "/usr/share"):
             if Path(path).is_dir():
                 args.extend(["--ro-bind", path, path])
-        for path in _LINUX_NETWORK_PATHS:
+        for path in _LINUX_SYSTEM_PATHS:
             if Path(path).exists():
                 args.extend(["--ro-bind", path, path])
         args.extend(["--bind", directory, directory])
         if skills:
             args.extend(["--bind", str(skills), str(skills)])
-        # Keep synthetic parents read-only too, including workspaces under /tmp.
-        args.extend(["--remount-ro", "/", "--chdir", cwd, "--", *shell])
+        args.extend(["--remount-ro", "/"])
+        if nested_in_tmp:
+            args.extend(["--remount-ro", str(root.parent)])
+        args.extend(["--chdir", cwd, "--", *shell])
         return args, env
     raise SandboxUnavailable("Local shell disabled. Workspace isolation requires macOS sandbox-exec or Linux bubblewrap.")
 

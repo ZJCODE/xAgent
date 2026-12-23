@@ -2,6 +2,12 @@
 
 Release notes for xAgent, newest first. For installation and usage, see the [README](README.md).
 
+## 0.6.3
+
+- Sandboxed commands use the host's local time zone and respect `TZ`. Each command gets a temporary directory through `TMPDIR`, backed by a private `/tmp` on Linux or a workspace directory on macOS.
+- Python multiprocessing queues and pools can use named semaphores in the macOS sandbox.
+- The skill catalog now shows absolute paths to `SKILL.md` so commands can locate skills from any working directory.
+
 ## 0.6.2
 
 - Sandboxed commands can create, edit and run skills in the current Agent's `skills/` directory. Commands still start in `workspace/` and can use `../skills/` as their working directory.

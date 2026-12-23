@@ -26,6 +26,7 @@ class SkillsStorageLocalTests(unittest.TestCase):
 
             catalog = storage.catalog_text(max_chars=2000)
             self.assertIn("<available_skills>", catalog)
+            self.assertIn(f"skill_file: {storage.root / 'code-review' / 'SKILL.md'}", catalog)
             self.assertIn("<purpose>", catalog)
             self.assertIn("Available Skills catalog", catalog)
             self.assertLess(catalog.find("<available_skills>"), catalog.find("<purpose>"))

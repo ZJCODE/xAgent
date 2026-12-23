@@ -196,7 +196,7 @@ class MessageHandlerMemoryContextTests(unittest.TestCase):
             "<purpose>Available Skills catalog: discovery metadata only, not full instructions.</purpose>\n"
             "- name: code-review\n"
             "  description: Reviews code changes. Use when reviewing diffs.\n"
-            "  skill_file: skills/code-review/SKILL.md\n"
+            "  skill_file: /tmp/xagent/skills/code-review/SKILL.md\n"
             "</available_skills>"
         )
 

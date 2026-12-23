@@ -9,10 +9,10 @@ Use this skill to create, refine, or validate an xAgent Agent Skill.
 
 ## Skill Package Shape
 
-An Agent Skill is a directory under the runtime skills root:
+An Agent Skill lives alongside this skill under the runtime skills root. From the default workspace:
 
 ```text
-skills/<skill-name>/
+../skills/<skill-name>/
   SKILL.md
   references/   optional supporting markdown or text files
   scripts/      optional scripts invoked through normal tools
@@ -45,6 +45,6 @@ xAgent exposes only enabled skill names and descriptions in the prompt catalog. 
 
 ## Creating Files
 
-The `read_skill` result includes this skill's `skill_root`; its parent is the runtime skills root. To save a new skill, create `skills/<skill-name>/SKILL.md` there. Do not overwrite an existing skill unless explicitly asked.
+Use the parent of this skill's absolute `skill_root` from `read_skill` to locate the skills directory from any working directory. Create `<skill-name>/SKILL.md` inside it. Do not overwrite an existing skill unless explicitly asked.
 
 Skill scripts are not automatically registered as tools. If a skill uses a script, execution still goes through the available command tool and its normal safety policy.

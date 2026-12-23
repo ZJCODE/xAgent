@@ -97,8 +97,7 @@ class SkillsStorageLocal(SkillsStorageBase):
         self._catalog_cache = (key, catalog)
         return catalog
 
-    @staticmethod
-    def _format_catalog(skills: List[SkillMetadata], max_chars: int) -> str:
+    def _format_catalog(self, skills: List[SkillMetadata], max_chars: int) -> str:
         if not skills:
             return ""
 
@@ -113,7 +112,7 @@ class SkillsStorageLocal(SkillsStorageBase):
         used = 0
         omitted = 0
         for skill in skills:
-            line = f"- name: {skill.name}\n  description: {skill.description}\n  skill_file: skills/{skill.skill_file}"
+            line = f"- name: {skill.name}\n  description: {skill.description}\n  skill_file: {self.root / skill.skill_file}"
             if used + len(line) + 1 > budget:
                 omitted += 1
                 continue

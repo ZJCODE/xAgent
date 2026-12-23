@@ -1,5 +1,7 @@
 import asyncio
+import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -378,5 +380,51 @@ class WorkspaceIsolationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(args[args.index("--remount-ro") + 1], "/")
         self.assertEqual(args.count("--bind"), 1)
         self.assertEqual(args[args.index("--bind") + 1], str(self.root))
-        self.assertNotIn(str(self.parent), args)
+        self.assertNotIn(str(self.parent), readonly)
         self.assertEqual(env["HOME"], str(self.root))
+        self.assertEqual(env["TMPDIR"], "/tmp")
+        self.assertEqual(args[args.index("--tmpfs") + 1], "/tmp")
+        self.assertIn("/etc/localtime", readonly)
+        self.assertIn("/etc/timezone", readonly)
+
+    async def test_sandbox_temporary_files_are_private_to_each_command(self):
+        from xagent.tools.workspace_sandbox import sandbox_available
+        if not sandbox_available(self.root):
+            self.skipTest("OS sandbox unavailable on this host")
+        with tempfile.NamedTemporaryFile(dir="/tmp") as host_file:
+            result = await self.tool(
+                f'test ! -r "{host_file.name}" && echo "$TMPDIR" && '
+                'echo ok > "$TMPDIR/scratch" && cat "$TMPDIR/scratch"'
+            )
+            self.assertEqual(result["return_code"], 0, result)
+        directory, value = result["stdout"].splitlines()
+        self.assertEqual(value, "ok")
+        if sys.platform == "darwin":
+            self.assertEqual(Path(directory).parent, self.root)
+            self.assertFalse(Path(directory).exists())
+        else:
+            self.assertEqual(directory, "/tmp")
+        result = await self.tool('test ! -e "$TMPDIR/scratch"')
+        self.assertEqual(result["return_code"], 0, result)
+
+    async def test_sandbox_local_time_and_python_workers(self):
+        from xagent.tools.workspace_sandbox import sandbox_available
+        if not sandbox_available(self.root):
+            self.skipTest("OS sandbox unavailable on this host")
+        (self.root / "worker.py").write_text(
+            "import multiprocessing as mp, time, zoneinfo\n"
+            "def worker(queue):\n"
+            "    queue.put((time.strftime('%z'), str(zoneinfo.ZoneInfo('Asia/Shanghai'))))\n"
+            "if __name__ == '__main__':\n"
+            "    ctx = mp.get_context('spawn')\n"
+            "    queue = ctx.Queue()\n"
+            "    child = ctx.Process(target=worker, args=(queue,))\n"
+            "    child.start()\n"
+            "    child.join(5)\n"
+            "    assert child.exitcode == 0\n"
+            "    print(*queue.get(timeout=2))\n"
+        )
+        result = await self.tool("date +%z && python3 worker.py", timeout=12)
+        offset = time.strftime("%z")
+        self.assertEqual(result["return_code"], 0, result)
+        self.assertEqual(result["stdout"].splitlines(), [offset, f"{offset} Asia/Shanghai"])
