@@ -1693,10 +1693,11 @@ class AgentChatFlowTests(unittest.IsolatedAsyncioTestCase):
                 if event.get("content") == "Found it.":
                     now.return_value = 156.5
         self.assertEqual(len(snapshots), 3)
-        for text, (elapsed, since) in zip(snapshots, [(2, "none"), (28, "none"), (56, "26")]):
+        for text in snapshots:
             self.assertNotIn("<turn_context>", text)
-        for text, (elapsed, since) in zip(clocks, [(2, "none"), (28, "none"), (56, "26")]):
+        for iteration, (text, elapsed, since) in enumerate(zip(clocks, [2, 28, 56], ["none", "none", "26"]), 1):
             self.assertEqual(text.count("<turn_context>"), 1)
+            self.assertIn(f"<iteration>{iteration}</iteration>", text)
             self.assertIn(f"<elapsed_seconds>{elapsed}</elapsed_seconds>", text)
             self.assertIn(f"<last_update_seconds_ago>{since}</last_update_seconds_ago>", text)
             self.assertIn(f"<last_user_message_seconds_ago>{elapsed}</last_user_message_seconds_ago>", text)
@@ -1734,6 +1735,7 @@ class AgentChatFlowTests(unittest.IsolatedAsyncioTestCase):
                 patch("xagent.core.inbox.time", SimpleNamespace(monotonic=now)):
             events = [e async for e in agent.chat_events("Draw", user_id="alice", channel="api")]
         self.assertEqual(len(snapshots), 3)
+        self.assertIn("<iteration>3</iteration>", clocks[-1])
         self.assertIn("<elapsed_seconds>31</elapsed_seconds>", clocks[-1])
         self.assertIn("<last_update_seconds_ago>28</last_update_seconds_ago>", clocks[-1])
         self.assertIn("<last_user_message_seconds_ago>12</last_user_message_seconds_ago>", clocks[-1])

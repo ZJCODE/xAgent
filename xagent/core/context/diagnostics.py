@@ -128,7 +128,7 @@ def provider_usage(usage):
 
 @dataclass
 class TurnClock:
-    """Live conversation timing. Only relative whole seconds reach the model."""
+    """Live conversation progress and relative time in whole seconds."""
 
     admitted_at: float
     last_update_at: float | None = None
@@ -137,13 +137,14 @@ class TurnClock:
     def mark_update(self):
         self.last_update_at = monotonic()
 
-    def snapshot(self) -> str:
+    def snapshot(self, *, iteration: int = 1) -> str:
         now = monotonic()
         elapsed = max(0, int(now - self.admitted_at))
         since = "none" if self.last_update_at is None else max(0, int(now - self.last_update_at))
         user_since = elapsed if self.last_user_message_at is None else max(0, int(now - self.last_user_message_at))
         return (
-            f"\n<turn_context>\n<elapsed_seconds>{elapsed}</elapsed_seconds>\n"
+            f"\n<turn_context>\n<iteration>{iteration}</iteration>\n"
+            f"<elapsed_seconds>{elapsed}</elapsed_seconds>\n"
             f"<last_update_seconds_ago>{since}</last_update_seconds_ago>\n"
             f"<last_user_message_seconds_ago>{user_since}</last_user_message_seconds_ago>\n</turn_context>"
         )

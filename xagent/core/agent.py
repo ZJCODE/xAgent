@@ -1094,7 +1094,7 @@ class Agent:
                         else "user"
                     )
                     input_messages = MessageHandler.with_turn_context(
-                        input_messages, clock.snapshot(), role=role,
+                        input_messages, clock.snapshot(iteration=iteration_index + 1), role=role,
                     )
 
                 if added_steers or iteration_index:

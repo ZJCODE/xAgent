@@ -2,6 +2,11 @@
 
 Release notes for xAgent, newest first. For installation and usage, see the [README](README.md).
 
+## 0.5.42
+
+- Live conversations now include the current model iteration in the transient `turn_context`. The count starts at 1 for each new turn and continues through follow-ups.
+- The core prompt encourages the agent to keep going while it makes progress and reconsider its approach when progress stalls. This adds no separate model call.
+
 ## 0.5.41
 
 - When correcting invalid tool arguments, the model can switch to another available tool or add distinct calls. Duplicate actions remain blocked during correction.

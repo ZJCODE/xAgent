@@ -294,7 +294,8 @@ class AutomaticReplyTests(unittest.IsolatedAsyncioTestCase):
             return "value"
 
         agent = self.build(frames(("commentary", "hidden"), tool="lookup"),
-                           frames(("final_answer", "visible")))
+                           frames(("final_answer", "visible")),
+                           frames(("final_answer", "next")))
         agent.tool_manager.register_tools([lookup])
         events = [e async for e in agent.chat_events("Check", channel="api", stream=True)]
         self.assertNotIn("hidden", repr(events))
@@ -306,6 +307,13 @@ class AutomaticReplyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(second[-4]["phase"], "commentary")
         self.assertIn("<turn_context>", second[-1]["content"])
         self.assertEqual(str(second).count("<turn_context>"), 1)
+        self.assertIn("<iteration>1</iteration>", first[-1]["content"])
+        self.assertIn("<iteration>2</iteration>", second[-1]["content"])
+
+        events = [e async for e in agent.chat_events("Next", channel="api", stream=True)]
+        self.assertEqual(events[-1]["output"], "reply")
+        self.assertEqual(len(self.provider.requests), 3)
+        self.assertIn("<iteration>1</iteration>", self.provider.requests[-1]["input"][-1]["content"])
 
     async def test_malformed_call_after_public_final_never_executes(self):
         from xagent.utils.tool_decorator import function_tool
