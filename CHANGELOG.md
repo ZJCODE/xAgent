@@ -2,6 +2,11 @@
 
 Release notes for xAgent, newest first. For installation and usage, see the [README](README.md).
 
+## 0.6.4
+
+- Ordinary parent directory listings such as `ls ../` now follow filesystem permissions without triggering a memory lookup prompt. Direct memory and message storage queries still point to the memory tools.
+- The Web UI now labels the permission “External file access” and explains its scope below the switch. Existing settings and defaults are unchanged.
+
 ## 0.6.3
 
 - Sandboxed commands use the host's local time zone and respect `TZ`. Each command gets a temporary directory through `TMPDIR`, backed by a private `/tmp` on Linux or a workspace directory on macOS.

@@ -75,8 +75,8 @@ export function AgentPermissionCard({ configVersion }: { configVersion?: number 
       <div className="agent-setting-list">
         {row("subconscious_tools_enabled", t("潜意识使用工具", "Tools during idle time"),
           t("无人交互时也能使用日常工具，包括运行命令、创建定时任务和操作已配对设备。", "Allow idle turns to run commands, schedule tasks and use paired devices."))}
-        {row("allow_outside_workspace", t("允许访问工作区和技能目录以外的文件", "Access beyond workspace and skills"),
-          t("本机命令可按运行账户的权限读写其他目录。已配对设备的权限单独管理。", "Local commands can read and write other folders as the host account. Paired devices have separate permissions."))}
+        {row("allow_outside_workspace", t("允许访问外部文件", "External file access"),
+          t("开启后，本机命令可按运行账户的权限读写工作区和技能目录以外的文件。已配对设备的权限单独管理。", "Local commands can use host account permissions to read and write files outside the workspace and skills directory. Paired devices have separate permissions."))}
       </div>
       <div className="agent-setting-value mt-2" aria-live="polite">
         {data?.shell === "sandbox" && t("本机命令可联网，可读写当前智能体的工作区和技能目录。", "Local commands have network access and can read and write this Agent’s workspace and skills.")}

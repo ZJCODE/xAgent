@@ -150,8 +150,11 @@ class HistoryTests(unittest.IsolatedAsyncioTestCase):
             result = await guard.pre_execute(ToolCallContext("run_command", {"command": command}))
             self.assertEqual(result.decision, ToolDecision.DENY)
             self.assertIn("search_memory", result.reason)
-        result = await guard.pre_execute(ToolCallContext("run_command", {"command": "cat ./memory.py"}))
-        self.assertEqual(result.decision, ToolDecision.ALLOW)
+        for command in ("cat ./memory.py", "ls ../", "ls -la ..; ls ../skills",
+                        'find .. -name "*.csv"', 'ls .. && find . -name "memory.py"'):
+            with self.subTest(command=command):
+                result = await guard.pre_execute(ToolCallContext("run_command", {"command": command}))
+                self.assertEqual(result.decision, ToolDecision.ALLOW)
 
     async def test_tool_contract_and_message_window(self):
         for tool, params in ((self.search, "query source person date limit cursor"),

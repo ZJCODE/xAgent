@@ -88,7 +88,17 @@ def memory_command_hint(command: str, cwd: str, workspace: Path) -> str:
     try:
         lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
         lexer.whitespace_split = True
+        at_agent_root = False
+        name_filter = False
         for word in lexer:
+            if word in (";", "&&", "||", "|", "&"):
+                at_agent_root = name_filter = False
+                continue
+            # Listing the parent is not a memory lookup. Only redirect explicit
+            # storage searches such as find .. -name '*memor*'.
+            if at_agent_root and name_filter and re.search(r"memor|journal|messages", word, re.I):
+                return hint
+            name_filter = word in ("-name", "-iname", "-path", "-ipath", "-g", "--glob")
             if not word or ("/" not in word and not word.startswith(".")):
                 continue
             value = os.path.expandvars(word.partition("=")[2] if word.startswith("--") and "=" in word else word)
@@ -98,8 +108,8 @@ def memory_command_hint(command: str, cwd: str, workspace: Path) -> str:
                 return hint
             if path.parent == root and re.search(r"(?:memor|journal|messages)", path.name, re.I):
                 return hint
-            if path == root and re.search(r"\b(?:find|ls|tree|rg|grep)\b", command):
-                return hint
+            if path == root:
+                at_agent_root = True
     except (ValueError, OSError, RuntimeError):
         pass
     # Direct paths embedded in script fragments or shell expressions.

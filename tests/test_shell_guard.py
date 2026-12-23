@@ -349,6 +349,20 @@ class WorkspaceIsolationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["stdout"], "weather")
         self.assertIn("network access", self.tool.tool_spec["function"]["description"])
 
+    async def test_listing_parent_obeys_filesystem_permissions(self):
+        from xagent.tools.workspace_sandbox import sandbox_available
+        host = create_workspace_run_command_tool(str(self.root), allow_outside=True)
+        result = await host("ls ../")
+        self.assertIn("private.txt", result["stdout"], result)
+        if not sandbox_available(self.root):
+            self.skipTest("OS sandbox unavailable on this host")
+        result = await self.tool("ls ../; echo done")
+        self.assertNotIn("search_memory", result["stderr"])
+        self.assertNotIn("private.txt", result["stdout"])
+        self.assertIn("done", result["stdout"], result)
+        result = await self.tool("ls ../memory")
+        self.assertIn("search_memory", result["stderr"])
+
     async def test_host_mode_allows_external_directory(self):
         tool = create_workspace_run_command_tool(str(self.root), allow_outside=True)
         result = await tool("cat private.txt", working_directory="..")
