@@ -2,6 +2,12 @@
 
 Release notes for xAgent, newest first. For installation and usage, see the [README](README.md).
 
+## 0.6.0
+
+- Local commands now run in a workspace sandbox by default, including for existing agents. Commands cannot use the network or write outside the workspace. If the sandbox is unavailable, commands do not run. Linux requires Bubblewrap with namespace support and macOS requires `sandbox-exec`.
+- The new Autonomy & permissions panel lets each agent use its regular tools during idle wakes or run local commands with the host account's file and network access. Both switches default to off and take effect on restart.
+- With idle tools enabled, an agent can complete multiple steps, stay silent, or send a message and attachments to a known contact.
+
 ## 0.5.42
 
 - Live conversations now include the current model iteration in the transient `turn_context`. The count starts at 1 for each new turn and continues through follow-ups.
