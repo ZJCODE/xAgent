@@ -13,6 +13,22 @@ _MAC_PROFILE = """
 (deny default)
 (import "dyld-support.sb")
 (allow process-fork process-exec sysctl-read)
+; Permit IP networking without opening arbitrary Unix-domain sockets.
+(allow network-outbound (remote ip) (literal "/private/var/run/mDNSResponder"))
+(allow network-bind network-inbound (local ip))
+(allow mach-lookup
+    (global-name "com.apple.system.opendirectoryd.libinfo")
+    (global-name "com.apple.dnssd.service")
+    (global-name "com.apple.TrustEvaluationAgent")
+    (global-name "com.apple.trustd")
+    (global-name "com.apple.trustd.agent"))
+(allow file-read-metadata (literal "/etc") (literal "/var"))
+(allow file-read*
+    (literal "/private/etc/hosts")
+    (literal "/private/var/run/resolv.conf")
+    (literal "/private/etc/ssl/openssl.cnf")
+    (literal "/private/etc/ssl/cert.pem")
+    (subpath "/private/etc/ssl/certs"))
 (allow file-read* file-map-executable
     (subpath "/bin") (subpath "/usr/bin") (subpath "/usr/lib")
     (subpath "/usr/share") (subpath "/System/Library")
@@ -23,6 +39,12 @@ _MAC_PROFILE = """
 (allow file-read* file-write-data (literal "/dev/null"))
 (allow file-read* file-write* file-map-executable (subpath (param "ROOT")))
 """
+
+# DNS and public CA roots only. Never mount all of /etc or /etc/ssl.
+_LINUX_NETWORK_PATHS = (
+    "/etc/hosts", "/etc/resolv.conf", "/etc/nsswitch.conf",
+    "/etc/ssl/certs", "/etc/ssl/cert.pem", "/etc/pki/tls/certs/ca-bundle.crt",
+)
 
 
 class SandboxUnavailable(RuntimeError):
@@ -42,12 +64,17 @@ def sandbox_command(root: Path, cwd: str, command: str) -> tuple[list[str], dict
         env["PATH"] = "/Library/Developer/CommandLineTools/usr/bin:" + env["PATH"]
         return ["/usr/bin/sandbox-exec", "-D", f"ROOT={directory}", "-p", _MAC_PROFILE, *shell], env
     if sys.platform == "linux" and os.access("/usr/bin/bwrap", os.X_OK):
-        args = ["/usr/bin/bwrap", "--unshare-all", "--die-with-parent", "--new-session",
-                "--cap-drop", "ALL", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]
+        args = ["/usr/bin/bwrap", "--unshare-all", "--share-net", "--die-with-parent", "--new-session",
+                "--cap-drop", "ALL", "--dev", "/dev", "--proc", "/proc", "--dir", "/tmp"]
         for path in ("/bin", "/lib", "/lib64", "/usr/bin", "/usr/lib", "/usr/lib64", "/usr/share"):
             if Path(path).is_dir():
                 args.extend(["--ro-bind", path, path])
-        args.extend(["--bind", directory, directory, "--chdir", cwd, "--", *shell])
+        for path in _LINUX_NETWORK_PATHS:
+            if Path(path).exists():
+                args.extend(["--ro-bind", path, path])
+        # Keep synthetic parents read-only too, including workspaces under /tmp.
+        args.extend(["--bind", directory, directory, "--remount-ro", "/",
+                     "--chdir", cwd, "--", *shell])
         return args, env
     raise SandboxUnavailable("Local shell disabled. Workspace isolation requires macOS sandbox-exec or Linux bubblewrap.")
 

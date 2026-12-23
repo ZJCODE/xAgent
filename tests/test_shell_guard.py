@@ -1,3 +1,4 @@
+import asyncio
 import tempfile
 import unittest
 from pathlib import Path
@@ -263,6 +264,36 @@ class WorkspaceIsolationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(self.outside.read_text(), "private-marker")
                 self.assertFalse((self.parent / "added").exists())
 
+    async def test_sandbox_network_with_workspace_only_files(self):
+        from xagent.tools.workspace_sandbox import sandbox_available
+        if not sandbox_available(self.root):
+            self.skipTest("OS sandbox unavailable on this host")
+
+        def respond(reader, writer):
+            writer.write(b"weather")
+            writer.close()
+
+        server = await asyncio.start_server(respond, "127.0.0.1", 0)
+        async with server:
+            port = server.sockets[0].getsockname()[1]
+            (self.root / "weather.py").write_text(
+                "import socket, ssl\n"
+                "from pathlib import Path\n"
+                "try:\n"
+                "    Path('../private.txt').read_bytes()\n"
+                "except (FileNotFoundError, PermissionError):\n"
+                "    pass\n"
+                "else:\n"
+                "    raise AssertionError('Read outside workspace')\n"
+                "assert ssl.create_default_context().get_ca_certs()\n"
+                f"with socket.create_connection(('localhost', {port}), timeout=5) as conn:\n"
+                "    Path('forecast').write_bytes(conn.makefile('rb').read())\n"
+            )
+            result = await self.tool("python3 weather.py && cat forecast")
+        self.assertEqual(result["return_code"], 0, result)
+        self.assertEqual(result["stdout"], "weather")
+        self.assertIn("network access", self.tool.tool_spec["function"]["description"])
+
     async def test_host_mode_allows_external_directory(self):
         tool = create_workspace_run_command_tool(str(self.root), allow_outside=True)
         result = await tool("cat private.txt", working_directory="..")
@@ -281,10 +312,17 @@ class WorkspaceIsolationTests(unittest.IsolatedAsyncioTestCase):
     def test_linux_uses_only_explicit_mounts(self):
         from unittest.mock import patch
         from xagent.tools.workspace_sandbox import sandbox_command
-        with patch("xagent.tools.workspace_sandbox.sys.platform", "linux"), patch("os.access", return_value=True):
+        with (patch("xagent.tools.workspace_sandbox.sys.platform", "linux"),
+              patch("os.access", return_value=True), patch.object(Path, "exists", return_value=True)):
             args, env = sandbox_command(self.root, str(self.root), "true")
         self.assertEqual(args[0], "/usr/bin/bwrap")
-        self.assertIn("--unshare-all", args)
+        self.assertLess(args.index("--unshare-all"), args.index("--share-net"))
+        readonly = {args[i + 1] for i, arg in enumerate(args) if arg == "--ro-bind"}
+        self.assertIn("/etc/hosts", readonly)
+        self.assertIn("/etc/resolv.conf", readonly)
+        self.assertIn("/etc/ssl/certs", readonly)
+        self.assertTrue(readonly.isdisjoint({"/", "/etc", "/etc/ssl", "/etc/ssl/private", "/home"}))
+        self.assertEqual(args[args.index("--remount-ro") + 1], "/")
         self.assertEqual(args.count("--bind"), 1)
         self.assertEqual(args[args.index("--bind") + 1], str(self.root))
         self.assertNotIn(str(self.parent), args)

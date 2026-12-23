@@ -184,7 +184,7 @@ def create_workspace_run_command_tool(default_working_directory: str, *, allow_o
             "Local directory. Defaults to the workspace. Absolute paths may be outside it."
         )
     else:
-        spec["description"] += " Sandboxed, with workspace files only and no network."
+        spec["description"] += " Sandboxed to workspace files with network access."
     workspace_run_command.__name__ = run_command.__name__
     return workspace_run_command
 

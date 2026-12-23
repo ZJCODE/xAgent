@@ -30,11 +30,13 @@ test('permissions reflect saved values, current isolation and restart changes', 
   h.render(); await flush(); h.render();
   assert.deepEqual(switches(h.tree).map(s => s.checked), [false, false]);
   assert.match(text(h.tree), /Local commands disabled/);
+  data.shell = 'sandbox';
   for (const i of [0, 1]) {
     switches(h.tree)[i].onChange(true);
     await flush(); h.render();
   }
   assert.deepEqual(changes, [['subconscious_tools_enabled', true], ['allow_outside_workspace', true]]);
+  assert.match(text(h.tree), /have network access.*limited to the workspace/);
   assert.match(text(h.tree), /unattended/);
   assert.match(text(h.tree), /Still off until restart/);
   data.active = { ...data.saved };

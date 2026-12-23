@@ -40,8 +40,11 @@ agent:
 ```
 
 - Enable idle tools to let the Agent use its regular tool loop when it wakes without a request. It can work silently, run local commands, manage tasks, and use paired devices. The default wake interval is 1,800 seconds. Set `agent.subconscious_interval_seconds` to 0 to stop idle wakes entirely.
-- By default, local commands run with a minimal environment, no network, read-only system tools and libraries, and read/write access to the Agent's `workspace/`. macOS requires a working `/usr/bin/sandbox-exec`. Linux requires `/usr/bin/bwrap` (the `bubblewrap` package) and permission to create namespaces. Without isolation, local commands fail closed. Search and web fetching use their own tools.
-- Enable outside access only for a trusted Agent. Local commands then run with the host account's file and network access. Enabling both switches permits unattended changes outside the workspace. Paired nodes have independent permissions. Web file browsing, attachment delivery, and image viewing remain workspace-only.
+- Local commands can always use the network, including reachable local services. A script in `workspace/` can call an HTTPS API with both switches off. Commands can also send workspace data over the network.
+- By default, local commands run with a minimal environment, read-only system tools, libraries, DNS settings and public CA certificates, and read/write access to the Agent's `workspace/`. macOS requires a working `/usr/bin/sandbox-exec`. Linux requires `/usr/bin/bwrap` (the `bubblewrap` package) and permission to create namespaces. If the sandbox cannot start, restricted commands do not run.
+- Enable outside access only for a trusted Agent. Local commands then run with the host account's file permissions. Enabling both switches permits unattended changes outside the workspace. Paired nodes have independent permissions. Web file browsing, attachment delivery, and image viewing remain workspace-only.
+
+Workspace isolation only applies to local file access. Commands can reach management services on the network, including local services. Keep administrative endpoints protected.
 
 See [idle execution and delivery](docs/subconscious-design.md) for interruption, activity history, and recipient handling.
 

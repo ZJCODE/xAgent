@@ -2,6 +2,12 @@
 
 Release notes for xAgent, newest first. For installation and usage, see the [README](README.md).
 
+## 0.6.1
+
+- Local commands can use the network with workspace isolation enabled. Scripts can resolve hostnames and verify HTTPS certificates while user files outside the workspace remain isolated.
+- Commands can reach local services, including management APIs. Workspace isolation alone cannot prevent settings changes through those APIs.
+- On Linux, temporary files belong in the workspace via `TMPDIR`. The sandbox keeps parent directories and its private `/tmp` read-only.
+
 ## 0.6.0
 
 - Local commands now run in a workspace sandbox by default, including for existing agents. Commands cannot use the network or write outside the workspace. If the sandbox is unavailable, commands do not run. Linux requires Bubblewrap with namespace support and macOS requires `sandbox-exec`.

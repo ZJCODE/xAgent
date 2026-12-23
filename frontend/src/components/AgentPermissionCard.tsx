@@ -79,7 +79,7 @@ export function AgentPermissionCard({ configVersion }: { configVersion?: number 
           t("本机命令可按运行账户的权限读写其他目录。已配对设备的权限单独管理。", "Local commands can read and write other folders as the host account. Paired devices have separate permissions."))}
       </div>
       <div className="agent-setting-value mt-2" aria-live="polite">
-        {data?.shell === "sandbox" && t("当前本机命令仅能操作工作区文件，网络已隔离。", "Local commands are sandboxed with no network access.")}
+        {data?.shell === "sandbox" && t("本机命令可联网，文件读写限于工作区。", "Local commands have network access. File access is limited to the workspace.")}
         {data?.shell === "host" && t("当前本机命令使用系统账户权限。", "Local commands currently use host account permissions.")}
         {data?.shell === "unavailable" && t("无法建立工作区沙箱，本机命令已禁用。请检查 macOS sandbox-exec 或 Linux Bubblewrap。", "Local commands disabled. Check macOS sandbox-exec or Linux Bubblewrap.")}
         {data && !data.wake_enabled && <p>{t("配置中已关闭潜意识唤醒。", "Idle wakes are disabled in the configuration.")}</p>}
