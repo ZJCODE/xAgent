@@ -2,6 +2,12 @@
 
 Release notes for xAgent, newest first. For installation and usage, see the [README](README.md).
 
+## 0.6.2
+
+- Sandboxed commands can create, edit and run skills in the current Agent's `skills/` directory. Commands still start in `workspace/` and can use `../skills/` as their working directory.
+- Disabling a skill hides it from the catalog and `read_skill`. Local commands retain read and write access to its files and the skill enablement state.
+- Skill discovery skips symbolic links to skill packages and `SKILL.md` files. Skill state updates replace symbolic links without writing to their targets.
+
 ## 0.6.1
 
 - Local commands can use the network with workspace isolation enabled. Scripts can resolve hostnames and verify HTTPS certificates while user files outside the workspace remain isolated.

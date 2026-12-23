@@ -184,7 +184,12 @@ def create_workspace_run_command_tool(default_working_directory: str, *, allow_o
             "Local directory. Defaults to the workspace. Absolute paths may be outside it."
         )
     else:
-        spec["description"] += " Sandboxed to workspace files with network access."
+        spec["description"] += " Sandboxed with network access."
+        if AgentConfig.shell_skills_dir(Path(default_working_directory).resolve()):
+            spec["description"] += " Read and write workspace files and your own skills in ../skills/."
+            spec["parameters"]["properties"]["working_directory"]["description"] = (
+                "Directory in workspace/ (default) or ../skills/. Relative paths start at workspace/."
+            )
     workspace_run_command.__name__ = run_command.__name__
     return workspace_run_command
 

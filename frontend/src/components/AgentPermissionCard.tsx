@@ -75,11 +75,11 @@ export function AgentPermissionCard({ configVersion }: { configVersion?: number 
       <div className="agent-setting-list">
         {row("subconscious_tools_enabled", t("潜意识使用工具", "Tools during idle time"),
           t("无人交互时也能使用日常工具，包括运行命令、创建定时任务和操作已配对设备。", "Allow idle turns to run commands, schedule tasks and use paired devices."))}
-        {row("allow_outside_workspace", t("允许访问工作区外的文件", "Access outside workspace"),
+        {row("allow_outside_workspace", t("允许访问工作区和技能目录以外的文件", "Access beyond workspace and skills"),
           t("本机命令可按运行账户的权限读写其他目录。已配对设备的权限单独管理。", "Local commands can read and write other folders as the host account. Paired devices have separate permissions."))}
       </div>
       <div className="agent-setting-value mt-2" aria-live="polite">
-        {data?.shell === "sandbox" && t("本机命令可联网，文件读写限于工作区。", "Local commands have network access. File access is limited to the workspace.")}
+        {data?.shell === "sandbox" && t("本机命令可联网，可读写当前智能体的工作区和技能目录。", "Local commands have network access and can read and write this Agent’s workspace and skills.")}
         {data?.shell === "host" && t("当前本机命令使用系统账户权限。", "Local commands currently use host account permissions.")}
         {data?.shell === "unavailable" && t("无法建立工作区沙箱，本机命令已禁用。请检查 macOS sandbox-exec 或 Linux Bubblewrap。", "Local commands disabled. Check macOS sandbox-exec or Linux Bubblewrap.")}
         {data && !data.wake_enabled && <p>{t("配置中已关闭潜意识唤醒。", "Idle wakes are disabled in the configuration.")}</p>}

@@ -241,6 +241,59 @@ class WorkspaceIsolationTests(unittest.IsolatedAsyncioTestCase):
         self.outside.write_text("private-marker")
         self.tool = create_workspace_run_command_tool(str(self.root))
 
+    async def test_agent_skills_are_writable_and_executable(self):
+        from xagent.components.skills import SkillsStorageLocal
+        from xagent.tools.workspace_sandbox import sandbox_available
+
+        workspace = self.parent / "workspace"
+        workspace.mkdir()
+        skills = self.parent / "skills"
+        storage = SkillsStorageLocal(skills, seed_builtins=False)
+        tool = create_workspace_run_command_tool(str(workspace))
+        guard = WorkspaceShellGuard(workspace)
+        self.assertIn("../skills/", tool.tool_spec["function"]["description"])
+        decision = await guard.pre_execute(ToolCallContext("run_command", {"working_directory": "../skills"}))
+        self.assertEqual(decision.decision, ToolDecision.ALLOW)
+        (skills / "outside").symlink_to(self.parent)
+        for path in ("../skills/outside", "../skills/..", "../other/skills"):
+            with self.assertRaises(WorkspaceEscapeError):
+                resolve_workspace_cwd(path, workspace)
+        if not sandbox_available(workspace):
+            self.skipTest("OS sandbox unavailable on this host")
+        result = await tool(
+            "mkdir ../skills/demo && "
+            "printf '%s\\n' --- 'name: demo' 'description: Demo' --- > ../skills/demo/SKILL.md && "
+            "echo 'echo ok' > ../skills/demo/run.sh"
+        )
+        self.assertEqual(result["return_code"], 0, result)
+        result = await tool("echo hello >> SKILL.md && sh run.sh", working_directory=str(skills / "demo"))
+        self.assertEqual(result["stdout"], "ok\n", result)
+        self.assertIn("hello", storage.read_skill_file("demo")["content"])
+        for cmd in ("cat ../private.txt", "echo changed > outside/private.txt", "touch ../added"):
+            result = await tool(cmd, working_directory="../skills")
+            self.assertNotEqual(result["return_code"], 0, result)
+        self.assertEqual(self.outside.read_text(), "private-marker")
+        self.assertFalse((self.parent / "added").exists())
+
+    def test_linux_binds_only_real_agent_skills(self):
+        from unittest.mock import patch
+        from xagent.tools.workspace_sandbox import sandbox_command
+
+        workspace = self.parent / "workspace"
+        workspace.mkdir()
+        skills = self.parent / "skills"
+        skills.mkdir()
+        with patch("xagent.tools.workspace_sandbox.sys.platform", "linux"), patch("os.access", return_value=True):
+            args, _ = sandbox_command(workspace, str(workspace), "true")
+            self.assertEqual([args[i+1] for i, arg in enumerate(args) if arg == "--bind"],
+                             [str(workspace), str(skills)])
+            skills.rmdir()
+            skills.symlink_to(self.parent)
+            args, _ = sandbox_command(workspace, str(workspace), "true")
+            self.assertEqual(args.count("--bind"), 1)
+            with self.assertRaises(WorkspaceEscapeError):
+                resolve_workspace_cwd("../skills", workspace)
+
     async def test_os_boundary(self):
         from xagent.tools.workspace_sandbox import sandbox_available
         if not sandbox_available(self.root):

@@ -360,8 +360,8 @@ class SkillsStorageLocal(SkillsStorageBase):
                 candidates = (
                     entry for entry in entries
                     if not entry.name.startswith(".")
-                    and (name is None or entry.name == name or entry.is_symlink())
-                    and entry.is_dir()
+                    and (name is None or entry.name == name)
+                    and entry.is_dir(follow_symlinks=False)
                 )
                 children = sorted(candidates, key=lambda entry: entry.name.lower())
         except OSError:
@@ -369,16 +369,11 @@ class SkillsStorageLocal(SkillsStorageBase):
         documents = []
         for child in children:
             directory = Path(child.path)
-            if child.is_symlink():
-                directory = directory.resolve()
-            if name is not None and directory.name != name:
-                continue
             try:
-                info = (directory / SKILL_FILENAME).stat()
+                info = (directory / SKILL_FILENAME).lstat()
             except (FileNotFoundError, NotADirectoryError):
                 continue
             if stat.S_ISREG(info.st_mode):
-                directory.relative_to(self.root)
                 documents.append((directory, info))
         return documents
 
@@ -559,7 +554,7 @@ class SkillsStorageLocal(SkillsStorageBase):
 
     def _atomic_write_text(self, path: Path, content: bytes) -> None:
         previous_mode: Optional[int] = None
-        if path.exists():
+        if not path.is_symlink() and path.exists():
             previous_mode = stat.S_IMODE(path.stat().st_mode)
         temp_path: Optional[Path] = None
         try:
@@ -618,7 +613,7 @@ class SkillsStorageLocal(SkillsStorageBase):
 
     def _load_state(self) -> Dict[str, Any]:
         state_path = self.root / SKILLS_STATE_FILENAME
-        if not state_path.is_file():
+        if state_path.is_symlink() or not state_path.is_file():
             return {"version": 1, "skills": {}}
         try:
             data = json.loads(state_path.read_text(encoding="utf-8"))
@@ -634,7 +629,8 @@ class SkillsStorageLocal(SkillsStorageBase):
 
     def _write_state(self, state: Dict[str, Any]) -> None:
         state_path = self.root / SKILLS_STATE_FILENAME
-        state_path.write_text(json.dumps(state, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        content = json.dumps(state, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+        self._atomic_write_text(state_path, content.encode("utf-8"))
 
     def _is_reserved_path(self, path: Path) -> bool:
         return path.resolve() == (self.root / SKILLS_STATE_FILENAME).resolve()

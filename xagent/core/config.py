@@ -1,6 +1,7 @@
 import logging
 from datetime import datetime
 from enum import Enum
+from pathlib import Path
 
 # Configure logging
 _log_format = "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
@@ -477,6 +478,14 @@ class AgentConfig:
     @staticmethod
     def build_identity_context(identity: str) -> str:
         return AgentConfig.IDENTITY_CONTEXT_TEMPLATE.format(identity=identity.strip())
+
+    @classmethod
+    def shell_skills_dir(cls, workspace: Path) -> Path | None:
+        """Only expose the real skills sibling of a resolved Agent workspace."""
+        if workspace.name != cls.WORKSPACE_DIRNAME:
+            return None
+        skills = workspace.with_name(cls.SKILLS_DIRNAME)
+        return skills if not skills.is_symlink() and skills.is_dir() else None
 
     @staticmethod
     def build_workspace_context(workspace_dir: str) -> str:

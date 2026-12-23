@@ -36,7 +36,7 @@ test('permissions reflect saved values, current isolation and restart changes', 
     await flush(); h.render();
   }
   assert.deepEqual(changes, [['subconscious_tools_enabled', true], ['allow_outside_workspace', true]]);
-  assert.match(text(h.tree), /have network access.*limited to the workspace/);
+  assert.match(text(h.tree), /have network access.*read and write.*workspace and skills/);
   assert.match(text(h.tree), /unattended/);
   assert.match(text(h.tree), /Still off until restart/);
   data.active = { ...data.saved };

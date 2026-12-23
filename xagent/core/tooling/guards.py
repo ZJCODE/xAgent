@@ -7,6 +7,8 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Optional
 
+from ..config import AgentConfig
+
 
 class ToolDecision(str, Enum):
     ALLOW = "allow"
@@ -44,7 +46,7 @@ class ToolGuardResult:
 
 
 class WorkspaceEscapeError(ValueError):
-    """Raised when a shell cwd would leave the agent workspace."""
+    """Raised when a shell cwd would leave the allowed directories."""
 
 
 def resolve_workspace_cwd(
@@ -60,15 +62,14 @@ def resolve_workspace_cwd(
     if not candidate.is_absolute():
         candidate = root / candidate
     resolved = candidate.resolve()
-    if allow_outside:
+    if allow_outside or resolved.is_relative_to(root):
         return str(resolved)
-    try:
-        resolved.relative_to(root)
-    except ValueError as exc:
-        raise WorkspaceEscapeError(
-            f"working_directory {str(resolved)!r} is outside the agent workspace {str(root)!r}"
-        ) from exc
-    return str(resolved)
+    skills = AgentConfig.shell_skills_dir(root)
+    if skills and resolved.is_relative_to(skills):
+        return str(resolved)
+    raise WorkspaceEscapeError(
+        f"working_directory {str(resolved)!r} is outside the agent workspace and skills directories"
+    )
 
 
 def memory_command_hint(command: str, cwd: str, workspace: Path) -> str:
@@ -76,8 +77,6 @@ def memory_command_hint(command: str, cwd: str, workspace: Path) -> str:
     import os
     import re
     import shlex
-
-    from ..config import AgentConfig
 
     root = workspace.parent
     protected = [root / name for name in (

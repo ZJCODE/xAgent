@@ -7,6 +7,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from xagent.core.config import AgentConfig
+
 # Pass paths as parameters, never interpolate a filesystem name into SBPL.
 _MAC_PROFILE = """
 (version 1)
@@ -37,7 +39,8 @@ _MAC_PROFILE = """
     (literal "/dev/random") (literal "/dev/urandom"))
 (allow file-read-metadata (path-ancestors (param "ROOT")) (literal "/Library") (literal "/Library/Developer") (literal "/usr"))
 (allow file-read* file-write-data (literal "/dev/null"))
-(allow file-read* file-write* file-map-executable (subpath (param "ROOT")))
+(allow file-read* file-write* file-map-executable
+    (subpath (param "ROOT")) (subpath (param "SKILLS")))
 """
 
 # DNS and public CA roots only. Never mount all of /etc or /etc/ssl.
@@ -56,13 +59,15 @@ def sandbox_command(root: Path, cwd: str, command: str) -> tuple[list[str], dict
     if root.is_symlink() or not root.is_dir() or root.resolve() == Path("/"):
         raise SandboxUnavailable("Workspace must be a dedicated directory, not a symlink.")
     root = root.resolve()
+    skills = AgentConfig.shell_skills_dir(root)
     directory = str(root)
     env = {"PATH": "/usr/bin:/bin", "HOME": directory, "TMPDIR": directory,
            "LANG": "C", "PYTHONUTF8": "1", "PWD": cwd}
     shell = ["/bin/sh", "-c", command]
     if sys.platform == "darwin" and os.access("/usr/bin/sandbox-exec", os.X_OK):
         env["PATH"] = "/Library/Developer/CommandLineTools/usr/bin:" + env["PATH"]
-        return ["/usr/bin/sandbox-exec", "-D", f"ROOT={directory}", "-p", _MAC_PROFILE, *shell], env
+        return ["/usr/bin/sandbox-exec", "-D", f"ROOT={directory}", "-D", f"SKILLS={skills or root}",
+                "-p", _MAC_PROFILE, *shell], env
     if sys.platform == "linux" and os.access("/usr/bin/bwrap", os.X_OK):
         args = ["/usr/bin/bwrap", "--unshare-all", "--share-net", "--die-with-parent", "--new-session",
                 "--cap-drop", "ALL", "--dev", "/dev", "--proc", "/proc", "--dir", "/tmp"]
@@ -72,9 +77,11 @@ def sandbox_command(root: Path, cwd: str, command: str) -> tuple[list[str], dict
         for path in _LINUX_NETWORK_PATHS:
             if Path(path).exists():
                 args.extend(["--ro-bind", path, path])
+        args.extend(["--bind", directory, directory])
+        if skills:
+            args.extend(["--bind", str(skills), str(skills)])
         # Keep synthetic parents read-only too, including workspaces under /tmp.
-        args.extend(["--bind", directory, directory, "--remount-ro", "/",
-                     "--chdir", cwd, "--", *shell])
+        args.extend(["--remount-ro", "/", "--chdir", cwd, "--", *shell])
         return args, env
     raise SandboxUnavailable("Local shell disabled. Workspace isolation requires macOS sandbox-exec or Linux bubblewrap.")
 

@@ -233,6 +233,28 @@ class SkillsStorageLocalTests(unittest.TestCase):
             storage.delete_path("alpha-skill", recursive=True)
             self.assertFalse(reference.exists())
 
+    def test_skill_catalog_and_state_do_not_follow_external_links(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            storage = SkillsStorageLocal(root / "skills", seed_builtins=False)
+            storage.create_skill(name="demo", description="Hello")
+            outside = root / "private"
+            outside.mkdir()
+            doc = outside / "SKILL.md"
+            doc.write_text("---\nname: private\ndescription: Secret\n---\n")
+            (storage.root / "link").symlink_to(outside)
+            (storage.root / "private").mkdir()
+            (storage.root / "private" / "SKILL.md").symlink_to(doc)
+            state = outside / "state"
+            state.write_text('{"skills":{"demo":{"enabled":false}}}')
+            (storage.root / ".xagent-skills.json").symlink_to(state)
+            catalog = storage.catalog_text(max_chars=2000)
+            self.assertIn("demo", catalog)
+            self.assertNotIn("Secret", catalog)
+            storage.set_enabled("demo", False)
+            self.assertEqual(state.read_text(), '{"skills":{"demo":{"enabled":false}}}')
+            self.assertIsNone(storage.get_skill("demo"))
+
     def test_symlink_mutation_is_rejected(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             storage = SkillsStorageLocal(Path(tmpdir) / "skills", seed_builtins=False)
