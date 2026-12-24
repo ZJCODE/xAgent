@@ -165,7 +165,7 @@ class BaseAgentRunner:
             else AgentConfig.DEFAULT_VOICE
         )
         provider = agent_cfg["provider"]
-        return Agent(
+        agent = Agent(
             system_prompt=self.identity,
             model=provider.get("model"),
             provider_name=resolved_provider_name(provider),
@@ -182,6 +182,8 @@ class BaseAgentRunner:
             voice=voice_name,
             **agent_section,
         )
+        agent.identity_loader = lambda: self._load_identity(self.identity_path)
+        return agent
 
     def _initialize_observability(self, agent_cfg: Dict[str, Any]) -> ObservabilityRuntime:
         """Build the optional observability runtime."""

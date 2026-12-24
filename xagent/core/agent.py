@@ -211,6 +211,7 @@ class Agent:
 
                 self.client = self.observability.create_client({}) or AsyncOpenAI()
         self.system_prompt = system_prompt or ""
+        self.identity_loader = None
         self._assistant_sender_id = "agent"
 
         root = Path(AgentConfig.DEFAULT_WORKSPACE if workspace is None else workspace).expanduser().resolve()
@@ -302,6 +303,19 @@ class Agent:
         self.system_prompt = identity or ""
         if hasattr(self, "message_handler"):
             self.message_handler.system_prompt = self.system_prompt
+
+    def refresh_identity(self) -> None:
+        """Re-load identity via identity_loader; keep the previous value on any failure."""
+        loader = self.identity_loader
+        if loader is None:
+            return
+        try:
+            identity = loader()
+        except Exception as exc:
+            logger.warning("Identity refresh failed, keeping previous identity: %s", exc)
+            return
+        if identity and identity != self.system_prompt:
+            self.set_identity(identity)
 
     @staticmethod
     def builtin_tool_factories(vision, workspace_dir, memory_access):
@@ -830,6 +844,7 @@ class Agent:
         stream: bool, max_agent_loops: Optional[int] = None,
     ) -> AsyncGenerator[dict, None]:
         """Persist and execute a newly admitted turn."""
+        self.refresh_identity()
         event_ids = {k: metadata[k] for k in ("turn_id", "event_id", "request_id")}
         request_id = event_ids["request_id"]
         claimed = False
