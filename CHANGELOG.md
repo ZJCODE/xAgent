@@ -2,6 +2,10 @@
 
 Release notes for xAgent, newest first. For installation and usage, see the [README](README.md).
 
+## 0.6.7
+
+- Each conversation turn now re-reads the Agent's identity file before it runs. Edits to `identity.md` take effect on the next turn without restarting the Agent; if the file cannot be read, the previous identity is kept.
+
 ## 0.6.6
 
 - Restarting an Agent now preserves the time remaining until its next idle wake. If a wake is overdue, the Agent runs once on the next idle heartbeat. Failed or interrupted attempts also count toward the interval.
