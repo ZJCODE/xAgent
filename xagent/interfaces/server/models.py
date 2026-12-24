@@ -88,7 +88,7 @@ class IdentityInput(BaseModel):
 class PermissionInput(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    permission: Literal["subconscious_tools_enabled", "allow_outside_workspace"]
+    permission: Literal["subconscious_tools_enabled"]
     enabled: bool
 
 

@@ -132,17 +132,18 @@ class AutonomousTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((self.work / "report.txt").exists())
         self.sink.assert_not_awaited()
 
-    async def test_workspace_switch_applies_to_idle_and_direct_agent_shell(self):
+    async def test_idle_and_direct_commands_use_host_permissions(self):
         from xagent.tools import run_command
-        for allow in (False, True):
-            with self.subTest(allow=allow):
-                agent = Agent(client=object(), workspace=str(self.root), tools=[run_command],
-                              subconscious_tools_enabled=True, allow_outside_workspace=allow)
-                agent.model_client = self.model
-                self.loop = SubconsciousLoop(agent, workspace=self.root)
-                await self.due(call("run_command", command="echo yes > ../outside"), decide())
-                self.assertEqual((self.root / "outside").exists(), allow)
-                self.assertIn("workspace_context", {item["name"] for item in self.model.calls[-1]["instructions"]})
+        with tempfile.TemporaryDirectory() as root:
+            agent = Agent(client=object(), workspace=root, tools=[run_command], subconscious_tools_enabled=True)
+            agent.model_client = self.model
+            self.loop = SubconsciousLoop(agent, workspace=Path(root))
+            outside = Path(root) / "outside"
+            await self.due(call("run_command", command="echo yes > ../outside"), decide())
+            self.assertEqual(outside.read_text().strip(), "yes")
+            self.assertIn("workspace_context", {item["name"] for item in self.model.calls[-1]["instructions"]})
+            result = await agent.tools["run_command"]("cat outside", working_directory="..")
+            self.assertEqual(result["stdout"].strip(), "yes")
 
     async def test_explicit_silent_finish_and_loop_limit(self):
         await self.due(call("finish_without_reply"))

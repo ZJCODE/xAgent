@@ -182,7 +182,6 @@ class Agent:
         reasoning: Optional[ReasoningConfig] = None,
         *,
         subconscious_tools_enabled: bool = False,
-        allow_outside_workspace: bool = False,
     ):
         self.model = model or AgentConfig.DEFAULT_MODEL
         self.provider_name = normalize_provider_name(provider_name) or PROVIDER_OPENAI
@@ -199,7 +198,6 @@ class Agent:
         self.diary_context_days = diary_context_days
         self.subconscious_interval_seconds = subconscious_interval_seconds
         self.subconscious_tools_enabled = subconscious_tools_enabled is True
-        self.allow_outside_workspace = allow_outside_workspace is True
         self.voice = str(voice or AgentConfig.DEFAULT_VOICE).strip() or AgentConfig.DEFAULT_VOICE
         self.observability = observability or NoopObservabilityRuntime()
         self.client = client
@@ -218,8 +216,6 @@ class Agent:
         root = Path(AgentConfig.DEFAULT_WORKSPACE if workspace is None else workspace).expanduser().resolve()
         self.workspace = root
         self.workspace_dir = root / AgentConfig.WORKSPACE_DIRNAME
-        if self.workspace_dir.is_symlink() and not self.allow_outside_workspace:
-            raise ValueError("A restricted workspace cannot be a symbolic link")
         self.workspace_dir.mkdir(parents=True, exist_ok=True)
         self.skills_storage = skills_storage
 
@@ -259,7 +255,7 @@ class Agent:
 
         # Embedders may supply the unbound Python helper instead of using the CLI runner.
         bound_tools = [
-            create_workspace_run_command_tool(str(self.workspace_dir), allow_outside=self.allow_outside_workspace)
+            create_workspace_run_command_tool(str(self.workspace_dir))
             if getattr(tool, "__wrapped__", tool) is run_command else tool
             for tool in tools or []
         ]
@@ -287,7 +283,7 @@ class Agent:
             client=self.client,
             observability=self.observability,
             guards=[
-                WorkspaceShellGuard(self.workspace_dir, allow_outside=self.allow_outside_workspace),
+                WorkspaceShellGuard(self.workspace_dir),
                 ChannelModalityGuard(), RoomMemoryGuard(),
             ],
             workspace_dir=self.workspace_dir,

@@ -1,19 +1,15 @@
 import asyncio
 import functools
-from copy import deepcopy
 import logging
 import os
 import re
 import signal
-import sys
-import tempfile
 from pathlib import Path
 from typing import Dict, Optional
 
 from xagent.core.config import AgentConfig
-from xagent.core.tooling.guards import WorkspaceEscapeError, memory_command_hint, resolve_workspace_cwd
+from xagent.core.tooling.guards import memory_command_hint, resolve_workspace_cwd
 from xagent.utils.tool_decorator import function_tool
-from .workspace_sandbox import SandboxUnavailable, sandbox_command
 
 logger = logging.getLogger(__name__)
 
@@ -141,7 +137,7 @@ async def _terminate_process_tree(process) -> None:
     name="run_command",
     description="Run a local shell command and return stdout, stderr and exit code.",
     param_descriptions={
-        "working_directory": "Directory within the workspace. Defaults to its root.",
+        "working_directory": "Local directory. Relative paths start at the agent workspace (default).",
         "timeout": "Seconds, 1–300. Default 30.",
     },
 )
@@ -151,100 +147,22 @@ async def run_command(
     timeout: int = 30,
 ) -> dict:
     """Execute a shell command and return stdout, stderr, and return code."""
-    return await _run_shell_command(
-        command=command,
-        working_directory=working_directory,
-        timeout=timeout,
-    )
-
-
-def create_workspace_run_command_tool(default_working_directory: str, *, allow_outside: bool = False):
-    """Create a run_command tool whose default cwd is the agent workspace."""
-    if not default_working_directory:
-        raise ValueError("A dedicated workspace is required")
-    default_working_directory = str(Path(default_working_directory).expanduser().absolute())
-    allow_outside = allow_outside is True
-
-    @functools.wraps(run_command)
-    async def workspace_run_command(
-        command: str,
-        working_directory: Optional[str] = None,
-        timeout: int = 30,
-    ) -> dict:
-        return await _run_shell_command(
-            command=command,
-            working_directory=working_directory or default_working_directory,
-            timeout=timeout,
-            workspace_root=default_working_directory,
-            allow_outside=allow_outside,
-        )
-
-    workspace_run_command.tool_spec = deepcopy(run_command.tool_spec)
-    spec = workspace_run_command.tool_spec.get("function", workspace_run_command.tool_spec)
-    if allow_outside:
-        spec["parameters"]["properties"]["working_directory"]["description"] = (
-            "Local directory. Defaults to the workspace. Absolute paths may be outside it."
-        )
-    else:
-        spec["description"] += " Sandboxed with network access. Use $TMPDIR for per-command temporary files."
-        if AgentConfig.shell_skills_dir(Path(default_working_directory).resolve()):
-            spec["description"] += " Read and write workspace files and your own skills in ../skills/."
-            spec["parameters"]["properties"]["working_directory"]["description"] = (
-                "Directory in workspace/ (default) or ../skills/. Relative paths start at workspace/."
-            )
-    workspace_run_command.__name__ = run_command.__name__
-    return workspace_run_command
-
-
-async def _run_shell_command(
-    command: str,
-    working_directory: Optional[str] = None,
-    timeout: int = 30,
-    workspace_root: Optional[str] = None,
-    allow_outside: bool = False,
-) -> dict:
-    """Execute a shell command and return stdout, stderr, and return code."""
     if not command or not command.strip():
         return {"stdout": "", "stderr": "Empty command", "return_code": -1}
 
     timeout = max(1, min(timeout, AgentConfig.MAX_COMMAND_TIMEOUT))
     max_output = AgentConfig.MAX_COMMAND_OUTPUT_SIZE
-    cwd = working_directory
-    if workspace_root:
-        try:
-            cwd = resolve_workspace_cwd(working_directory, workspace_root, allow_outside=allow_outside)
-            hint = memory_command_hint(command, cwd, Path(workspace_root).expanduser().resolve())
-            if hint:
-                return {"stdout": "", "stderr": hint, "return_code": -1}
-        except WorkspaceEscapeError as exc:
-            return {
-                "stdout": "",
-                "stderr": str(exc),
-                "return_code": -1,
-            }
-
     logger.info("[SHELL AUDIT] Starting command, timeout=%ds, command=%s", timeout, _audit_command(command))
     process = None
     communicate_task = None
-    scratch = None
     try:
-        if workspace_root and not allow_outside:
-            args, env = sandbox_command(Path(workspace_root), cwd, command)
-            if sys.platform == "darwin":
-                # Seatbelt cannot remount /tmp. Keep temporary files in the workspace.
-                scratch = tempfile.TemporaryDirectory(dir=env["HOME"], prefix=".tmp-", ignore_cleanup_errors=True)
-                env["TMPDIR"] = scratch.name
-            launch = asyncio.create_subprocess_exec
-        else:
-            args, env = [command], _build_subprocess_env()
-            launch = asyncio.create_subprocess_shell
-        process = await launch(
-            *args,
+        process = await asyncio.create_subprocess_shell(
+            command,
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            cwd=cwd,
-            env=env,
+            cwd=working_directory,
+            env=_build_subprocess_env(),
             start_new_session=os.name == "posix",
         )
         communicate_task = asyncio.create_task(process.communicate())
@@ -289,8 +207,6 @@ async def _run_shell_command(
             ),
             "return_code": -1,
         }
-    except SandboxUnavailable as exc:
-        return {"stdout": "", "stderr": str(exc), "return_code": -1}
     except Exception as e:
         logger.error("Command execution error: %s", type(e).__name__)
         return {
@@ -298,6 +214,24 @@ async def _run_shell_command(
             "stderr": str(e),
             "return_code": -1,
         }
-    finally:
-        if scratch is not None:
-            scratch.cleanup()
+
+
+def create_workspace_run_command_tool(default_working_directory: str):
+    """Bind the agent's default directory and history lookup guidance."""
+    if not default_working_directory:
+        raise ValueError("A workspace is required")
+    workspace = Path(default_working_directory).expanduser().resolve()
+
+    @functools.wraps(run_command)
+    async def workspace_run_command(
+        command: str,
+        working_directory: Optional[str] = None,
+        timeout: int = 30,
+    ) -> dict:
+        cwd = resolve_workspace_cwd(working_directory, workspace)
+        hint = memory_command_hint(command, cwd, workspace)
+        if hint:
+            return {"stdout": "", "stderr": hint, "return_code": -1}
+        return await run_command(command, working_directory=cwd, timeout=timeout)
+
+    return workspace_run_command

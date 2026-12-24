@@ -2,6 +2,10 @@
 
 Release notes for xAgent, newest first. For installation and usage, see the [README](README.md).
 
+## 0.6.5
+
+- Local commands now run with the host account's file and network permissions. This also applies to scheduled tasks and to idle turns with tools enabled. The workspace sandbox and its Web UI switch have been removed.
+
 ## 0.6.4
 
 - Ordinary parent directory listings such as `ls ../` now follow filesystem permissions without triggering a memory lookup prompt. Direct memory and message storage queries still point to the memory tools.

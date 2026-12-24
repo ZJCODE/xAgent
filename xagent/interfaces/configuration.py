@@ -104,15 +104,13 @@ def validate_agent_config(config: dict[str, Any]) -> dict[str, Any]:
             "max_concurrent_tools",
             "subconscious_interval_seconds",
             "subconscious_tools_enabled",
-            "allow_outside_workspace",
             "diary_context_days",
         })
         for key in ("recent_messages", "diary_write_batch", "max_agent_loops", "max_concurrent_tools"):
             if key in agent_cfg:
                 _validate_positive_int(agent_cfg[key], f"agent.{key}")
-        for key in ("subconscious_tools_enabled", "allow_outside_workspace"):
-            if key in agent_cfg and not isinstance(agent_cfg[key], bool):
-                raise ValueError(f"agent.{key} must be a boolean")
+        if not isinstance(agent_cfg.get("subconscious_tools_enabled", False), bool):
+            raise ValueError("agent.subconscious_tools_enabled must be a boolean")
         if "subconscious_interval_seconds" in agent_cfg:
             _validate_non_negative_int(agent_cfg["subconscious_interval_seconds"], "agent.subconscious_interval_seconds")
         if "diary_context_days" in agent_cfg:

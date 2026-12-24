@@ -31,22 +31,18 @@ Creating an agent asks for a provider, model, and API key: OpenAI, DeepSeek, Qwe
 
 ### Autonomy and permissions
 
-Open **Settings → Autonomy & permissions** for the selected Agent. Changes take effect on restart. Both settings default to off, including for existing configurations.
+Local commands start in `workspace/` and run with the host account's permissions, including access to files outside the workspace and reachable network services. Commands can run skills in `../skills/`.
+
+**Settings → Autonomy & permissions** controls whether the selected Agent can use its regular tools during idle wakes. The setting defaults to off and takes effect on restart.
 
 ```yaml
 agent:
   subconscious_tools_enabled: false
-  allow_outside_workspace: false
 ```
 
-- Enable idle tools to let the Agent use its regular tool loop when it wakes without a request. It can work silently, run local commands, manage tasks, and use paired devices. The default wake interval is 1,800 seconds. Set `agent.subconscious_interval_seconds` to 0 to stop idle wakes entirely.
-- Local commands can always use the network, including reachable local services. A script in `workspace/` can call an HTTPS API with both switches off. Commands can also send workspace data over the network.
-- By default, local commands can read and write the Agent's `workspace/` and `skills/`. Commands start in `workspace/` and can run scripts in `../skills/`. Disabling a skill hides it from the catalog and `read_skill`. Its files and the skill enablement state remain accessible to local commands.
-- Use `$TMPDIR` for temporary files. Each sandboxed command gets a private `/tmp` on Linux or a temporary directory inside the workspace on macOS. Save anything needed by later commands in the workspace.
-- Sandboxed commands use the host's local time zone and have read-only access to system tools, libraries, time zone data, DNS settings and public CA certificates. macOS requires a working `/usr/bin/sandbox-exec`. Linux requires `/usr/bin/bwrap` (the `bubblewrap` package) and permission to create namespaces. If the sandbox cannot start, restricted commands do not run.
-- Enable outside access only for a trusted Agent. Local commands then run with the host account's file permissions. Enabling both switches permits unattended changes outside the workspace. Paired nodes have independent permissions. Web file browsing, attachment delivery, and image viewing remain workspace-only.
+With idle tools enabled, the Agent can run commands, change files, schedule tasks and operate paired devices unattended. Paired devices have their own permissions. The default wake interval is 1,800 seconds. Set `agent.subconscious_interval_seconds` to 0 to stop idle wakes entirely.
 
-Workspace isolation only applies to local file access. Commands can reach management services on the network, including local services. Keep administrative endpoints protected.
+Web file browsing, attachment delivery and image viewing still use workspace files. Copy external files into the workspace before sending them.
 
 See [idle execution and delivery](docs/subconscious-design.md) for interruption, activity history, and recipient handling.
 

@@ -5,7 +5,6 @@ from .guards import (
     ToolCallContext,
     ToolDecision,
     ToolGuardResult,
-    WorkspaceEscapeError,
     WorkspaceShellGuard,
     resolve_workspace_cwd,
 )
@@ -17,7 +16,6 @@ __all__ = [
     "ToolCallContext",
     "ToolDecision",
     "ToolGuardResult",
-    "WorkspaceEscapeError",
     "WorkspaceShellGuard",
     "resolve_workspace_cwd",
 ]

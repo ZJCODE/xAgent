@@ -469,7 +469,6 @@ def register_admin_routes(
         }
 
     async def _permissions(server, config):
-        from ...tools.workspace_sandbox import sandbox_available
         from ...core.runtime.subconscious import load_ledger, resolve_ledger_path
 
         try:
@@ -477,19 +476,12 @@ def register_admin_routes(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         section = config.get("agent") or {}
-        keys = ("subconscious_tools_enabled", "allow_outside_workspace")
-        saved = {key: section.get(key) is True for key in keys}
-        active = None if server.offline else {key: getattr(server.agent, key, False) is True for key in keys}
-        shell = None
-        if active is not None:
-            if active["allow_outside_workspace"]:
-                shell = "host"
-            else:
-                available = await asyncio.to_thread(sandbox_available, server.workspace_dir)
-                shell = "sandbox" if available else "unavailable"
+        key = "subconscious_tools_enabled"
+        saved = {key: section.get(key) is True}
+        active = None if server.offline else {key: getattr(server.agent, key, False) is True}
         ledger = await asyncio.to_thread(load_ledger, resolve_ledger_path(server.workspace))
         return {
-            "saved": saved, "active": active, "shell": shell,
+            "saved": saved, "active": active,
             "activity": ledger.get("activity", [])[-5:][::-1],
             "wake_enabled": section.get("subconscious_interval_seconds", AgentConfig.SUBCONSCIOUS_INTERVAL_SECONDS) > 0
                             and (config.get("runtime") or {}).get("heartbeat_enabled", True),

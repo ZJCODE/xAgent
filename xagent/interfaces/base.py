@@ -267,7 +267,7 @@ class BaseAgentRunner:
         """Share registration with offline inspection without constructing clients."""
         workspace = str(self.workspace_dir)
         factories = {
-            # Agent binds the helper to its workspace and effective permissions.
+            # Agent supplies the default working directory.
             "run_command": lambda: run_command,
             "manage_scheduled_tasks": lambda: create_schedule_task_tool(tasks_dir=str(self.tasks_dir)),
             "send_file": lambda: create_send_file_tool(workspace_dir=workspace),

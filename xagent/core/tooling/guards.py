@@ -45,35 +45,15 @@ class ToolGuardResult:
         return cls(ToolDecision.ASK, reason=reason)
 
 
-class WorkspaceEscapeError(ValueError):
-    """Raised when a shell cwd would leave the allowed directories."""
-
-
-def resolve_workspace_cwd(
-    working_directory: Optional[str],
-    workspace_root: str | Path,
-    *, allow_outside: bool = False,
-) -> str:
-    """Resolve a cwd relative to the workspace, enforcing its configured boundary."""
-    root = Path(workspace_root).expanduser().resolve()
-    if not working_directory or not str(working_directory).strip():
-        return str(root)
-    candidate = Path(working_directory).expanduser()
-    if not candidate.is_absolute():
-        candidate = root / candidate
-    resolved = candidate.resolve()
-    if allow_outside or resolved.is_relative_to(root):
-        return str(resolved)
-    skills = AgentConfig.shell_skills_dir(root)
-    if skills and resolved.is_relative_to(skills):
-        return str(resolved)
-    raise WorkspaceEscapeError(
-        f"working_directory {str(resolved)!r} is outside the agent workspace and skills directories"
-    )
+def resolve_workspace_cwd(working_directory: Optional[str], workspace_root: str | Path) -> str:
+    """Resolve relative command paths from the workspace, keeping absolute paths."""
+    root = Path(workspace_root).expanduser()
+    path = Path(working_directory).expanduser() if working_directory and working_directory.strip() else Path(".")
+    return str((root / path).resolve())
 
 
 def memory_command_hint(command: str, cwd: str, workspace: Path) -> str:
-    """Redirect direct storage probes. This routing guard is not an OS sandbox."""
+    """Redirect direct storage probes to the memory tools."""
     import os
     import re
     import shlex
@@ -122,27 +102,22 @@ def memory_command_hint(command: str, cwd: str, workspace: Path) -> str:
 
 
 class WorkspaceShellGuard:
-    """Validate the requested cwd before the shell launcher enforces file access."""
+    """Route history lookups to the dedicated memory tools."""
 
     TOOL_NAME = "run_command"
 
-    def __init__(self, workspace_dir: str | Path, *, allow_outside: bool = False) -> None:
-        self.allow_outside = allow_outside
+    def __init__(self, workspace_dir: str | Path) -> None:
         self.workspace_dir = Path(workspace_dir).expanduser().resolve()
 
     async def pre_execute(self, ctx: ToolCallContext) -> ToolGuardResult:
         if ctx.name != self.TOOL_NAME:
             return ToolGuardResult.allow()
-        working_directory = ctx.args.get("working_directory")
-        try:
-            cwd = resolve_workspace_cwd(working_directory, self.workspace_dir, allow_outside=self.allow_outside)
-            command = ctx.args.get("command")
-            if isinstance(command, str):
-                hint = memory_command_hint(command, cwd, self.workspace_dir)
-                if hint:
-                    return ToolGuardResult.deny(hint)
-        except WorkspaceEscapeError as exc:
-            return ToolGuardResult.deny(str(exc))
+        command = ctx.args.get("command")
+        if isinstance(command, str):
+            cwd = resolve_workspace_cwd(ctx.args.get("working_directory"), self.workspace_dir)
+            hint = memory_command_hint(command, cwd, self.workspace_dir)
+            if hint:
+                return ToolGuardResult.deny(hint)
         return ToolGuardResult.allow()
 
     async def post_execute(self, ctx: ToolCallContext, result: Any) -> Any:
