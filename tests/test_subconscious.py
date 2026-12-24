@@ -8,7 +8,7 @@ import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from xagent.components.memory import Note, RelationshipCard
 from xagent.core.agent import Agent
@@ -483,6 +483,94 @@ class FixedIntervalAndLedgerTests(unittest.IsolatedAsyncioTestCase):
         await self.due()
         await self.loop.maybe_think()
         self.assertEqual(self.sink.await_count, 1)
+
+    def restart_at(self, now, interval=60):
+        loop = SubconsciousLoop(
+            self.agent, workspace=Path(self.tmp.name), interval_seconds=interval, now_provider=lambda: now,
+        )
+        loop._generate_subconscious_thought = AsyncMock(return_value=_quiet_decision())
+        return loop
+
+    async def test_restart_preserves_remaining_interval_across_repeated_restarts(self):
+        start = datetime(2026, 12, 23, 10, 0, 37, tzinfo=timezone.utc)
+        self.loop = self.restart_at(start)
+        await self.due()
+        with patch("xagent.core.runtime.subconscious.time") as clock:
+            clock.monotonic.return_value = 100
+            first = self.restart_at(start + timedelta(seconds=20))
+            await first.maybe_think()
+            first._generate_subconscious_thought.assert_not_awaited()
+            clock.monotonic.return_value = 500
+            second = self.restart_at(start + timedelta(seconds=45))
+            clock.monotonic.return_value = 514
+            await second.maybe_think()
+            second._generate_subconscious_thought.assert_not_awaited()
+            clock.monotonic.return_value = 515
+            await second.maybe_think()
+            second._generate_subconscious_thought.assert_awaited_once()
+
+    async def test_restart_overdue_legacy_ledger_waits_for_idle_then_runs_once(self):
+        now = datetime(2026, 12, 23, 10, tzinfo=timezone.utc)
+        legacy = {"last_reflection_at": (now - timedelta(hours=2)).isoformat()}
+        self.loop.ledger_file.write_text(json.dumps(legacy))
+        disabled = self.restart_at(now, interval=0)
+        await disabled.maybe_think()
+        disabled._generate_subconscious_thought.assert_not_awaited()
+        loop = self.restart_at(now)
+        await self.agent.inbox.acquire_turn()
+        try:
+            await loop.maybe_think()
+            loop._generate_subconscious_thought.assert_not_awaited()
+            self.assertEqual(json.loads(loop.ledger_file.read_text()), legacy)
+        finally:
+            self.agent.inbox.release_turn()
+        await loop.maybe_think()
+        await loop.maybe_think()
+        loop._generate_subconscious_thought.assert_awaited_once()
+
+    async def test_restart_counts_failed_and_interrupted_attempts(self):
+        now = datetime(2026, 12, 23, 10, 0, 37, tzinfo=timezone.utc)
+        previous = (now - timedelta(hours=2)).isoformat()
+        for error in (RuntimeError("provider down"), InterruptedError()):
+            with self.subTest(error=type(error).__name__):
+                self.loop.ledger_file.write_text(json.dumps({"last_reflection_at": previous}))
+                self.loop = self.restart_at(now)
+                self.loop._generate_subconscious_thought.side_effect = error
+                await self.due()
+                ledger = load_ledger(self.loop.ledger_file)
+                self.assertEqual(ledger["last_attempt_at"], now.isoformat())
+                self.assertEqual(ledger["last_reflection_at"], previous)
+                self.assertEqual(ledger["cycles"], [])
+                with patch("xagent.core.runtime.subconscious.time") as clock:
+                    clock.monotonic.return_value = 100
+                    restarted = self.restart_at(now + timedelta(seconds=10))
+                    self.assertEqual(restarted._next_think_at, 150)
+
+    async def test_attempt_is_persisted_before_model_work_even_on_shutdown(self):
+        now = datetime(2026, 12, 23, 10, 0, 37, tzinfo=timezone.utc)
+        self.loop = self.restart_at(now)
+
+        async def cancel_during_generation(contacts):
+            ledger = load_ledger(self.loop.ledger_file)
+            self.assertEqual(ledger["last_attempt_at"], now.isoformat())
+            self.assertFalse(ledger["has_reflected"])
+            raise asyncio.CancelledError
+
+        self.loop._generate_subconscious_thought.side_effect = cancel_during_generation
+        with self.assertRaises(asyncio.CancelledError):
+            await self.due()
+        restarted = self.restart_at(now + timedelta(seconds=30), interval=30)
+        await restarted.maybe_think()
+        restarted._generate_subconscious_thought.assert_awaited_once()
+
+    def test_restart_missing_invalid_or_future_time_waits_full_interval(self):
+        now = datetime(2026, 12, 23, 10, tzinfo=timezone.utc)
+        with patch("xagent.core.runtime.subconscious.time") as clock:
+            clock.monotonic.return_value = 100
+            for timestamp in (None, "bad timestamp", (now + timedelta(hours=1)).isoformat()):
+                with self.subTest(timestamp=timestamp):
+                    self.loop.ledger_file.write_text(json.dumps({"last_attempt_at": timestamp}))
+                    self.assertEqual(self.restart_at(now)._next_think_at, 160)
 
     async def test_busy_keeps_due_opportunity(self):
         await self.agent.inbox.acquire_turn()

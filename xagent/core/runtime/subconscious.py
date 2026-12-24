@@ -15,7 +15,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, Iterable, List, Optional
 
-from ...utils.file_lock import acquire_file_lock, release_file_lock
+from ...utils.file_lock import acquire_file_lock, finish_write, release_file_lock
 from ..config import AgentConfig
 from ..experience import participants
 from ..inbox import is_scheduled_work
@@ -187,6 +187,7 @@ def _default_ledger() -> Dict[str, Any]:
     return {
         "has_reflected": False,
         "last_seen_cursor": 0,
+        "last_attempt_at": None,
         "last_reflection_at": None,
         "drift_offset": 0,
         "consecutive_silent_cycles": 0,
@@ -211,9 +212,9 @@ def _parse_iso_dt(raw: Any) -> Optional[datetime]:
         return None
     try:
         dt = datetime.fromisoformat(raw.strip())
-    except ValueError:
+        return dt if dt.tzinfo is not None else dt.astimezone()
+    except (ValueError, OverflowError, OSError):
         return None
-    return dt if dt.tzinfo is not None else dt.astimezone()
 
 
 def _compact_excerpt(text: Any, limit: int = 80) -> str:
@@ -252,6 +253,7 @@ def load_ledger(ledger_file: Path) -> Dict[str, Any]:
         return base
     base["has_reflected"] = bool(raw.get("has_reflected", False))
     base["last_seen_cursor"] = _non_negative_int(raw.get("last_seen_cursor"), 0)
+    base["last_attempt_at"] = raw.get("last_attempt_at")
     last_ref = raw.get("last_reflection_at")
     base["last_reflection_at"] = str(last_ref).strip() if isinstance(last_ref, str) and last_ref.strip() else None
     base["drift_offset"] = _non_negative_int(raw.get("drift_offset"), 0)
@@ -282,6 +284,7 @@ def save_ledger(ledger_file: Path, ledger: Dict[str, Any]) -> None:
     payload = {
         "has_reflected": bool(ledger.get("has_reflected", False)),
         "last_seen_cursor": _non_negative_int(ledger.get("last_seen_cursor"), 0),
+        "last_attempt_at": ledger.get("last_attempt_at"),
         "last_reflection_at": ledger.get("last_reflection_at"),
         "drift_offset": _non_negative_int(ledger.get("drift_offset"), 0),
         "consecutive_silent_cycles": _non_negative_int(ledger.get("consecutive_silent_cycles"), 0),
@@ -361,7 +364,6 @@ class SubconsciousLoop:
         self._interval = float(
             AgentConfig.SUBCONSCIOUS_INTERVAL_SECONDS if interval_seconds is None else interval_seconds
         )
-        self._next_think_at = time.monotonic() + self._interval
         self._thinking = False
         self._delivery_retries = SUBCONSCIOUS_DELIVERY_RETRIES
         self._delivery_retry_delay_seconds = SUBCONSCIOUS_DELIVERY_RETRY_DELAY_SECONDS
@@ -371,6 +373,7 @@ class SubconsciousLoop:
 
         initial_ledger = load_ledger(self._ledger_file)
         self._ledger: Dict[str, Any] = initial_ledger
+        self._next_think_at = time.monotonic() + self._initial_delay()
         self._has_reflected: bool = bool(initial_ledger["has_reflected"])
         self._last_seen_cursor: int = int(initial_ledger["last_seen_cursor"])
         self._drift_offset: int = int(initial_ledger["drift_offset"])
@@ -424,6 +427,23 @@ class SubconsciousLoop:
     def _request_version(self) -> int:
         return getattr(getattr(self._agent, "inbox", None), "request_version", 0)
 
+    def _initial_delay(self) -> float:
+        """Use wall time only to restore the remaining interval after a restart."""
+        raw = self._ledger["last_attempt_at"]
+        if raw is None:  # Older ledgers only recorded completed decisions.
+            raw = self._ledger["last_reflection_at"]
+        last = _parse_iso_dt(raw)
+        if last is None or self._interval <= 0:
+            return self._interval
+        elapsed = max(0.0, (self._now() - last).total_seconds())
+        return max(0.0, self._interval - elapsed)
+
+    def _record_attempt(self, started_at: datetime) -> None:
+        with _file_process_lock(self._ledger_file):
+            ledger = load_ledger(self._ledger_file)
+            ledger["last_attempt_at"] = started_at.isoformat()
+            save_ledger(self._ledger_file, ledger)
+
     async def maybe_think(self) -> None:
         """Evaluate once at a fixed interval; foreground requests always take priority."""
         if (not self._enabled or self._interval <= 0 or self._thinking
@@ -434,6 +454,11 @@ class SubconsciousLoop:
         version = self._request_version()
         generation, action_status, delivery_status = "failed", "none", "none"
         try:
+            # Persist before any model or tool work, even if this turn never produces a decision.
+            await finish_write(asyncio.to_thread(self._record_attempt, self._now()), logger=self._logger)
+            if self._is_agent_busy() or self._request_version() != version:
+                generation = "interrupted"
+                return
             all_contacts = load_contacts(self._contacts_file)
             contacts = self._filter_deliverable_contacts(all_contacts)
             self._logger.info(
