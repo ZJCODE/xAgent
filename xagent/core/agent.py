@@ -306,7 +306,8 @@ class Agent:
 
     def refresh_identity(self) -> None:
         """Re-load identity via identity_loader; keep the previous value on any failure."""
-        loader = self.identity_loader
+        # getattr: Agent.__new__ test doubles (and any pre-init path) may omit the attr.
+        loader = getattr(self, "identity_loader", None)
         if loader is None:
             return
         try:

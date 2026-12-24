@@ -47,6 +47,14 @@ class IdentityRefreshTests(unittest.TestCase):
         bare.refresh_identity()
         self.assertEqual(bare.system_prompt, "same")
 
+    def test_refresh_identity_tolerates_missing_loader_attribute(self):
+        # Inbox/chat tests build agents with Agent.__new__ and never set identity_loader.
+        # refresh_identity must no-op, not raise — otherwise await started.wait() hangs forever.
+        agent = object.__new__(Agent)
+        agent.system_prompt = "stable"
+        agent.refresh_identity()
+        self.assertEqual(agent.system_prompt, "stable")
+
 
 if __name__ == "__main__":
     unittest.main()
